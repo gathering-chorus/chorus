@@ -444,21 +444,15 @@ chorus:werk-product
         "review advisory not yet promoted to gate (deliberate flip pattern)" .
 
 chorus:pipelines
-    chorus:status "operating" ;
     chorus:hasDesignDoc "designing/docs/ci-pipeline-service-design.html" ;
-    chorus:gaps "per-PR CI disconnected (cost stop); nightly not yet trusted" ;
     chorus:hasRecordClass chorus:PipelineRun , chorus:GateResult , chorus:ReviewVerdict , chorus:DemoVerdict , chorus:Deployment .
 
 chorus:version-control
-    chorus:status "operating" ;
     chorus:hasDesignDoc "designing/docs/version-control-service-design.html" ;
-    chorus:gaps "phantom git-queue references in guard deny-text (#3290)" ;
     chorus:hasRecordClass chorus:WerkSlot , chorus:MergeEvent , chorus:ConflictHold , chorus:RecoveryAction .
 
 chorus:code
-    chorus:status "building" ;
     chorus:hasDesignDoc "designing/docs/quality-service-design.html" ;
-    chorus:gaps "blast-radius first-class entity defers to werk-code (#3148 lineage)" ;
     chorus:hasRecordClass chorus:SourceFile , chorus:CardDiff , chorus:QualityFinding .
 
 # #3554/#2819 — the tests domain (V2 IRI chorus:tests), COMPLETED + deduped from the legacy
@@ -480,8 +474,6 @@ chorus:tests a chorus:Domain ;
     # a case's latest result lives on its Test row (#4536), each run's on Loki.
     chorus:definesVocabulary chorus:Test , chorus:TestType , chorus:Scenario , chorus:QualityFinding , chorus:Actor , chorus:Persona ;  # #4576: Scenario, QualityFinding homed (Kade confirmed 07:54); #4662: Persona added beside Actor
     chorus:atStep chorus:value-stream-step-building ;
-    chorus:status "building" ;
-    chorus:gaps "verbEvent typed emits not yet generated (owl-api code); run()/register() executor bodies are the hand seam; hasDesignDoc not yet a typed Document." ;
     chorus:hasDesignDoc "designing/docs/quality-service-design.html" .
 
 # #4702 — tests has one home, werk (Jeff 2026-10-22 16:09: "werk eg werk-tests";
