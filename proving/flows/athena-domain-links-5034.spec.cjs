@@ -13,7 +13,8 @@
  *
  * Page code this suite opens and reads, named so a change to any of it runs this suite:
  *   platform/api/public/athena/domain.html, platform/api/public/athena/domains-view.html,
- *   platform/api/public/athena/model-fold.js (the instance cards and their links).
+ *   platform/api/public/athena/model-fold.js (the instance cards and their links),
+ *   platform/api/public/athena/facets.js (#5054: the Dependencies fold, stubbed).
  *
  * RUN: ATHENA_URL=http://localhost:3340 npx playwright test proving/flows/athena-domain-links-5034.spec.cjs
  */
@@ -397,3 +398,42 @@ test.describe('#5041 NEGATIVE: the link checks are red on the page Jeff walked, 
     });
   });
 }
+
+// #5054 — Pulse's product row consumes 12 domains, and the Dependencies fold said "consumed by: none"
+// on every one. Stubbed: the page, its two scripts (from this tree) and the dependencies answer, so
+// nothing here waits on the live machine. Page code read: platform/api/public/athena/facets.js.
+test.describe('#5054 a product that reads a domain is shown under "consumed by"', () => {
+  const path = require('path');
+  const pub = path.join(__dirname, '../../platform/api/public/athena');
+  const deps = (domain, consumedBy) => ({ data: { domain, direct: { consumes: [{ id: 'metrics', label: 'metrics', kind: 'domain' }], consumedBy }, shared: [], layer: null, hosts: [] }, _meta: {} });
+  async function fold(page, domain, consumedBy) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const at = `${BASE}/athena/stub-5054.html`;
+    await page.route((u) => u.pathname.endsWith('/athena/stub-5054.html'), (r) => r.fulfill({ contentType: 'text/html', body:
+      '<!doctype html><meta name="viewport" content="width=device-width"><script>window.basePath=(x)=>x;</script>' +
+      '<script src="athena-flow.js"></script><script src="facets.js"></script><div id="f"></div>' }));
+    for (const f of ['athena-flow.js', 'facets.js']) await page.route((u) => u.pathname.endsWith('/athena/' + f), (r) => r.fulfill({ path: path.join(pub, f), contentType: 'application/javascript' }));
+    await page.route((u) => u.pathname.endsWith(`/api/chorus/domain/${domain}/dependencies`), (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(deps(domain, consumedBy)) }));
+    await page.goto(at);
+    await page.evaluate((d) => renderFacetTables(document.getElementById('f'), d, { only: ['Dependencies'], domain: d }), domain);
+    const line = page.locator('#f div', { hasText: 'consumed by' }).last();
+    await expect(line).toBeVisible();
+    return line;
+  }
+  const pulse = [{ id: 'pulse', label: 'Pulse', kind: 'product' }];
+
+  test('alerts: a "Pulse" chip marked product; principles, read by no product, still says none', async ({ page }) => {
+    const alerts = await fold(page, 'alerts', pulse);
+    await expect(alerts.locator('a[data-reader="product"]')).toHaveText(/Pulse\s*product/);
+    expect(await alerts.locator('a[data-reader="product"]').getAttribute('href')).toBe('product.html?p=pulse');
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    const principles = await fold(page, 'principles', []);
+    await expect(principles.locator('.empty')).toHaveText('none');
+  });
+
+  test('NEGATIVE: with the product reader taken out of the answer, no product chip is drawn', async ({ page }) => {
+    const alerts = await fold(page, 'alerts', []);
+    await expect(alerts.locator('a[data-reader="product"]')).toHaveCount(0);
+    await expect(alerts.locator('.empty')).toHaveText('none');
+  });
+});

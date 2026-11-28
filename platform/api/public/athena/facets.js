@@ -100,6 +100,8 @@ async function renderFacetTables(el, fid, opts) {
   // domain page for a service's name says "the model has no domain named …".
   function readerChip(x) {
     const id = String(x.id || x);
+    // #5054 — a product reader links to its product page
+    if (x.kind === 'product') return `<a class="chip" data-reader="product" href="product.html?p=${encodeURIComponent(id)}">${esc(x.label || id)} <span class="src">product</span></a>`;
     if (x.kind === 'service') return `<a class="chip" data-reader="service" href="service.html?s=${encodeURIComponent(id.replace(/^service-/, ''))}">${esc(x.label || id)} <span class="src">service</span></a>`;
     return `<a class="chip" data-reader="domain" href="domain.html?d=${encodeURIComponent(id.replace(/-domain$/, ''))}">${esc(x.label || id)}</a>`;
   }
