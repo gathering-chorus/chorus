@@ -38,7 +38,7 @@
   "comment": "Every file under the four value-stream roots (`directing/`, `designing/`, `building/`, `proving/`) must live under `{products,domains,services,skills}/<name>/` (pending C1 reconciliation for `athena-gen`). Sources: ADR-041, DEC-1816. Checked as written: a tracked file under directing/designing/building/proving not inside {products,domains,services,skills}/<name>/. (#4963)",
   "gate": "arch",
   "status": "ratchet",
-  "baseline": "1228",
+  "baseline": "1232",
   "checkKind": "command",
   "checkSpec": "p=platform/scripts/policy-count; [ -x \"$p\" ] || p=\"$CHORUS_HOME/$p\"; \"$p\" arch-domain-directory-layout",
   "violationFixture": "platform/tests/fixtures/4963/arch-domain-directory-layout.sh"
