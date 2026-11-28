@@ -60,7 +60,7 @@ PY
   echo "$output" | grep -q '^ADD    services/principles-api' || { echo "$output"; return 1; }
   echo "$output" | grep -q '^ADD    services/pulse-api' || { echo "$output"; return 1; }
   echo "$output" | grep -q '^CHANGE domains/principles' || { echo "$output"; return 1; }
-  echo "$output" | grep -q '^CHANGE domains/awareness .*"hosts": \["service-pulse-api"\]' || { echo "$output"; return 1; }
+  echo "$output" | grep -q '^CHANGE domains/awareness .*"hosts": \["pulse-api"\]' || { echo "$output"; return 1; }
   echo "$output" | grep -q '2 add, 2 change, 0 delete; 0 same' || { echo "$output"; return 1; }
 }
 
@@ -73,7 +73,7 @@ PY
 @test "#5042 NEGATIVE: no hosts edge is a change, and a dry run calls no runner" {
   door done "" kept
   echo "$output" | grep -q '0 add, 1 change, 0 delete; 2 same' || { echo "a missing hosts edge read as same: $output"; return 1; }
-  echo "$output" | grep -q '^CHANGE domains/principles .*"hosts": \["service-principles-api"\]' || { echo "$output"; return 1; }
+  echo "$output" | grep -q '^CHANGE domains/principles .*"hosts": \["principles-api"\]' || { echo "$output"; return 1; }
   test ! -e "$T/runner.log" || { echo "a dry run called the runner"; return 1; }
 }
 
@@ -85,7 +85,7 @@ PY
 
 @test "#5042 a host already hosting another service keeps it beside the new one" {
   door done "service-other" kept
-  echo "$output" | grep -q '^CHANGE domains/principles .*"hosts": \["service-other", "service-principles-api"\]' || { echo "$output"; return 1; }
+  echo "$output" | grep -q '^CHANGE domains/principles .*"hosts": \["other", "principles-api"\]' || { echo "$output"; return 1; }
 }
 
 @test "#5042 the plan is the hosting Domain owner's: another role, even with --apply, writes nothing and is told who runs it" {

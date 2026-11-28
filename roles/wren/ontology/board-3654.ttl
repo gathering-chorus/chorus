@@ -159,10 +159,8 @@ chorus:board a chorus:Domain ;
   chorus:purpose "Group work into committed chunks with deterministic ordering so roles run bigger units without colliding on loose cards." ;
   chorus:ownedBy chorus:principal-wren ;
   chorus:atStep chorus:value-stream-step-directing ;
-  chorus:status "building" ;
   chorus:repoTarget "platform/services/cards" ;
-  chorus:definesVocabulary chorus:Chunk, chorus:ChunkMembership ;
-  chorus:gaps "Card is a thin FK stub (Vikunja SoR until #2159, not board-owned). Uniqueness enforcement (rank/roleSequence/loomSequence) lands via the DAL uniqueWithin/uniqueGlobal primitive paired with Silas (ADR-054) — inert until that ships. hasDesignDoc pending registration of the #3575 spike (cards-as-owl-class) as a chorus:Document." .
+  chorus:definesVocabulary chorus:Chunk, chorus:ChunkMembership .
 
 chorus:assignee a owl:ObjectProperty ;
     rdfs:label "assignee" ;
