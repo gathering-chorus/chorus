@@ -89,4 +89,25 @@ describe('#4293 domain dependencies read the CMDB edges', () => {
     expect(body._meta.error).toBe(true);
     expect(body._meta.message).toBe('store down');
   });
+
+  // #5054 — Pulse's product row consumes 12 domains; the fold must name it, not drop it.
+  const readers = (rows: Array<Record<string, string>>) => async (q: string) =>
+    ({ results: { bindings: q.includes('chorus:dependsOn')
+      ? rows.map((o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { value: v }])))
+      : [] } });
+  test('a product that consumes the domain is listed under consumedBy with kind product', async () => {
+    const r = await fetchChorusDomainDependencies({ sparql: readers([
+      { dir: 'consumedBy', other: C + 'pulse', label: 'Pulse', via: 'consumes', types: C + 'Product' },
+    ]), envelope }, 'alerts');
+    expect((r.body as any).data.direct.consumedBy).toEqual([{ id: 'pulse', label: 'Pulse', kind: 'product' }]);
+  });
+
+  test('NEGATIVE: a consumes reader that is neither Domain, Service nor Product is still dropped; no reader is an empty list', async () => {
+    const odd = await fetchChorusDomainDependencies({ sparql: readers([
+      { dir: 'consumedBy', other: C + 'stray', via: 'consumes', types: C + 'Skill' },
+    ]), envelope }, 'alerts');
+    expect((odd.body as any).data.direct.consumedBy).toEqual([]);
+    const none = await fetchChorusDomainDependencies({ sparql: readers([]), envelope }, 'principles');
+    expect((none.body as any).data.direct.consumedBy).toEqual([]);
+  });
 });

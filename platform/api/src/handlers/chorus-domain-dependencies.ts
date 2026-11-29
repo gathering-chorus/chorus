@@ -48,7 +48,8 @@ export interface ChorusDomainDependenciesDeps {
   now?: () => number;
 }
 
-type Entry = { id: string; label: string; kind?: 'service' | 'domain' };
+type Kind = 'service' | 'domain' | 'product';
+type Entry = { id: string; label: string; kind?: Kind };
 const localOf = (iri: string): string => iri.split('#').pop() || '';
 
 /** #4293 — dependsOn both ways from every graph, plus the legacy Domain->Domain consumes until #4289 migrates them. */
@@ -69,6 +70,7 @@ SELECT ?dir ?other (SAMPLE(?l) AS ?label) (GROUP_CONCAT(DISTINCT ?v; separator="
     // #5045 — a consumes edge names a reader only when a domain or a service holds it
     // (the shape allows both). Before, only Domain rows counted, so a service that
     // reads a domain was never listed. A dependsOn edge counts whatever holds it.
+    // #5054 — a product that consumes a domain (Pulse reads 12) is a reader too.
     if (b.dir.value === 'consumedBy' && b.via?.value === 'consumes' && !kind) continue;
     const list = b.dir.value === 'consumes' ? out.consumes : out.consumedBy;
     if (!list.some((e) => e.id === id)) list.push({ id, label: b.label?.value || id, ...(kind ? { kind } : {}) });
@@ -76,11 +78,12 @@ SELECT ?dir ?other (SAMPLE(?l) AS ?label) (GROUP_CONCAT(DISTINCT ?v; separator="
   return out;
 }
 
-/** #5045 — 'service' or 'domain' from a row's space-separated type IRIs; undefined for anything else. */
-function kindOf(types: string | undefined): 'service' | 'domain' | undefined {
+/** #5045, #5054 — 'service', 'domain' or 'product' from a row's space-separated type IRIs; undefined for anything else. */
+function kindOf(types: string | undefined): Kind | undefined {
   const local = (types || '').split(' ').map(localOf);
   if (local.includes('Service')) return 'service';
   if (local.includes('Domain')) return 'domain';
+  if (local.includes('Product')) return 'product';
   return undefined;
 }
 
