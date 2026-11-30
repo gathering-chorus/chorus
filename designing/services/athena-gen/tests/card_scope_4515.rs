@@ -144,6 +144,45 @@ fn negative_proof_instance_rows_do_not_excuse_an_unserved_class() {
     assert!(out.contains("in no product's domain") && out.contains("Orphan"), "{out}");
 }
 
+/// #5047 — a card whose only model source is the retirement ledger (five bare Value
+/// rows re-keyed, 2026-11-30 14:46) has nothing to generate; the deploy step runs
+/// its lines. It passes, saying so, instead of failing as "touches no product".
+const RETIRE_LINE: &str = "{\"retire_subject\": \"https://jeffbridwell.com/chorus#old-row\", \"graph\": \"urn:chorus:domains:widgets\", \"reason\": \"t\", \"by\": \"wren\", \"card\": \"9114\", \"status\": \"staged\"}\n";
+
+#[test]
+fn a_card_that_only_adds_retirement_lines_passes_and_generates_nothing() {
+    let (base, w) = werk("retire-only", "9114", &[("designing/schemas/model-retirements.jsonl", RETIRE_LINE.to_string())]);
+    let (code, out) = run(&base, &["generate", "--card", "9114"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("card #9114: retirement lines only, nothing to generate; the deploy step retires the rows"), "{out}");
+    assert!(!w.join("directing/products").exists(), "{out}");
+}
+
+/// NEGATIVE: retirement lines never excuse a TTL change. The same ledger line beside
+/// an untyped row that touches no product is still refused, as 9104 is.
+#[test]
+fn negative_proof_retirement_lines_do_not_excuse_a_ttl_that_touches_no_product() {
+    let (base, w) = werk("retire-and-ttl", "9115", &[
+        ("designing/schemas/model-retirements.jsonl", RETIRE_LINE.to_string()),
+        ("roles/wren/ontology/rows.ttl", format!("{P}c:some-row c:propertyKey \"k\" .\n")),
+    ]);
+    let (code, out) = run(&base, &["generate", "--card", "9115"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("card #9115: the card's model change touches no product"), "{out}");
+    assert!(!out.contains("retirement lines only"), "{out}");
+    assert!(!w.join("directing/products").exists());
+}
+
+/// The rule on its own: only the ledger, and at least one source.
+#[test]
+fn retirement_only_is_true_for_the_ledger_alone() {
+    use athena_gen::card::{retirement_only, RETIREMENT_LEDGER};
+    assert!(retirement_only(&[RETIREMENT_LEDGER.to_string()]));
+    assert!(!retirement_only(&[]), "no source is not a retirement");
+    assert!(!retirement_only(&[RETIREMENT_LEDGER.to_string(), "roles/wren/ontology/rows.ttl".to_string()]));
+    assert!(!retirement_only(&["roles/wren/ontology/rows.ttl".to_string()]));
+}
+
 #[test]
 fn negative_proof_a_card_with_no_model_change_or_no_werk_is_refused() {
     let (base, _) = werk("nomodel", "9105", &[("README", "x\n".into())]);

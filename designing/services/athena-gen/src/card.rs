@@ -121,6 +121,17 @@ pub fn changed_since_main(werk: &str, rels: &[String]) -> Result<BTreeSet<String
     Ok(out)
 }
 
+/// The retirement ledger, werk-relative: a model source that is not a model file.
+pub const RETIREMENT_LEDGER: &str = "designing/schemas/model-retirements.jsonl";
+
+/// #5047 — a card whose ONLY model source is the retirement ledger removes rows and
+/// changes no class, shape or row file: there is nothing to generate, and the deploy
+/// step runs the lines the card added. A TTL beside the ledger is not excused: it
+/// answers for itself, and still fails when it touches no product.
+pub fn retirement_only(sources: &[String]) -> bool {
+    !sources.is_empty() && sources.iter().all(|s| s == RETIREMENT_LEDGER)
+}
+
 /// product name → the classes it serves that the card touched; then the unserved classes.
 pub type ProductsFor = (BTreeMap<String, Vec<String>>, Vec<String>);
 
