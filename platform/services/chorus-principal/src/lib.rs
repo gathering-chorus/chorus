@@ -811,7 +811,8 @@ fn establish(ctx: &Ctx, role: &str, run_stamp: Option<String>, pane_arg: Option<
             // #5055 — a good login clears the revoked mark here, as the role, in the role
             // account's own identity folder: the one `seen` reads and `end_revoked` writes.
             // start_role clears only the launcher's copy, so a login could never lift it.
-            if matches!(st, LoginState::Recorded { .. }) {
+            // Only when the row itself still lets the role log in (may_clear_revoked).
+            if matches!(st, LoginState::Recorded { .. }) && may_clear_revoked(ctx, role) {
                 let _ = fs::remove_file(PathBuf::from(&ctx.identity_dir).join(role).join("revoked"));
             }
             // #4934 AC2 reopen — both ways in (a fresh login AND a resumed session) name the
@@ -1907,14 +1908,28 @@ fn record_run_stamped(ctx: &Ctx, role: &str, session: &str, l: &Live, conversati
 /// the identity API no longer lets it log in (its Principal row is gone, or is
 /// no longer an agent). An API that does not answer revokes nothing.
 fn revoked_now(ctx: &Ctx, role: &str) -> Option<String> {
+    let (body, code) = principal_answer(ctx, role);
+    if code != "200" && code != "404" { return None; }
+    // #5055 — a 200 that is not this role's Principal row was not read: it decides nothing
+    if code == "200" && !rows::is_principal_row(role, &body) { return None; }
+    rows::login_verdict(role, &code, &body, &ctx.api).err()
+}
+
+/// The identity API's answer for `role`'s Principal row: (body, HTTP code).
+fn principal_answer(ctx: &Ctx, role: &str) -> (String, String) {
     let url = format!("{}/v1/identity/principals/{}", ctx.api, role);
     let answer = door(ctx, &["-s", "-w", "\n%{http_code}", "--max-time", "3", &url]).unwrap_or_default();
     let (body, code) = answer.trim_end().rsplit_once('\n').unwrap_or(("", answer.trim()));
-    let code = code.trim();
-    if code != "200" && code != "404" { return None; }
-    // #5055 — a 200 that is not this role's Principal row was not read: it decides nothing
-    if code == "200" && !rows::is_principal_row(role, body) { return None; }
-    rows::login_verdict(role, code, body, &ctx.api).err()
+    (body.to_string(), code.trim().to_string())
+}
+
+/// #5055 (Silas's review) — the revoked mark is lifted only on a fresh read that IS this
+/// role's Principal row and still lets it log in: a principal whose kind changed but kept
+/// its hostAccount passes role_host_account and the token check, and a resumed login runs
+/// neither; while the door is unread the mark is the only thing that holds.
+fn may_clear_revoked(ctx: &Ctx, role: &str) -> bool {
+    let (body, code) = principal_answer(ctx, role);
+    code == "200" && rows::is_principal_row(role, &body) && rows::login_verdict(role, &code, &body, &ctx.api).is_ok()
 }
 
 fn end_revoked(ctx: &Ctx, role: &str, why: &str) {
