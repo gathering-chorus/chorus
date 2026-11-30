@@ -13,7 +13,7 @@ Written by the card's role (wren holds Write on the values graph; the rows have 
 The door, the runner, the compare, the 403 wait and the exit codes are land-4960-rows' own
 (one implementation): this script only names collections and a plan.
 --check reads the door and writes nothing: exit 0 when no value names a missing principle,
-1 when one does (each named), 2 when the door could not be read.
+1 when one does or a value has no link at all (each named), 2 when the door could not be read.
 Exit 0 = plan printed (or applied); 1 = a write was refused; 2 = the door or the plan could not be read.
 """
 import importlib.machinery
@@ -34,7 +34,8 @@ land.DOOR_CLASS = {
 }
 # Principles are read, never written here. They are served by their own generated API (#5017),
 # not by the model door, so they are read where every reader finds them: chorus-api's /owl route.
-PRINCIPLES = os.environ.get("PRINCIPLES_URL", "http://localhost:3340/owl") + "/v1/principles/principles?limit=1000"
+# PRINCIPLES_URL is the whole endpoint, the meaning platform/scripts/practice-coverage.sh gives it.
+PRINCIPLES = os.environ.get("PRINCIPLES_URL", "http://localhost:3340/owl/v1/principles/principles") + "?limit=1000"
 _values_live = land.load_live
 
 
@@ -90,14 +91,17 @@ def check():
     except Exception as e:
         print(f"door unreadable: {e}")
         return 2
-    total = dead_n = 0
+    total = dead_n = bare_n = 0
     for name, living, dead in parts:
         total += len(living) + len(dead)
         dead_n += len(dead)
         for d in dead:
             print(f"DEAD   values/{name} -> {d}")
-    print(f"{dead_n} dead of {total} links on {len(parts)} values")
-    return 1 if dead_n else 0
+        if not living and not dead:  # no link at all is not "no dead link": a value needs one
+            bare_n += 1
+            print(f"NOLINK values/{name}")
+    print(f"{dead_n} dead of {total} links on {len(parts)} values" + (f"; {bare_n} with no link" if bare_n else ""))
+    return 1 if dead_n or bare_n else 0
 
 
 land.plan = plan
@@ -105,4 +109,7 @@ land.policy_rows = lambda: []  # --ttl: no policy rows in this plan
 
 if __name__ == "__main__":
     argv = sys.argv[1:]
-    sys.exit(check() if "--check" in argv else land.main(argv))
+    if "--check" in argv and len(argv) > 1:
+        print("--check reads only and takes no other flag")
+        sys.exit(2)
+    sys.exit(check() if argv == ["--check"] else land.main(argv))

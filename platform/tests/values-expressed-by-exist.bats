@@ -33,6 +33,7 @@ fixed() {
 {"principles": [{"name": "hemenway-connect"}, {"name": "hemenway-observe"}],
  "values": [
   {"name": "xp-value-communication", "expressedBy": "hemenway-connect"},
+  {"name": "xp-value-courage", "expressedBy": "chorus:hemenway-connect"},
   {"name": "xp-value-feedback", "expressedBy": ["https://jeffbridwell.com/chorus#hemenway-observe"]}
  ]}
 EOF
@@ -60,7 +61,7 @@ EOF
   fixed
   run python3 "$S" --check
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  echo "$output" | grep -qF '0 dead of 2 links on 2 values' || { echo "$output"; return 1; }
+  echo "$output" | grep -qF '0 dead of 3 links on 3 values' || { echo "$output"; return 1; }
 }
 
 @test "AC1 NEGATIVE: --check fails on a value naming a principle that does not exist, and names it" {
@@ -92,4 +93,17 @@ EOF
   LAND_LIVE_JSON="$T/live.json" run python3 "$S"
   [ "$status" -eq 2 ] || { echo "status $status"; echo "$output"; return 1; }
   ! echo "$output" | grep -q '^CHANGE' || return 1
+}
+
+@test "AC1 NEGATIVE: --check fails on a value with no link at all, and refuses to run beside --apply" {
+  cat > "$T/live.json" <<'EOF'
+{"principles": [{"name": "hemenway-connect"}],
+ "values": [{"name": "xp-value-courage", "expressedBy": ""}, {"name": "xp-value-respect", "expressedBy": "hemenway-connect"}]}
+EOF
+  LAND_LIVE_JSON="$T/live.json" run python3 "$S" --check
+  [ "$status" -eq 1 ] || { echo "status $status"; echo "$output"; return 1; }
+  echo "$output" | grep -qF 'NOLINK values/xp-value-courage' || { echo "$output"; return 1; }
+  LAND_LIVE_JSON="$T/live.json" run python3 "$S" --check --apply
+  [ "$status" -eq 2 ] || { echo "status $status"; echo "$output"; return 1; }
+  echo "$output" | grep -qF 'takes no other flag' || { echo "$output"; return 1; }
 }
