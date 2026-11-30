@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""#5047: a value's "expressed by" links name only principles the principles API serves.
+DRY RUN unless --apply.
+# @domain: principles
+
+Measured 2026-11-30 11:47: five Value rows, four links each; three of each four named XP
+principles that #4358 removed (15 dead of 20). Jeff, 11-30 11:48: drop them. The plan is read
+from the door, not typed here: for each value it keeps the links whose principle the door serves
+and drops the rest (a patch of a link field removes what is no longer named). A value left with
+no living link stops the plan before anything is written (ValueShape: at least one), and so does
+a door that serves no principles (that is an unread door, not a reason to drop every link).
+Written by the card's role (wren holds Write on the values graph; the rows have no owner).
+The door, the runner, the compare, the 403 wait and the exit codes are land-4960-rows' own
+(one implementation): this script only names collections and a plan.
+--check reads the door and writes nothing: exit 0 when no value names a missing principle,
+1 when one does or a value has no link at all (each named), 2 when the door could not be read.
+Exit 0 = plan printed (or applied); 1 = a write was refused; 2 = the door or the plan could not be read.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_loader = importlib.machinery.SourceFileLoader("land4960", os.path.join(HERE, "land-4960-rows"))
+_spec = importlib.util.spec_from_loader("land4960", _loader)
+land = importlib.util.module_from_spec(_spec)
+_loader.exec_module(land)
+
+land.DOOR_CLASS = {
+    "values": ("/v1/values/values", "values", "values"),
+}
+# Principles are read, never written here. They are served by their own generated API (#5017),
+# not by the model door, so they are read where every reader finds them: chorus-api's /owl route.
+# PRINCIPLES_URL is the whole endpoint, the meaning platform/scripts/practice-coverage.sh gives it.
+PRINCIPLES = os.environ.get("PRINCIPLES_URL", "http://localhost:3340/owl/v1/principles/principles") + "?limit=1000"
+_values_live = land.load_live
+
+
+def load_live():
+    fixture = os.environ.get("LAND_LIVE_JSON")
+    live = _values_live()
+    if fixture:
+        rows = json.load(open(fixture)).get("principles", [])
+    else:
+        with urllib.request.urlopen(PRINCIPLES, timeout=15) as r:
+            rows = json.load(r).get("data") or []
+    live["principles"] = {x["name"]: x for x in rows}
+    return live
+
+
+land.load_live = load_live
+
+
+def links(row):
+    """A value's links as bare principle names: the door serves one as a scalar, many as a
+    list, and either as a bare name or a full IRI."""
+    v = row.get("expressedBy")
+    if v in (None, ""):
+        return []
+    return [str(x).rsplit("#", 1)[-1].removeprefix("chorus:") for x in (v if isinstance(v, list) else [v])]
+
+
+def split(live):
+    """[(value, living links, dead links)], or RuntimeError when the door cannot answer."""
+    served = set(live["principles"])
+    if not served:
+        raise RuntimeError("the door serves no principle; refusing to call every link dead")
+    if not live["values"]:
+        raise RuntimeError("the door serves no value")
+    return [(name, [l for l in links(row) if l in served], [l for l in links(row) if l not in served])
+            for name, row in sorted(live["values"].items())]
+
+
+def plan(live):
+    rows = []
+    for name, living, dead in split(live):
+        if dead and not living:
+            raise RuntimeError(f"values/{name} would keep no principle (all dead: {', '.join(dead)}); "
+                               "a value needs one, so this needs a decision, not a drop")
+        if dead:
+            rows.append(("values", name, {"expressedBy": living}))
+    return rows
+
+
+def check():
+    try:
+        parts = split(land.load_live())
+    except Exception as e:
+        print(f"door unreadable: {e}")
+        return 2
+    total = dead_n = bare_n = 0
+    for name, living, dead in parts:
+        total += len(living) + len(dead)
+        dead_n += len(dead)
+        for d in dead:
+            print(f"DEAD   values/{name} -> {d}")
+        if not living and not dead:  # no link at all is not "no dead link": a value needs one
+            bare_n += 1
+            print(f"NOLINK values/{name}")
+    print(f"{dead_n} dead of {total} links on {len(parts)} values" + (f"; {bare_n} with no link" if bare_n else ""))
+    return 1 if dead_n or bare_n else 0
+
+
+land.plan = plan
+land.policy_rows = lambda: []  # --ttl: no policy rows in this plan
+
+if __name__ == "__main__":
+    argv = sys.argv[1:]
+    if "--check" in argv and len(argv) > 1:
+        print("--check reads only and takes no other flag")
+        sys.exit(2)
+    sys.exit(check() if argv == ["--check"] else land.main(argv))
