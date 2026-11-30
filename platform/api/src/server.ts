@@ -2557,6 +2557,12 @@ app.get('/api/chorus/hooks/metrics', (_req: Request, res: Response) => {
 // moment a page is served through any other origin (the share tunnel exposed
 // this: browsers asked share-host:3360, which nothing serves). GET-only proxy;
 // upstream overridable for tests.
+/** #5055 — true when a JSON answer is the model door's Discovery index. */
+export function isDiscoveryIndex(contentType: string | null, body: Buffer): boolean {
+  if (!/json/i.test(contentType || '')) return false;
+  try { return (JSON.parse(body.toString('utf-8')) as { kind?: unknown } | null)?.kind === 'Discovery'; } catch { return false; }
+}
+
 app.use('/owl', async (req: Request, res: Response) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return res.status(405).json({ error: 'owl proxy is read-only (GET/HEAD)' });
@@ -2579,10 +2585,16 @@ app.use('/owl', async (req: Request, res: Response) => {
     const r = await fetch(route.target, {
       headers: { Accept: String(req.headers.accept || 'application/json') },
     });
-    res.status(r.status);
     const ct = r.headers.get('content-type');
+    const buf = Buffer.from(await r.arrayBuffer());
+    // #5055 — the door answered its Discovery index for a path that is not discovery (it
+    // did so for every unread request on 2026-11-29): that is not the rows asked for.
+    if (!route.discovery && !/^\/v1\/?(\?|$)/.test(path) && r.ok && isDiscoveryIndex(ct, buf)) {
+      return res.status(502).json({ error: 'unread', message: `the model door (${route.upstream}) answered its Discovery index for ${path}; nothing was read` });
+    }
+    res.status(r.status);
     if (ct) res.type(ct);
-    res.send(Buffer.from(await r.arrayBuffer()));
+    res.send(buf);
   } catch {
     res.status(502).json({ error: `${route.upstream} unreachable through the proxy` });
   }

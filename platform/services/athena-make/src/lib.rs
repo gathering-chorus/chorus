@@ -6570,10 +6570,22 @@ pub fn door_admit(active: &std::sync::atomic::AtomicUsize, max_conn: usize) -> R
     Ok(active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1)
 }
 
-/// #4916 — true when the read carried no request line (empty, or cut off before the
-/// path). Such a request routes to "/" and is answered with Discovery.
-pub fn is_empty_read(req: &str) -> bool {
-    req.lines().next().and_then(|l| l.split_whitespace().nth(1)).is_none()
+/// #5055 — the request line's target ("/v1/identity/principals/wren"), or None when
+/// no request line arrived (empty, or cut off before the path).
+pub fn request_target(req: &str) -> Option<String> {
+    req.lines().next().and_then(|l| l.split_whitespace().nth(1)).map(str::to_string)
+}
+
+/// #5055 — the answer to a read that carried no request line: 400, never the
+/// Discovery index. On 2026-11-29 the door answered such reads 200 + Discovery and
+/// every reader took the index for the row it asked for: five roles marked revoked,
+/// Jeff's messages stored as undeliverable, a domain page saying the domain is missing.
+pub fn empty_read_response() -> String {
+    http_response_ct(
+        status_line(400),
+        "{ \"error\": \"unread\", \"message\": \"athena-make: no request line arrived; nothing was routed\" }",
+        "application/json",
+    )
 }
 
 /// #4916 — the door's overload log line: kind (busy | empty-read) and in-flight count.
@@ -6627,11 +6639,11 @@ mod door_overload_4916 {
 
     #[test]
     fn an_empty_or_cut_read_is_detected_and_a_real_request_is_not() {
-        assert!(is_empty_read(""));
-        assert!(is_empty_read("GET"));
-        assert!(is_empty_read("\r\n"));
+        assert!(request_target("").is_none());
+        assert!(request_target("GET").is_none());
+        assert!(request_target("\r\n").is_none());
         // negative proof: the request that failed on 2026-11-06 is not an empty read
-        assert!(!is_empty_read("GET /v1/roles/roles?limit=500 HTTP/1.1\r\nHost: localhost:3360\r\n\r\n"));
+        assert_eq!(request_target("GET /v1/roles/roles?limit=500 HTTP/1.1\r\nHost: localhost:3360\r\n\r\n").as_deref(), Some("/v1/roles/roles?limit=500"));
     }
 
     #[test]
@@ -6674,6 +6686,8 @@ pub fn read_http_request<Rd: std::io::Read>(r: &mut Rd, max_body: usize) -> Stri
                     break None;
                 }
             }
+            // #5055 — an interrupted read is retried, not taken as the end of the request.
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break None,
         }
     };
@@ -6693,6 +6707,7 @@ pub fn read_http_request<Rd: std::io::Read>(r: &mut Rd, max_body: usize) -> Stri
         match r.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => data.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
@@ -6862,12 +6877,15 @@ pub fn serve(port: u16, tables: &[RouteTable]) -> R<()> {
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
                 let req_string = read_http_request(&mut stream, MAX_WRITE_BYTES);
                 let req = req_string.as_str();
-                if is_empty_read(req) {
-                    // #4916 — no request line arrived, so routing falls through to "/" and
-                    // the caller gets Discovery for whatever it asked. Logged, every time.
+                // #5055 — no request line arrived: logged (#4916) and answered 400. It used to
+                // fall through to "/" and answer 200 + Discovery for whatever was asked.
+                let Some(raw_path) = request_target(req) else {
                     door_overload("empty-read", active_ref.load(std::sync::atomic::Ordering::SeqCst), max_conn, overload_last);
-                }
-                let raw_path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/").to_string();
+                    let _ = stream.write_all(empty_read_response().as_bytes());
+                    let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return;
+                };
                 // #3506 / ADR-047 §7 — strip the query for ROUTING (so `?limit=&cursor=` never
                 // breaks select_table at serve level); carry it to handle for pagination.
                 let (path, query) = match raw_path.split_once('?') {

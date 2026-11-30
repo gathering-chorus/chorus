@@ -808,6 +808,12 @@ fn establish(ctx: &Ctx, role: &str, run_stamp: Option<String>, pane_arg: Option<
     match resumed.map(Ok).unwrap_or_else(|| do_login(ctx, role)) {
         Ok(st) => {
             ctx.write_state(role, &st);
+            // #5055 — a good login clears the revoked mark here, as the role, in the role
+            // account's own identity folder: the one `seen` reads and `end_revoked` writes.
+            // start_role clears only the launcher's copy, so a login could never lift it.
+            if matches!(st, LoginState::Recorded { .. }) {
+                let _ = fs::remove_file(PathBuf::from(&ctx.identity_dir).join(role).join("revoked"));
+            }
             // #4934 AC2 reopen — both ways in (a fresh login AND a resumed session) name the
             // domains; prod 09:48:40 borg-queen resumed and the event was never written
             if let LoginState::Recorded { session, .. } = &st { establish_domains(ctx, role, session); }
@@ -1906,6 +1912,8 @@ fn revoked_now(ctx: &Ctx, role: &str) -> Option<String> {
     let (body, code) = answer.trim_end().rsplit_once('\n').unwrap_or(("", answer.trim()));
     let code = code.trim();
     if code != "200" && code != "404" { return None; }
+    // #5055 — a 200 that is not this role's Principal row was not read: it decides nothing
+    if code == "200" && !rows::is_principal_row(role, body) { return None; }
     rows::login_verdict(role, code, body, &ctx.api).err()
 }
 
