@@ -39,8 +39,17 @@ var s=document.createElement('script');s.src=window.basePath('/js/base-path.js')
   try {
     // edges (ownedBy/atStep/partOf/definesVocabulary) live on the COLLECTION row;
     // literals on the entity read. Merge both.
+    // #5055 — the model is read or the page says it could not read it: the entity's 404 is
+    // the graph's "no such domain"; any other failure, or an answer without rows, is unread.
+    const readRows = async (path, absentOk) => {
+      let env;
+      try { env = await fetchJSON(path); }
+      catch (e) { if (absentOk && /^404 /.test(String(e.message))) return { data: {} }; throw new Error(`could not read the model: ${e.message}`); }
+      if (!env || env.data === undefined || env.kind === 'Discovery') throw new Error(`could not read the model: ${path} answered without its rows`);
+      return env;
+    };
     const [entEnv, collEnv, prodsEnv] = await Promise.all([
-      fetchJSON(`/domains/${encodeURIComponent(d)}`), fetchJSON('/domains'), fetchJSON('/products')]);
+      readRows(`/domains/${encodeURIComponent(d)}`, true), readRows('/domains'), readRows('/products')]);
     const lit = (Array.isArray(entEnv.data) ? entEnv.data[0] : entEnv.data) || {};
     const row = ((collEnv.data || []).find(r => r.name === d)) || {};
     const e = { ...row, ...Object.fromEntries(Object.entries(lit).filter(([, v]) => v !== '' && v != null)) };

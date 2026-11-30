@@ -101,8 +101,11 @@ export async function fetchPresenceView(role: string, base = process.env.ATHENA_
     const get = async (p: string): Promise<unknown[]> => {
       const r = await fetch(`${base}/v1/identity/${p}?limit=5000`, { signal: AbortSignal.timeout(2000) });
       if (!r.ok) throw new Error(`${p} answered HTTP ${r.status}`);
-      const body = (await r.json()) as { data?: unknown[] };
-      return body.data ?? [];
+      // #5055 — a 200 with no data list (the door's Discovery index, 2026-11-29) was not
+      // read: it throws to "unread" so delivery retries, never "unregistered".
+      const body = (await r.json()) as { data?: unknown } | null;
+      if (!Array.isArray(body?.data)) throw new Error(`${p} answered HTTP ${r.status} without a data list`);
+      return body.data;
     };
     const [presences, runs] = await Promise.all([get('presences'), get('sessionruns')]);
     return {

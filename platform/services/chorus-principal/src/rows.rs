@@ -601,6 +601,16 @@ pub fn is_person_reply(answer: &str) -> bool {
             .is_some_and(|v| v["data"]["principalKind"].as_str() == Some("person"))
 }
 
+/// #5055 — true only when `body` is the door's Principal row for `name`: kind
+/// "Principal" and an id naming `name` ("chorus:kade"). On 2026-11-29 the door answered
+/// 200 with its Discovery index and all five roles were marked revoked from it;
+/// anything else is an answer that was not read, never a decision.
+pub fn is_principal_row(name: &str, body: &str) -> bool {
+    let row = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
+    let id = row["id"].as_str().unwrap_or_default();
+    row["kind"].as_str() == Some("Principal") && id.rsplit([':', '#', '/']).next() == Some(name)
+}
+
 /// #4368 — the login decision from the identity API's answer for one
 /// principal: `code` is the HTTP status, `body` the JSON it returned.
 pub fn login_verdict(name: &str, code: &str, body: &str, api: &str) -> Result<Option<String>, String> {
