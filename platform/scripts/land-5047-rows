@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""#5047: a value's "expressed by" links name only principles the principles API serves.
-DRY RUN unless --apply.
+"""#5047: the five Value rows, re-keyed so the door can find them, each linked only to a
+principle the principles API serves. DRY RUN unless --apply.
 # @domain: principles
 
 Measured 2026-11-30 11:47: five Value rows, four links each; three of each four named XP
-principles that #4358 removed (15 dead of 20). Jeff, 11-30 11:48: drop them. The plan is read
-from the door, not typed here: for each value it keeps the links whose principle the door serves
-and drops the rest (a patch of a link field removes what is no longer named). A value left with
-no living link stops the plan before anything is written (ValueShape: at least one), and so does
-a door that serves no principles (that is an unread door, not a reason to drop every link).
-Written by the card's role (wren holds Write on the values graph; the rows have no owner).
+principles that #4358 removed (15 dead of 20). Jeff, 11-30 11:48: drop them. The first land
+(14:08) tried to change the rows in place and the door answered 404 for all five: they are keyed
+bare (chorus:xp-value-respect) and the door looks for chorus:value-<name>. Silas, 14:39: re-key,
+no exception in the door. So this land does two things, in the order werk-deploy runs them:
+  1. the model deploy retires the five bare rows (designing/schemas/model-retirements.jsonl);
+  2. this script adds them back as chorus:value-<name> from designing/domains/values/values-5047.json
+     (label and comment as the door served them at 14:40, and the one living principle each).
+The August rows also held techReading, jeffReading and a source; ValueShape has no such fields,
+the door never served them and cannot write them. They stay in roles/wren/ontology/values-4006.ttl.
+A planned link to a principle the door does not serve stops the plan before anything is written,
+and so does a door that serves no principles (an unread door is not a reason to write).
+Written by the card's role (wren holds Write on the values graph).
 The door, the runner, the compare, the 403 wait and the exit codes are land-4960-rows' own
 (one implementation): this script only names collections and a plan.
 --check reads the door and writes nothing: exit 0 when no value names a missing principle,
@@ -74,14 +80,19 @@ def split(live):
             for name, row in sorted(live["values"].items())]
 
 
+PLAN = os.path.join(land.ROOT, "designing/domains/values/values-5047.json")
+
+
 def plan(live):
+    served = set(live["principles"])
+    if not served:
+        raise RuntimeError("the door serves no principle; refusing to write links it cannot check")
     rows = []
-    for name, living, dead in split(live):
-        if dead and not living:
-            raise RuntimeError(f"values/{name} would keep no principle (all dead: {', '.join(dead)}); "
-                               "a value needs one, so this needs a decision, not a drop")
-        if dead:
-            rows.append(("values", name, {"expressedBy": living}))
+    for r in json.load(open(PLAN)):
+        missing = [l for l in r["expressedBy"] if l not in served]
+        if missing or not r["expressedBy"]:
+            raise RuntimeError(f"values/{r['name']} would link to no served principle ({', '.join(missing) or 'no link'})")
+        rows.append(("values", r["name"], {"label": r["label"], "comment": r["comment"], "expressedBy": r["expressedBy"]}))
     return rows
 
 
