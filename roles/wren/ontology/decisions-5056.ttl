@@ -65,6 +65,8 @@ chorus:decision a owl:DatatypeProperty ;
     rdfs:label "decision" ;
     rdfs:comment "What was decided." .
 chorus:supersededBy a owl:ObjectProperty ;
+    rdfs:domain chorus:Decision ;
+    rdfs:range chorus:Decision ;
     rdfs:label "superseded by" ;
     rdfs:comment "The later decision that replaces this one." .
 chorus:rationale a owl:DatatypeProperty ;
