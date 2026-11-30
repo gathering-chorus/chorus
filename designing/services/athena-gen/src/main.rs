@@ -189,6 +189,12 @@ fn card_mode(cmd: &str, card_id: &str, args: &[String]) {
         println!("card #{}: {} instance row(s) only, nothing to generate; the seed step deploys them: {}", card.card, names.len(), names.join(", "));
         return;
     }
+    // #5047 — the retirement ledger is the card's only model source: rows leave, nothing
+    // is generated, and the deploy step runs the lines the card added
+    if products.is_empty() && athena_gen::card::retirement_only(&card.sources) {
+        println!("card #{}: retirement lines only, nothing to generate; the deploy step retires the rows", card.card);
+        return;
+    }
     if products.is_empty() {
         die(format!("card #{}: the card's model change touches no product — nothing to generate", card.card));
     }

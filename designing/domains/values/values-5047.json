@@ -1,0 +1,42 @@
+[
+ {
+  "name": "communication",
+  "label": "Communication",
+  "comment": "When problems arise, someone usually already knew the answer — but that knowledge did not reach the person who could act on it. Communication is the value that closes that gap; most problems in software are communication problems wearing a technical costume.",
+  "expressedBy": [
+   "hemenway-connect"
+  ]
+ },
+ {
+  "name": "courage",
+  "label": "Courage",
+  "comment": "Effective action in the face of fear. Sometimes that means speaking a truth nobody wants to hear; sometimes it means throwing away a solution that took a week. Courage without the other values is dangerous — with them it is productive.",
+  "expressedBy": [
+   "hemenway-turn-problems-into-solutions"
+  ]
+ },
+ {
+  "name": "feedback",
+  "label": "Feedback",
+  "comment": "Every scale has its loop — the test, the demo, the pair, the release. Optimism is an occupational hazard of programming; feedback is the treatment. Ask a question and take the answer, rather than deciding in advance what it will be.",
+  "expressedBy": [
+   "hemenway-observe"
+  ]
+ },
+ {
+  "name": "respect",
+  "label": "Respect",
+  "comment": "The value underneath the rest. If members of a team do not care about each other and what they are doing, no practice will save the project. Everyone's contribution matters; everyone needs to belong.",
+  "expressedBy": [
+   "hemenway-function-supported-by-multiple-elements"
+  ]
+ },
+ {
+  "name": "simplicity",
+  "label": "Simplicity",
+  "comment": "What is the simplest thing that could possibly work? Eliminate wasted complexity, and treat the question as a bet: usually simple is right, and when it is wrong the cost of having been simple is small.",
+  "expressedBy": [
+   "hemenway-least-change-greatest-effect"
+  ]
+ }
+]
