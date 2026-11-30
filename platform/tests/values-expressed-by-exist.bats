@@ -1,18 +1,18 @@
 #!/usr/bin/env bats
-# @test-type: unit — the rows plan against a fixture of the door (LAND_LIVE_JSON) and the werk's own
-# value and principle sources; dry run, no store, no network, the runner is never called
+# @test-type: unit — the rows plan against a fixture of the door (LAND_LIVE_JSON); dry run, no store,
+# no network, the runner is never called
 # @domain: principles
 # @card: #5047 AC1 · owner: wren
 # Covers: platform/scripts/land-5047-rows
 # What Jeff sees: every principle a value says it is expressed by is one the principles API
 # serves. On 2026-11-30 15 of the 20 links named XP principles that #4358 removed; Jeff said drop.
+# The rows live in the store (#4432); roles/wren/ontology/values-4006.ttl is their August seed, loaded by
+# nothing, and is left as it is: changing it makes the model pipeline load it as model (run 2, 13:40).
 
 setup() {
   ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   S="$ROOT/platform/scripts/land-5047-rows"
   T="$BATS_TEST_TMPDIR"
-  VALUES="$ROOT/roles/wren/ontology/values-4006.ttl"
-  PRINCIPLES="$ROOT/roles/wren/ontology/principles-instances-3749.ttl"
 }
 
 # the door as it stood on 2026-11-30 11:47, cut to two values and three principles
@@ -37,15 +37,6 @@ fixed() {
  ]}
 EOF
   export LAND_LIVE_JSON="$T/live.json"
-}
-
-# the principles a values file links to that the principles file does not define, one per line
-dead_in_source() {
-  riot --output=nt "$PRINCIPLES" | grep -F '<https://jeffbridwell.com/chorus#Principle> .' | sed 's/^<[^#]*#\([^>]*\)>.*/\1/' | sort -u > "$T/served"
-  riot --output=nt "$1" | grep -F '<https://jeffbridwell.com/chorus#expressedBy>' | sed 's/.*#\([^>]*\)> \.$/\1/' | sort -u > "$T/linked"
-  [ -s "$T/served" ] || { echo "no principle read from $PRINCIPLES"; return 2; }
-  [ -s "$T/linked" ] || { echo "no expressedBy link read from $1"; return 2; }
-  comm -13 "$T/served" "$T/linked"
 }
 
 @test "AC1: the plan keeps each value's living principle and drops the removed ones, nothing written" {
@@ -101,20 +92,4 @@ EOF
   LAND_LIVE_JSON="$T/live.json" run python3 "$S"
   [ "$status" -eq 2 ] || { echo "status $status"; echo "$output"; return 1; }
   ! echo "$output" | grep -q '^CHANGE' || return 1
-}
-
-@test "AC1: the values source in the repo links only to principles the principles source defines" {
-  run dead_in_source "$VALUES"
-  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ -z "$output" ] || { echo "dead links in $VALUES:"; echo "$output"; return 1; }
-  # all five values still hold a link (ValueShape: at least one)
-  [ "$(riot --output=nt "$VALUES" | grep -cF '<https://jeffbridwell.com/chorus#expressedBy>')" -eq 5 ]
-}
-
-@test "AC1 NEGATIVE: the source check names a removed principle when a value links to one" {
-  sed 's/chorus:expressedBy chorus:hemenway-connect ;/chorus:expressedBy chorus:hemenway-connect , chorus:xp-flow ;/' "$VALUES" > "$T/bad.ttl"
-  ! cmp -s "$VALUES" "$T/bad.ttl" || { echo "the fixture did not change the file"; return 1; }
-  run dead_in_source "$T/bad.ttl"
-  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ "$output" = "xp-flow" ] || { echo "got: $output"; return 1; }
 }

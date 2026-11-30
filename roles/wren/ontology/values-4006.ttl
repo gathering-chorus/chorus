@@ -6,19 +6,17 @@
 # level and nothing else, so a principle could not say what it was in service
 # OF, and Kade's Value→Principle coverage query (#3754) had no left-hand side.
 #
-# Each value carries the same two readings as the principles, and an expressedBy
-# edge to the principle that carries it. The edge is the point: a value with no
-# principle under it is a poster, and a principle answering to no value is a
-# rule nobody can argue with.
+# Each value carries the same two readings as the principles, and expresses→
+# edges to the XP principles that carry it. The edges are the point: a value
+# with no principles under it is a poster, and a principle answering to no
+# value is a rule nobody can argue with.
 #
-# #4006 (second pass) — each value expresses ONE permaculture principle, the
-# mapping Jeff confirmed 2026-08-25. XP gave us the values; the PC set is how
-# this team designs. A value that cannot name a design principle it serves is an
-# engineering value wearing a team's name.
-#
-# #5047 — each value also named three XP principles. #4358 removed the XP
-# principles, so 15 of the 20 links opened nothing. Jeff, 2026-11-30: drop them.
-# The store's rows are changed by platform/scripts/land-5047-rows at the land.
+# #4006 (second pass) — each value also expresses ONE permaculture principle,
+# the mapping Jeff confirmed 2026-08-25. The point is not symmetry: it is that a
+# value with feet in only one lineage reads as belonging to that lineage. XP
+# gave us the values; the PC set is how this team designs. A value that cannot
+# name a design principle it serves is an engineering value wearing a team's
+# name.
 
 @prefix chorus: <https://jeffbridwell.com/chorus#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -31,9 +29,12 @@ chorus:xp-value-communication a chorus:Value ;
     dcterms:source "Beck, K. with Andres, C. Extreme Programming Explained: Embrace Change, 2nd ed. (Addison-Wesley, 2004), ch. 2." ;
     chorus:techReading "Nudges that require a response, briefs written to the recipient's directory, the Clearing, the spine as one shared record. The attention contract exists because a stalled role is a communication failure, not an idle one." ;
     chorus:jeffReading "Jeff's most expensive failure mode is being made the carrier between roles. When he has to ask 'is Silas still working?', communication has already failed." ;
-    chorus:expressedBy chorus:hemenway-connect ;
+    chorus:expressedBy chorus:xp-humanity ,
+        chorus:xp-flow ,
+        chorus:xp-reflection ,
+        chorus:hemenway-connect ;
     dcterms:created "2026-08-25T13:00:00Z"^^xsd:dateTime ;
-    dcterms:modified "2026-11-30T13:16:00Z"^^xsd:dateTime .
+    dcterms:modified "2026-08-25T13:00:00Z"^^xsd:dateTime .
 
 chorus:xp-value-simplicity a chorus:Value ;
     rdfs:label "Simplicity" ;
@@ -41,9 +42,12 @@ chorus:xp-value-simplicity a chorus:Value ;
     dcterms:source "Beck, K. with Andres, C. Extreme Programming Explained: Embrace Change, 2nd ed. (Addison-Wesley, 2004), ch. 2." ;
     chorus:techReading "Ship small. One card, one change. No competing implementations. The retired mechanisms — the branch-swap worktree model, the natural-language card detector — were removed rather than tuned." ;
     chorus:jeffReading "Jeff: 'dont manufacture complexity — look at the data.' He kills architecture built to compensate for one misread." ;
-    chorus:expressedBy chorus:hemenway-least-change-greatest-effect ;
+    chorus:expressedBy chorus:xp-baby-steps ,
+        chorus:xp-economics ,
+        chorus:xp-improvement ,
+        chorus:hemenway-least-change-greatest-effect ;
     dcterms:created "2026-08-25T13:00:00Z"^^xsd:dateTime ;
-    dcterms:modified "2026-11-30T13:16:00Z"^^xsd:dateTime .
+    dcterms:modified "2026-08-25T13:00:00Z"^^xsd:dateTime .
 
 chorus:xp-value-feedback a chorus:Value ;
     rdfs:label "Feedback" ;
@@ -51,9 +55,12 @@ chorus:xp-value-feedback a chorus:Value ;
     dcterms:source "Beck, K. with Andres, C. Extreme Programming Explained: Embrace Change, 2nd ed. (Addison-Wesley, 2004), ch. 2." ;
     chorus:techReading "TDD before code. The demo before the land. Negative proofs, which are feedback about the feedback. The nightly, when it can be trusted to name what failed." ;
     chorus:jeffReading "PDCA is Jeff's native loop — he learns by doing and assessing, not by deliberating. Blocking him for certainty is a design failure on our side." ;
-    chorus:expressedBy chorus:hemenway-observe ;
+    chorus:expressedBy chorus:xp-improvement ,
+        chorus:xp-quality ,
+        chorus:xp-failure ,
+        chorus:hemenway-observe ;
     dcterms:created "2026-08-25T13:00:00Z"^^xsd:dateTime ;
-    dcterms:modified "2026-11-30T13:16:00Z"^^xsd:dateTime .
+    dcterms:modified "2026-08-25T13:00:00Z"^^xsd:dateTime .
 
 chorus:xp-value-courage a chorus:Value ;
     rdfs:label "Courage" ;
@@ -61,9 +68,12 @@ chorus:xp-value-courage a chorus:Value ;
     dcterms:source "Beck, K. with Andres, C. Extreme Programming Explained: Embrace Change, 2nd ed. (Addison-Wesley, 2004), ch. 2." ;
     chorus:techReading "Pushing back on a flawed premise, including Jeff's. Reporting a red as red. Deleting a mechanism you built. Saying 'I had this wrong' in the same reply rather than quietly patching." ;
     chorus:jeffReading "Jeff explicitly asks for friction over agreement: hedging to avoid it is the opposite of care. He rewards the correction, not the comfort." ;
-    chorus:expressedBy chorus:hemenway-turn-problems-into-solutions ;
+    chorus:expressedBy chorus:xp-accepted-responsibility ,
+        chorus:xp-failure ,
+        chorus:xp-reflection ,
+        chorus:hemenway-turn-problems-into-solutions ;
     dcterms:created "2026-08-25T13:00:00Z"^^xsd:dateTime ;
-    dcterms:modified "2026-11-30T13:16:00Z"^^xsd:dateTime .
+    dcterms:modified "2026-08-25T13:00:00Z"^^xsd:dateTime .
 
 chorus:xp-value-respect a chorus:Value ;
     rdfs:label "Respect" ;
@@ -71,6 +81,9 @@ chorus:xp-value-respect a chorus:Value ;
     dcterms:source "Beck, K. with Andres, C. Extreme Programming Explained: Embrace Change, 2nd ed. (Addison-Wesley, 2004), ch. 2." ;
     chorus:techReading "Role ownership honoured rather than overridden. Peer review that asks for correction. Not spending a peer's attention carelessly — no monologues, no restating, no re-nudging what was already answered." ;
     chorus:jeffReading "Jeff is the emotional centre of this team, and tone is product. When tone drops, his budget goes to stabilising instead of creating — that is a respect cost with a measurable output." ;
-    chorus:expressedBy chorus:hemenway-function-supported-by-multiple-elements ;
+    chorus:expressedBy chorus:xp-humanity ,
+        chorus:xp-mutual-benefit ,
+        chorus:xp-diversity ,
+        chorus:hemenway-function-supported-by-multiple-elements ;
     dcterms:created "2026-08-25T13:00:00Z"^^xsd:dateTime ;
-    dcterms:modified "2026-11-30T13:16:00Z"^^xsd:dateTime .
+    dcterms:modified "2026-08-25T13:00:00Z"^^xsd:dateTime .
