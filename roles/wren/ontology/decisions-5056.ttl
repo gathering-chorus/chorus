@@ -22,6 +22,12 @@
 # No IRI pattern is set here: a pattern the door's mint does not match makes
 # every row unreadable by name (#5047, 2026-11-30 14:08).
 #
+# A field is declared once, on the shape of the class that owns it. The two kinds do
+# not declare decisionNumber again to narrow its pattern: the door refuses a class whose
+# shapes declare one field twice with different kinds (#4163), and it then serves neither
+# kind (model run 1, 2026-11-30 17:19). A business decision's DEC- number is held by the
+# land script's plan check and its test instead.
+#
 # Every field is described here, in the model, and says whether it is required.
 
 @prefix chorus: <https://jeffbridwell.com/chorus#> .
@@ -123,10 +129,6 @@ chorus:DecisionShape a sh:NodeShape ;
 chorus:BusinessDecisionShape a sh:NodeShape ;
     sh:targetClass chorus:BusinessDecision ;
     rdfs:comment "A business decision: the shared fields plus why, and where it holds." ;
-    sh:property [ sh:path chorus:decisionNumber ; sh:pattern "^DEC-[0-9]+$" ;
-                  sh:name "number" ;
-                  sh:description "Required. A business decision is numbered DEC-N." ;
-                  sh:message "a business decision is numbered DEC-N" ] ;
     sh:property [ sh:path chorus:rationale ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 20 ;
                   sh:name "rationale" ;
                   sh:description "Required. Why the team chose this." ] ;
@@ -139,9 +141,6 @@ chorus:BusinessDecisionShape a sh:NodeShape ;
 chorus:ArchitectureDecisionShape a sh:NodeShape ;
     sh:targetClass chorus:ArchitectureDecision ;
     rdfs:comment "An architecture decision: the shared fields plus what it costs and what else was weighed." ;
-    sh:property [ sh:path chorus:decisionNumber ; sh:pattern "^(ADR|DEC)-[0-9]+$" ;
-                  sh:name "number" ;
-                  sh:description "Required. ADR-N, or the DEC-N it was first recorded under." ] ;
     sh:property [ sh:path chorus:consequences ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 20 ;
                   sh:name "consequences" ;
                   sh:description "Required. What the decision makes easier and what it makes harder." ] ;
