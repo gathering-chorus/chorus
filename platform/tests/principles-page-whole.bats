@@ -41,7 +41,7 @@ door_after() {
   python3 - "$PLAN" "$T/live.json" "$S" <<'PY'
 import json, sys
 plan = json.load(open(sys.argv[1]))
-fields = ("label", "decisionNumber", "decidedOn", "status", "context", "decision", "rationale", "source", "appliesTo")
+fields = ("label", "decisionNumber", "decidedOn", "status", "context", "decision", "rationale", "source", "holdsFor")
 rows = [{"name": r["name"], **{k: r[k] for k in fields}, "hasDomain": "principles", "ownedBy": "principal-wren"} for r in plan]
 # the document row exactly as the script plans it (its own DESIGN_DOC), so the two cannot drift
 import importlib.machinery, importlib.util

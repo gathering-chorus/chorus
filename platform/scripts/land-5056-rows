@@ -57,7 +57,7 @@ DESIGN_DOC = [
 # LAND_5056_PLAN names another plan file: the tests hand the script a broken one
 PLAN = os.environ.get("LAND_5056_PLAN") or os.path.join(land.ROOT, "designing/domains/decisions/decisions-5056.json")
 FIELDS = ("label", "decisionNumber", "decidedOn", "status", "context", "decision", "rationale",
-          "source", "appliesTo", "hasDomain")
+          "source", "holdsFor", "hasDomain")
 
 
 def plan(_live):

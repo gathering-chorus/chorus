@@ -28,6 +28,11 @@
 # kind (model run 1, 2026-11-30 17:19). A business decision's DEC- number is held by the
 # land script's plan check and its test instead.
 #
+# Two fields keep the names a reader knows ("superseded by", "applies to") under their own
+# properties, replacedBy and holdsFor: chorus:supersededBy already means a v1 class's
+# successor class, and chorus:appliesTo already links a policy to its domains. One property,
+# one meaning (cicd run 1, 2026-11-30 17:58: appliesTo declared twice).
+#
 # Every field is described here, in the model, and says whether it is required.
 
 @prefix chorus: <https://jeffbridwell.com/chorus#> .
@@ -64,7 +69,7 @@ chorus:context a owl:DatatypeProperty ;
 chorus:decision a owl:DatatypeProperty ;
     rdfs:label "decision" ;
     rdfs:comment "What was decided." .
-chorus:supersededBy a owl:ObjectProperty ;
+chorus:replacedBy a owl:ObjectProperty ;
     rdfs:domain chorus:Decision ;
     rdfs:range chorus:Decision ;
     rdfs:label "superseded by" ;
@@ -72,7 +77,7 @@ chorus:supersededBy a owl:ObjectProperty ;
 chorus:rationale a owl:DatatypeProperty ;
     rdfs:label "rationale" ;
     rdfs:comment "Why the team chose this." .
-chorus:appliesTo a owl:DatatypeProperty ;
+chorus:holdsFor a owl:DatatypeProperty ;
     rdfs:label "applies to" ;
     rdfs:comment "Where the decision holds: a product, a role, a practice." .
 chorus:consequences a owl:DatatypeProperty ;
@@ -117,7 +122,7 @@ chorus:DecisionShape a sh:NodeShape ;
     sh:property [ sh:path chorus:hasDomain ; sh:minCount 0 ; sh:nodeKind sh:IRI ; sh:class chorus:Domain ;
                   sh:name "domain" ;
                   sh:description "Optional. The domain or domains the decision is about." ] ;
-    sh:property [ sh:path chorus:supersededBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class chorus:Decision ;
+    sh:property [ sh:path chorus:replacedBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class chorus:Decision ;
                   sh:name "superseded by" ;
                   sh:description "Optional. The later decision that replaces this one; set when status is superseded." ] ;
     # Jeff, 2026-09-16 (#4183): the owner of a row is a principal. The door stamps
@@ -134,7 +139,7 @@ chorus:BusinessDecisionShape a sh:NodeShape ;
     sh:property [ sh:path chorus:rationale ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 20 ;
                   sh:name "rationale" ;
                   sh:description "Required. Why the team chose this." ] ;
-    sh:property [ sh:path chorus:appliesTo ; sh:maxCount 1 ; sh:datatype xsd:string ;
+    sh:property [ sh:path chorus:holdsFor ; sh:maxCount 1 ; sh:datatype xsd:string ;
                   sh:name "applies to" ;
                   sh:description "Optional. Where the decision holds: a product, a role, a practice." ] ;
     chorus:instancesGraph "urn:chorus:domains:decisions" ;
