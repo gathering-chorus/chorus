@@ -57,7 +57,11 @@ async function renderFacetTables(el, fid, opts) {
     // to each, and the routes each describes. The code crawl's endpoints were chorus-api's old routes.
     { t: 'API Contract', u: OWL + '/', k: '_api', load: apiContract, cols: ['httpMethod', 'routePath'], src: 'OpenAPI · model door discovery' },
     { t: 'Dependencies', u: DOM + fid + '/dependencies', k: '_deps' },
-    { t: 'Decisions', u: DOM + fid + '/decisions', k: 'decisions', cols: ['id', 'title', 'type', 'date'] },
+    // #5056 — a decision is shown by the number the team cites (DEC-3749), not by its row id
+    // (the `id` column is drawn with a card's "#"). An ADR or Approval row carries no number,
+    // so its own name stands in. The kind reads as words: "BusinessDecision" is "business".
+    { t: 'Decisions', u: DOM + fid + '/decisions', k: 'decisions', cols: ['number', 'title', 'kind', 'date'], one: ['number', 'date'],
+      prep: r => ({ ...r, number: r.number || r.id, kind: String(r.type || '').replace(/Decision$/, '').toLowerCase() || String(r.type || '') }) },
     // #5041 — Jeff, 2026-11-25 10:59: "the ui interfaces fold must give clickable links". A route
     // is the page's own address, so it is a link to that page, through the mount.
     { t: 'UI Pages', u: OWL + '/code/pages' + forDomain, k: 'items', graph: true, filter: onDomain, cols: ['route', 'filePath', 'pageType'], src: 'chorus:Page · hasDomain = ' + dname,
@@ -173,7 +177,8 @@ async function renderFacetTables(el, fid, opts) {
         : '<div class="empty">no dependencies recorded</div>');
     } else {
       const items = unwrap(b, f.k, f.alt);
-      const rows = f.filter ? items.filter(f.filter) : items;
+      const kept = f.filter ? items.filter(f.filter) : items;
+      const rows = f.prep ? kept.map(f.prep) : kept;   // #5056: a fold may shape a row for reading
       count = rows.length;
       // #4285 — a zero names the graph that was asked, so "0" can never mean
       // "the page asked the wrong graph" without saying so.

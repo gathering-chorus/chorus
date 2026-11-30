@@ -453,6 +453,42 @@ function foldInfraBindings(bindings: InfraBinding[]): InfraEnv[] {
   return Array.from(map.values());
 }
 
+// #5056 — where a domain's services run, from the model. The fold read only the legacy
+// urn:borg:instances environments, which no domain made since holds, so principles showed 0
+// while its API ran under launchd on Library (and a hand-written note on the row said so).
+// The rows are the ones the Services fold shows: the services the Domain row hosts, the units
+// the services crawl found running them, and the machine each unit is on. Nothing is listed here.
+type UnitBinding = { name?: { value: string }; host?: { value: string }; state?: { value: string } };
+
+function buildRunningUnitsQuery(sdId: string): string {
+  return `PREFIX chorus: <https://jeffbridwell.com/chorus#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?name ?host ?state WHERE {
+  GRAPH <urn:chorus:domains:domains> { <https://jeffbridwell.com/chorus#${sdId}> chorus:hosts ?svc }
+  GRAPH <urn:chorus:domains:services> {
+    ?u chorus:runsService ?svc ; chorus:launchdLabel ?name .
+    OPTIONAL { ?u chorus:onMachine ?m }
+    OPTIONAL { ?u chorus:runState ?state }
+  }
+  OPTIONAL { GRAPH <urn:chorus:domains:infrastructure> { ?m rdfs:label ?host } }
+} ORDER BY ?host ?name`;
+}
+
+/** One row per running unit; a unit the crawl placed on no machine keeps host null (never a guess). */
+function unitEnvs(bindings: UnitBinding[]): InfraEnv[] {
+  const seen = new Set<string>();
+  const out: InfraEnv[] = [];
+  for (const b of bindings) {
+    const name = b.name?.value || '';
+    const host = b.host?.value || null;
+    const key = `${name}|${host ?? ''}`;
+    if (!name || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ name, port: null, health: b.state?.value || null, host, engine: 'launchd', dependsOn: [] });
+  }
+  return out;
+}
+
 export async function fetchDomainInfra(
   deps: DomainFacetDeps,
   domainName: string,
@@ -461,8 +497,8 @@ export async function fetchDomainInfra(
   const start = now();
   try {
     const sdId = domainName.toLowerCase();
-    const result = await deps.sparql(buildInfraQuery(sdId));
-    const environments = foldInfraBindings(result.results.bindings as InfraBinding[]);
+    const [result, units] = await Promise.all([deps.sparql(buildInfraQuery(sdId)), deps.sparql(buildRunningUnitsQuery(sdId))]);
+    const environments = [...foldInfraBindings(result.results.bindings as InfraBinding[]), ...unitEnvs(units.results.bindings as UnitBinding[])];
     return {
       status: 200,
       body: deps.envelope('domain-infra', { domain: domainName, environments }, now() - start, { count: environments.length }),
@@ -499,7 +535,11 @@ export async function fetchDomainDecisions(
   const identity = resolveDomainIdentity(domainName);
   const names = [identity.primary, ...identity.aliases];
   const targets = names.flatMap((n) => [`<https://jeffbridwell.com/chorus#${n}>`, `<https://jeffbridwell.com/chorus#${n}-domain>`]).join(', ');
-  const query = `PREFIX chorus: <https://jeffbridwell.com/chorus#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> PREFIX dcterms: <http://purl.org/dc/terms/> SELECT ?s ?t (SAMPLE(?ti) AS ?title) (MIN(?d) AS ?date) (SAMPLE(?st) AS ?status) WHERE { GRAPH <urn:chorus:domains:decisions> { VALUES ?t { chorus:ADR chorus:Approval } ?s a ?t ; chorus:hasDomain ?dom . FILTER(?dom IN (${targets})) OPTIONAL { ?s rdfs:label ?ti } OPTIONAL { ?s chorus:status ?st } OPTIONAL { ?s dcterms:created ?d } } } GROUP BY ?s ?t ORDER BY ?t ?s`;
+  // #5056 — and the Decision rows (BusinessDecision, ArchitectureDecision; decisions-5056.ttl):
+  // a decision's date is the day it was made (decidedOn), which the row carries; ADR and
+  // Approval rows carry none, so theirs stays the day the row was created. The number (DEC-N,
+  // ADR-N) is what the team cites, so the fold shows it.
+  const query = `PREFIX chorus: <https://jeffbridwell.com/chorus#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> PREFIX dcterms: <http://purl.org/dc/terms/> SELECT ?s ?t (SAMPLE(?ti) AS ?title) (MIN(?d) AS ?date) (SAMPLE(?st) AS ?status) (SAMPLE(?nu) AS ?number) WHERE { GRAPH <urn:chorus:domains:decisions> { VALUES ?t { chorus:ADR chorus:Approval chorus:BusinessDecision chorus:ArchitectureDecision } ?s a ?t ; chorus:hasDomain ?dom . FILTER(?dom IN (${targets})) OPTIONAL { ?s rdfs:label ?ti } OPTIONAL { ?s chorus:status ?st } OPTIONAL { ?s chorus:decisionNumber ?nu } OPTIONAL { ?s chorus:decidedOn ?on } OPTIONAL { ?s dcterms:created ?cr } BIND(COALESCE(?on, ?cr) AS ?d) } } GROUP BY ?s ?t ORDER BY ?date ?s`;
   let result;
   try {
     result = await deps.sparql(query);
@@ -513,6 +553,7 @@ export async function fetchDomainDecisions(
     date: b.date?.value || '',
     status: b.status?.value || '',
     type: tail(b.t?.value || ''),
+    number: b.number?.value || '',
   }));
   return {
     status: 200,

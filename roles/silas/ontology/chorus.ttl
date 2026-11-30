@@ -1023,6 +1023,9 @@ chorus:skills chorus:consumes chorus:security .
 chorus:spine chorus:consumes chorus:security .
 chorus:roles chorus:consumes chorus:security .
 
+# #5056 — every role session reads the principles at its start (chorus-hooks principles_inject), so roles is a reader of principles (Silas 2026-11-30 16:03: the edge lives here, the shape is unchanged)
+chorus:roles chorus:consumes chorus:principles .
+
 chorus:code chorus:consumes chorus:time .
 chorus:toolchain-domain chorus:consumes chorus:time .
 chorus:domains chorus:consumes chorus:time .

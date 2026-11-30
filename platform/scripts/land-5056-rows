@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""#5056: the decisions about principles, and principles' own design doc, as rows.
+DRY RUN unless --apply.
+# @domain: decisions
+
+Jeff, 2026-11-30 16:11: "only decisions about principles"; 16:15 the list of 11 "looks corect";
+16:17 give them DEC numbers as business decisions; 16:26 the twelve fields are right. Each row is
+a BusinessDecision (roles/wren/ontology/decisions-5056.ttl, which this land's model deploy loads
+first) linked to the principles domain by hasDomain, so the principles page lists it.
+The plan is designing/domains/decisions/decisions-5056.json, which ships in this land, so the
+store and the repo cannot differ. A row is named dec-<n>; the door mints
+chorus:business-decision-dec-<n> (Silas, 16:25: the prefix keeps ADR-12 and DEC-12 apart).
+The design doc (Jeff, 16:46: "for now lets do as a document"; a structured domain design is
+separate work) is designing/docs/principles-domain-design.html, registered as a Document row and
+then named by the principles Domain row's hasDesignDoc, replacing the link to Loom's design.
+The document is written before the link so the link resolves. The same write removes the row's
+three hand-written fold notes, which explained zeros this land fills from the model.
+Written by the card's role (wren holds Append on the decisions graph, Write on knowledge, and
+owns the principles Domain row).
+The door, the runner, the compare, the 403 wait and the exit codes are land-4960-rows' own
+(one implementation): this script only names a collection and a plan.
+Exit 0 = plan printed (or applied); 1 = a write was refused; 2 = the door or the plan could not be read.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_loader = importlib.machinery.SourceFileLoader("land4960", os.path.join(HERE, "land-4960-rows"))
+_spec = importlib.util.spec_from_loader("land4960", _loader)
+land = importlib.util.module_from_spec(_spec)
+_loader.exec_module(land)
+
+land.DOOR_CLASS = {
+    "businessdecisions": ("/v1/decisions/businessdecisions", "decisions", "businessdecisions"),
+    "documents": ("/v1/knowledge/documents", "knowledge", "documents"),
+    "domains": ("/v1/domains/domains", "domains", "domains"),
+}
+# the door serves an edge with its kind prefix (document-<name>); the plan holds the bare name
+land.EDGE_PREFIXES = (*land.EDGE_PREFIXES, "document-")
+DOC = "domain-design-principles"
+DOC_FILE = "designing/docs/principles-domain-design.html"
+DESIGN_DOC = [
+    ("documents", DOC, {
+        "label": DOC,
+        "docTitle": "Principles — Domain Design",
+        "docHref": "/" + DOC_FILE,
+        "docState": "current",
+        "comment": "The principles domain as it stands and what comes next (#5056): the 14 permaculture "
+                   "principles, the values above them, the practices below, the rules it keeps and the "
+                   "decisions behind them. A written document until domains have a structured design.",
+        "hasDomain": "principles"}),
+    ("domains", "principles", {"hasDesignDoc": DOC}),
+]
+# LAND_5056_PLAN names another plan file: the tests hand the script a broken one
+PLAN = os.environ.get("LAND_5056_PLAN") or os.path.join(land.ROOT, "designing/domains/decisions/decisions-5056.json")
+FIELDS = ("label", "decisionNumber", "decidedOn", "status", "context", "decision", "rationale",
+          "source", "appliesTo", "hasDomain")
+
+
+def plan(_live):
+    rows = json.load(open(PLAN))
+    names = [r["name"] for r in rows]
+    if len(set(names)) != len(names):
+        raise RuntimeError("two planned decisions share a name")
+    for r in rows:
+        if r["name"] != r["decisionNumber"].lower():
+            raise RuntimeError(f"{r['name']}: a row is named after its number ({r['decisionNumber'].lower()})")
+        if not os.path.isfile(os.path.join(land.ROOT, r["source"])):
+            raise RuntimeError(f"{r['name']}: its source file {r['source']} is not in the repo")
+    if not os.path.isfile(os.path.join(land.ROOT, DOC_FILE)):
+        raise RuntimeError(f"the design doc {DOC_FILE} is not in the repo")
+    out = [("businessdecisions", r["name"], {k: r[k] for k in FIELDS}) for r in rows] + list(DESIGN_DOC)
+    # the three hand-written fold notes on the principles row explained zeros that are now filled
+    # from the model (Decisions, Infrastructure) or were already wrong (Services has shown its
+    # unit since #5041): they leave the row. A patch removes a field with null; a row that
+    # carries none is not written for it.
+    if _live["domains"].get("principles", {}).get("foldNote") not in (None, "", []):
+        out[-1] = ("domains", "principles", {**out[-1][2], "foldNote": None})
+    return out
+
+
+land.plan = plan
+land.policy_rows = lambda: []  # --ttl: no policy rows in this plan
+
+if __name__ == "__main__":
+    sys.exit(land.main(sys.argv[1:]))

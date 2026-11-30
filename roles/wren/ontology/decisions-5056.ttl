@@ -1,0 +1,152 @@
+# #5056 — the Decision model, landed so the decisions about principles can be rows
+# and the principles page can list them. Drafted on #4464 (2026-10-09) and parked
+# the same day (Jeff: skills first); #4464 still owns the cleanup of every other
+# decision.
+#
+# Jeff, 2026-10-09: "both are decisions but maybe different type - business and
+# technology/architecture", then "the type defines the structure". So a decision
+# is one of two kinds, and each kind has its own shape. Decision holds what
+# every decision carries; BusinessDecision and ArchitectureDecision add what
+# only that kind needs. athena-make walks rdfs:subClassOf*, so a subclass is
+# served with its parent's fields plus its own (#4163).
+#
+# The ADR class (#4324, session-model-4302.ttl:745) names a markdown file and
+# holds no decision. It is a second decision class until #4464 retires it and
+# moves its 4 records here (Silas's condition, 2026-11-30 16:24). Here the row IS
+# the decision; the file it came from is kept as its source.
+#
+# A row is named by its number in lower case (dec-2311, adr-041); the door mints
+# the IRI from the row's kind (chorus:business-decision-dec-2311). The prefix
+# stays in the name because an architecture decision may carry an ADR or a DEC
+# number, and ADR-12 and DEC-12 must not mint the same subject (Silas, 16:25).
+# No IRI pattern is set here: a pattern the door's mint does not match makes
+# every row unreadable by name (#5047, 2026-11-30 14:08).
+#
+# Every field is described here, in the model, and says whether it is required.
+
+@prefix chorus: <https://jeffbridwell.com/chorus#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+chorus:decisions chorus:definesVocabulary chorus:Decision , chorus:BusinessDecision , chorus:ArchitectureDecision .
+
+chorus:Decision a owl:Class ;
+    rdfs:label "Decision" ;
+    rdfs:comment "A choice the team made and keeps to: what was decided, in what situation, and who keeps it. Every decision is a business decision or an architecture decision." .
+
+chorus:BusinessDecision a owl:Class ;
+    rdfs:subClassOf chorus:Decision ;
+    rdfs:label "Business decision" ;
+    rdfs:comment "A decision about the product, the team or how Jeff works: what to build, for whom, in what order, and the rules the team works by." .
+
+chorus:ArchitectureDecision a owl:Class ;
+    rdfs:subClassOf chorus:Decision ;
+    rdfs:label "Architecture decision" ;
+    rdfs:comment "A decision about how the system is built: structure, technology, interfaces, and the trade-offs that come with them." .
+
+chorus:decisionNumber a owl:DatatypeProperty ;
+    rdfs:label "decision number" ;
+    rdfs:comment "The number the team cites the decision by, DEC-N or ADR-N." .
+chorus:decidedOn a owl:DatatypeProperty ;
+    rdfs:label "decided on" ;
+    rdfs:comment "The day the decision was made." .
+chorus:context a owl:DatatypeProperty ;
+    rdfs:label "context" ;
+    rdfs:comment "The situation that called for a decision." .
+chorus:decision a owl:DatatypeProperty ;
+    rdfs:label "decision" ;
+    rdfs:comment "What was decided." .
+chorus:supersededBy a owl:ObjectProperty ;
+    rdfs:label "superseded by" ;
+    rdfs:comment "The later decision that replaces this one." .
+chorus:rationale a owl:DatatypeProperty ;
+    rdfs:label "rationale" ;
+    rdfs:comment "Why the team chose this." .
+chorus:appliesTo a owl:DatatypeProperty ;
+    rdfs:label "applies to" ;
+    rdfs:comment "Where the decision holds: a product, a role, a practice." .
+chorus:consequences a owl:DatatypeProperty ;
+    rdfs:label "consequences" ;
+    rdfs:comment "What the decision makes easier and what it makes harder." .
+chorus:alternatives a owl:DatatypeProperty ;
+    rdfs:label "alternatives" ;
+    rdfs:comment "The options considered and not chosen." .
+
+chorus:DecisionShape a sh:NodeShape ;
+    sh:targetClass chorus:Decision ;
+    rdfs:comment "What every decision carries, business or architecture." ;
+    sh:property [ sh:path rdfs:label ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:name "title" ;
+                  sh:description "Required. The decision's title as the team wrote it, e.g. Vertical ownership means vertical execution." ] ;
+    sh:property [ sh:path chorus:decisionNumber ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:pattern "^(DEC|ADR)-[0-9]+$" ;
+                  sh:name "number" ;
+                  sh:description "Required. The number the team cites, DEC-N for business and ADR-N for architecture." ;
+                  sh:message "a decision number is DEC-N or ADR-N" ] ;
+    sh:property [ sh:path chorus:decidedOn ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:date ;
+                  sh:name "decided on" ;
+                  sh:description "Required. The day the decision was made, YYYY-MM-DD." ] ;
+    sh:property [ sh:path chorus:status ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:in ( "proposed" "accepted" "superseded" "retired" ) ;
+                  sh:name "status" ;
+                  sh:description "Required. proposed, accepted, superseded (a later decision replaced it) or retired (no longer applies)." ;
+                  sh:message "status is proposed, accepted, superseded or retired" ] ;
+    sh:property [ sh:path chorus:context ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 20 ;
+                  sh:name "context" ;
+                  sh:description "Required. The situation that called for a decision, in a few sentences." ] ;
+    sh:property [ sh:path chorus:decision ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 20 ;
+                  sh:name "decision" ;
+                  sh:description "Required. What was decided, in plain words." ] ;
+    sh:property [ sh:path chorus:source ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:pattern "^[A-Za-z0-9_./-]+[.][a-z]+$" ;
+                  sh:name "source" ;
+                  sh:description "Required. The repo file the decision was first written in, e.g. designing/decisions/gathering-data-about-decisions.md. Some rulings were first written in a model file's header." ] ;
+    # #5056 — the domain a decision is about, so a domain's page lists its decisions
+    # (Jeff, 2026-11-30: "linking decisions to graph"). Optional: many decisions are
+    # about the team, not one domain.
+    sh:property [ sh:path chorus:hasDomain ; sh:minCount 0 ; sh:nodeKind sh:IRI ; sh:class chorus:Domain ;
+                  sh:name "domain" ;
+                  sh:description "Optional. The domain or domains the decision is about." ] ;
+    sh:property [ sh:path chorus:supersededBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class chorus:Decision ;
+                  sh:name "superseded by" ;
+                  sh:description "Optional. The later decision that replaces this one; set when status is superseded." ] ;
+    # Jeff, 2026-09-16 (#4183): the owner of a row is a principal. The door stamps
+    # it from the caller's verified identity, never from the body (#4196).
+    sh:property [ sh:path chorus:ownedBy ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ; sh:class chorus:Principal ;
+                  sh:name "owned by" ;
+                  sh:description "Required, set by the door. The principal that keeps this decision." ] ;
+    chorus:instancesGraph "urn:chorus:domains:decisions" ;
+    chorus:generatedBy "athena-model" .
+
+chorus:BusinessDecisionShape a sh:NodeShape ;
+    sh:targetClass chorus:BusinessDecision ;
+    rdfs:comment "A business decision: the shared fields plus why, and where it holds." ;
+    sh:property [ sh:path chorus:decisionNumber ; sh:pattern "^DEC-[0-9]+$" ;
+                  sh:name "number" ;
+                  sh:description "Required. A business decision is numbered DEC-N." ;
+                  sh:message "a business decision is numbered DEC-N" ] ;
+    sh:property [ sh:path chorus:rationale ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 20 ;
+                  sh:name "rationale" ;
+                  sh:description "Required. Why the team chose this." ] ;
+    sh:property [ sh:path chorus:appliesTo ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:name "applies to" ;
+                  sh:description "Optional. Where the decision holds: a product, a role, a practice." ] ;
+    chorus:instancesGraph "urn:chorus:domains:decisions" ;
+    chorus:generatedBy "athena-model" .
+
+chorus:ArchitectureDecisionShape a sh:NodeShape ;
+    sh:targetClass chorus:ArchitectureDecision ;
+    rdfs:comment "An architecture decision: the shared fields plus what it costs and what else was weighed." ;
+    sh:property [ sh:path chorus:decisionNumber ; sh:pattern "^(ADR|DEC)-[0-9]+$" ;
+                  sh:name "number" ;
+                  sh:description "Required. ADR-N, or the DEC-N it was first recorded under." ] ;
+    sh:property [ sh:path chorus:consequences ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 20 ;
+                  sh:name "consequences" ;
+                  sh:description "Required. What the decision makes easier and what it makes harder." ] ;
+    sh:property [ sh:path chorus:alternatives ; sh:maxCount 1 ; sh:datatype xsd:string ;
+                  sh:name "alternatives" ;
+                  sh:description "Optional. The options considered and not chosen." ] ;
+    chorus:instancesGraph "urn:chorus:domains:decisions" ;
+    chorus:generatedBy "athena-model" .

@@ -232,7 +232,8 @@ describe('fetchDomainInfra', () => {
         ],
       },
     };
-    const d = deps({ sparql: async () => result });
+    // #5056 — the fold makes two reads: the legacy environments, and the model's running units
+    const d = deps({ sparql: async (q: string) => (q.includes('urn:borg:instances') ? result : emptyResult()) });
     const r = await fetchDomainInfra(d, 'awareness');
     const body = r.body as { data: { environments: Array<{ name: string; dependsOn: string[] }> } };
     expect(body.data.environments.length).toBe(2);
@@ -250,7 +251,7 @@ describe('fetchDomainInfra', () => {
         ],
       },
     };
-    const d = deps({ sparql: async () => result });
+    const d = deps({ sparql: async (q: string) => (q.includes('urn:borg:instances') ? result : emptyResult()) });
     const r = await fetchDomainInfra(d, 'x');
     const body = r.body as { data: { environments: Array<{ port: string | null; health: string | null }> } };
     expect(body.data.environments[0].port).toBeNull();
