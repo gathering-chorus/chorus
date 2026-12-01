@@ -930,6 +930,63 @@ def tests_summary(state):
     return "tests " + " · ".join(parts) + of
 
 
+def werk_test_runs_base():
+    """werk-test's run folders, as its run_dir::runs_base finds them."""
+    if os.environ.get("WERK_TEST_RUNS"):
+        return Path(os.environ["WERK_TEST_RUNS"])
+    state = os.environ.get("CHORUS_STATE_DIR") or os.path.expanduser("~/.chorus")
+    return Path(state, "werk-test-runs")
+
+
+def rerun_note(run_id):
+    """#5057 AC4 — a rerun shown as a rerun, never as a full run (Wren 06:42: "no
+    retry-until-green in the dark"): `rerun of <trace>, attempt <n>: <k> of <m>
+    suites`, k = this run's suites, m = the first run's (rerun-of followed back to
+    the run that reruns nothing; `?` when a run on the way cannot be read). None
+    when the run is no rerun."""
+    if not run_id:
+        return None
+    base = werk_test_runs_base()
+    lines = lambda p: [l for l in p.read_text().splitlines() if l.strip()]
+    def rerun_of(t):
+        try:
+            return (lines(base / t / "rerun-of") or [""])[0].partition("\t")
+        except FileNotFoundError:
+            return ("", "", "")
+
+    try:
+        trace, _, attempt = rerun_of(run_id)
+    except OSError:
+        return None
+    if not trace.strip():
+        return None
+    try:
+        k = len(lines(base / run_id / "units"))
+    except OSError:
+        k = "?"
+    m, at, seen = "?", trace.strip(), {run_id}
+    while at not in seen:
+        seen.add(at)
+        try:
+            up = rerun_of(at)[0].strip()
+            if not up:
+                m = len(lines(base / at / "units"))
+                break
+        except OSError:
+            break
+        at = up
+    return f"rerun of {trace.strip()}, attempt {attempt.strip() or '?'}: {k} of {m} suites"
+
+
+def with_rerun(summary, run_id):
+    """`tests 1 ok` → `tests rerun of 03570rGc…, attempt 1: 1 of 43 suites · 1 ok`."""
+    note = rerun_note(run_id) if run_id else None
+    if not note or not summary.startswith("tests "):
+        return summary
+    note = re.sub(r"^rerun of (\S{8})\S+,", r"rerun of \1…,", note)
+    return f"tests {note} · {summary[len('tests '):]}"
+
+
 def tests_detail(state, label, live=True):
     """The /wts shape for one run: suites, then every failed case under its suite."""
     if not state["suites"]:
@@ -1090,10 +1147,21 @@ def retry_line(name, run_id, node, nodes=None, run=None):
     `retry --step <next parent step> --downstream` then runs them. So the
     alone-retry is those two commands, in order.
     #4707 reopen — a stopped land is retried on Jeff's recorded go by its verb;
-    the hook refuses a raw dagu retry of the land for every actor."""
-    if name == "cicd-land":
+    the hook refuses a raw dagu retry of the land for every actor.
+    #5057 AC3 — a stopped cicd run names the verb a role may run, never a raw
+    `dagu … retry`: roles are barred from dagu retry, and on #5056 (11-30 19:09)
+    the alert printed three of them, so the only sanctioned way on was the whole
+    model run and every suite again. A red test step reruns only its red suites
+    on the same commit (werk-rerun); any other red step starts again after the
+    fix (/cw)."""
+    if name in ("cicd-land", DAGU_DAG):
         card = re.search(r"(?:^|\s)CARD=\"?(\d+)", (run or {}).get("params") or "")
-        return f"retry on Jeff's recorded go: platform/scripts/werk-land-retry {card.group(1) if card else '<card>'}"
+        card = card.group(1) if card else "<card>"
+        if name == "cicd-land":
+            return f"retry on Jeff's recorded go: platform/scripts/werk-land-retry {card}"
+        if node["step"]["name"] == "skill-werk-test-pipeline":
+            return f"rerun the red suites on this commit: platform/scripts/werk-rerun {card}"
+        return f"after the fix, start it again: /cw {card}"
     kids = child_runs(run or {"name": name, "dagRunId": run_id}, node)
     if not kids:
         return None
@@ -1366,7 +1434,8 @@ def card_line(card, role, runs, lands, places, now=None, wip=False, parts=None):
     if land is None and status in ("running", "failed") and newest.get("dagRunId") and parts is None:
         began = run_began(newest)
         ev = run_test_events(newest["dagRunId"], began / 1000 if began else now - 86400)
-        tests = (" · " + tests_summary(tests_state(ev))) if ev else ""
+        # #5057 AC4 — a rerun's tests say they are a rerun, and of how many suites
+        tests = (" · " + with_rerun(tests_summary(tests_state(ev)), newest["dagRunId"])) if ev else ""
         tests = "" if tests == " · " else tests
     why = ""
     if status == "failed" and not tests and not (land and "landed on main" in where):
@@ -1450,7 +1519,12 @@ def dagu_detail(card, runs, every=None):
         print(f"  tests ({label}): unreadable — Loki did not answer at {LOKI}")
     else:
         live = runs[0].get("statusLabel") in ("running", "queued", "waiting")
-        print("\n".join(tests_detail(tests_state(ev), label, live)))
+        shown = tests_detail(tests_state(ev), label, live)
+        # #5057 AC4 — the summary line names a rerun as a rerun
+        note = rerun_note(runs[0].get("dagRunId") or "")
+        if note:
+            shown[0] = shown[0].replace("): ", f"): {note} · ", 1)
+        print("\n".join(shown))
 
 
 def wip_cards():
@@ -1597,6 +1671,8 @@ def fixture_4553():
         SUB_RUNS[("cicd", "p", "kid")] = [node("succeeded", "skill-werk-run"),
                                           node("failed", "skill-werk-verdict", "exit status 1\nverdict: RED — 2 types failed: unit, lint")]
         SUB_RUNS[("cicd", "p2", "none")] = []
+        SUB_RUNS[("pair", "p", "kid")] = SUB_RUNS[("cicd", "p", "kid")]
+        SUB_RUNS[("pair", "p2", "none")] = []
         def demo_child(rid, card, stopped, why):
             """#4502 — a cicd run whose demo step called the demo child, which
             stopped at `stopped` (None: the child names no stopped step)."""
@@ -1641,9 +1717,8 @@ def fixture_4553():
                  line(4510, [werk_demo("wf", 4510, "skill-werk-demo-gate-code",
                       "exit status 1\nwerk-demo: gate code for #4510 could not run: no headless model on this box")], []))
              and "demo: gate-code" in line(4511, [werk_demo("wl", 4511, None, "")], [])
-             and (lambda r: r is not None and r.startswith("retry skill-werk-demo-gate-code: ")
-                  and "--run-id=wf2 --step=skill-werk-demo-pipeline --downstream cicd" in r and "only skill-werk-demo-gate-code runs again" in r
-                  and "--step=skill-werk-go" not in r)(
+             # #5057 AC3 — a cicd stop names /cw after the fix, never a dagu retry
+             and (lambda r: r == "after the fix, start it again: /cw 4512")(
                  (lambda p: retry_line("cicd", "wf2", p["nodes"][0], p["nodes"], p))(
                      werk_demo("wf2", 4512, "skill-werk-demo-gate-code", "exit status 1\nwerk-demo: gate code could not run")))
              and (lambda p: NO_REASON in line(4513, [p], []))(
@@ -1691,15 +1766,22 @@ def fixture_4553():
             # downstream; negative proof: a step with no child offers none, and
             # with no step after it to go on to, no inner retry is offered
             # #4707 reopen — a stopped land offers the verb that checks the go,
-            # never a raw dagu retry (the hook refuses that); a cicd step does not
-            ("a stopped land offers werk-land-retry, never a raw dagu retry",
+            # never a raw dagu retry (the hook refuses that).
+            # #5057 AC3 — nor does a stopped cicd run: its red test step names
+            # werk-rerun, any other step /cw after the fix
+            ("a stopped land or cicd run offers its verb, never a raw dagu retry",
              retry_line("cicd-land", "L", node("failed", "skill-borg-ask"), None, {"params": "CARD=4715 ROLE=kade ACCEPTER=jeff"})
              == "retry on Jeff's recorded go: platform/scripts/werk-land-retry 4715"
-             and retry_line("cicd", "x", node("failed", "skill-werk-build", "werk-build: error")) is None),
+             and retry_line("cicd", "x", node("failed", "skill-werk-test-pipeline"), None, {"params": "CARD=4715 ROLE=kade"})
+             == "rerun the red suites on this commit: platform/scripts/werk-rerun 4715"
+             and retry_line("cicd", "x", node("failed", "skill-werk-build", "werk-build: error"), None, {"params": "CARD=4715 ROLE=kade"})
+             == "after the fix, start it again: /cw 4715"
+             and "dagu" not in retry_line("cicd", "p", child_stop["nodes"][0], child_stop["nodes"], child_stop)),
+            # the dagu retries below stay for the pipelines a role may retry (here pair)
             ("a child stop offers the parent retry",
-             (lambda r: r is not None and "--step=skill-werk-test --downstream cicd" in r and "--sub-run-id" not in r)(
-                 retry_line("cicd", "p", child_stop["nodes"][0]))
-             and retry_line("cicd", "x", node("failed", "skill-werk-build", "werk-build: error")) is None),
+             (lambda r: r is not None and "--step=skill-werk-test --downstream pair" in r and "--sub-run-id" not in r)(
+                 retry_line("pair", "p", child_stop["nodes"][0]))
+             and retry_line("pair", "x", node("failed", "skill-werk-build", "werk-build: error")) is None),
             # #4541 AC3 — the stopped inner step alone, then the parent goes on
             # from its next step (measured on dagu 2.18: the inner retry alone
             # leaves review aborted under a run that reads Succeeded).
@@ -1708,11 +1790,11 @@ def fixture_4553():
             ("a child stop offers its inner step alone, then the parent's next step",
              (lambda r: r is not None
               and "retry skill-werk-verdict alone: " in r
-              and "--run-id=p --sub-run-id=kid --step=skill-werk-verdict --downstream cicd · then: " in r
-              and "--run-id=p --step=skill-werk-review --downstream cicd · or the whole step: " in r)(
-                 retry_line("cicd", "p", child_stop["nodes"][0], child_stop["nodes"] + [node("aborted", "skill-werk-review")]))
+              and "--run-id=p --sub-run-id=kid --step=skill-werk-verdict --downstream pair · then: " in r
+              and "--run-id=p --step=skill-werk-review --downstream pair · or the whole step: " in r)(
+                 retry_line("pair", "p", child_stop["nodes"][0], child_stop["nodes"] + [node("aborted", "skill-werk-review")]))
              and (lambda r: "--sub-run-id" not in r and r.startswith("retry: "))(
-                 retry_line("cicd", "p2", dict(node("failed", "skill-werk-test", "exit status 1"), children=[{"dagRunId": "none", "dagName": "cicd-test"}]),
+                 retry_line("pair", "p2", dict(node("failed", "skill-werk-test", "exit status 1"), children=[{"dagRunId": "none", "dagName": "cicd-test"}]),
                             [node("failed", "skill-werk-test"), node("aborted", "skill-werk-review")]))),
             ("a stop inside the child test pipeline names the child's step",
              "· verdict: RED — 2 types failed: unit, lint" in line(158, [child_stop], [])

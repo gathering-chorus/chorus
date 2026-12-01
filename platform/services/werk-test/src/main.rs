@@ -116,6 +116,11 @@ fn run(args: &[String]) -> Result<i32, String> {
     if args.first().map(String::as_str) == Some("--scope-of") {
         return Ok(scope_of(&args[1..]));
     }
+    // #5057 AC2 — read-only answers over the run folders: what a rerun would run, and
+    // whether a rerun's round is green across the runs it reruns.
+    if let Some(r) = rerun_mode(args) {
+        return r;
+    }
     // #4540 — the nightly is the same steps with scope = all, plus notify
     if let Some(step) = args.first().map(String::as_str) {
         let all = args.iter().any(|a| a == "--scope=all");
@@ -641,6 +646,40 @@ fn step_scope(ctx: &Ctx) -> Result<Option<i32>, String> {
     types.sort();
     types.dedup();
     let d = &ctx.dir;
+    // #5057 AC2 — a requested rerun narrows the plan to the suites the last run of this
+    // commit left unproven, before any step reads it. Read before this run's own meta.
+    let head = git_head(werk);
+    let taken = werk_test::rerun::take_request(&werk_test::run_dir::runs_base(), card, role, head.as_deref().unwrap_or(""));
+    // a run with no request says nothing; a request is always answered, never a silent narrowing
+    if !matches!(taken, werk_test::rerun::Taken::NoRequest) {
+        println!("{}", werk_test::rerun::taken_line(&taken));
+    }
+    let rerun = match taken {
+        werk_test::rerun::Taken::Rerun(p) => Some(p),
+        _ => None,
+    };
+    // #5057 AC2 — the run names itself (card, role, commit, start), so a rerun can find it
+    if let Some(h) = &head {
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs()).unwrap_or(0);
+        if let Err(e) = d.put("meta", &werk_test::rerun::meta_lines(card, role, h, started)) {
+            println!("werk-test: WARN run meta not written ({e}); this run cannot be rerun");
+        }
+    }
+    let (units, jplan, types) = match &rerun {
+        None => (units, jplan, types),
+        Some(p) => {
+            let units = werk_test::run_dir::units_of(&p.units)?;
+            let ts: Vec<&str> = units.iter().filter_map(|u| match u { TestUnit::TsPackage(p) => Some(p.as_str()), _ => None }).collect();
+            let jplan = match jplan {
+                JestPlan::Selected(sels) => JestPlan::Selected(sels.into_iter().filter(|s| ts.contains(&s.package.as_str())).collect()),
+                full @ JestPlan::FullFallback { .. } if !ts.is_empty() => full,
+                JestPlan::FullFallback { .. } => JestPlan::Selected(Vec::new()),
+            };
+            d.put("rerun-of", &[format!("{}\t{}", p.rerun_of, p.attempt)])?;
+            // a rerun reruns suites only
+            (units, jplan, vec!["unit".to_string()])
+        }
+    };
     d.put("units", &werk_test::run_dir::units_lines(&units))?;
     d.put("jest", &werk_test::run_dir::jest_lines(&jplan))?;
     d.put("nightly", &werk_test::run_dir::pair_lines(nightly_only.iter().map(|(a, b)| (a, b))))?;
@@ -977,8 +1016,10 @@ fn step_run(ctx: &Ctx, test_type: &str) -> Result<i32, String> {
     // when the diff touches a ui surface; it is the ui type's step.
     // #5034 AC5 — the card's own new specs play too, not only the registry's
     let ui_set = werk_test::card_ui_files(&rows, changed, &|f: &str| Path::new(werk).join(f).exists());
-    let ui_fired = werk_test::ui_lane_fires(changed)
-        || std::env::var("WERK_TEST_FULL").map(|v| v == "1").unwrap_or(false);
+    // #5057 AC2 — a rerun reruns suites only: the browser lane was not red on this commit
+    // (the plan refuses a run red outside the suites), so it does not play again
+    let ui_fired = d.get("rerun-of").is_none() && (werk_test::ui_lane_fires(changed)
+        || std::env::var("WERK_TEST_FULL").map(|v| v == "1").unwrap_or(false));
     let ui_check = werk_test::ui_plan(ui_fired, ui_set.len()).filter(|_| test_type == "ui");
     if let Some(kind) = ui_check {
         if let Some(down) = &stack_down_ui(&selected_ns, &ns_all) {
@@ -1140,8 +1181,28 @@ fn step_verdict(ctx: &Ctx) -> Result<i32, String> {
             .collect();
         println!("verdict: RED — {} type{} failed: {}", red.len(), if red.len() == 1 { "" } else { "s" }, red.join(", "));
     }
-    let exit = v.exit_code();
+    let mut exit = v.exit_code();
     println!("werk-test: {} (exit {})", v.label(), exit);
+    // #5057 AC2 — a rerun is green only when the round is: every suite the first run planned
+    // has a green result across the chain. Its own red or unmeasured stands first.
+    if d.get("rerun-of").is_some() {
+        match (d.path.parent(), d.path.file_name().and_then(|n| n.to_str())) {
+            (Some(base), Some(trace)) => {
+                let (round, lines) = werk_test::rerun::round(base, trace);
+                lines.iter().for_each(|l| println!("{l}"));
+                if exit == 0 {
+                    exit = round;
+                }
+            }
+            _ => {
+                println!("werk-test: rerun round unmeasured — the run folder {} has no parent or name", d.path.display());
+                if exit == 0 {
+                    exit = 2;
+                }
+            }
+        }
+        println!("werk-test: rerun round verdict (exit {})", exit);
+    }
     d.put("verdict", &[exit.to_string()])?;
     Ok(exit)
 }
@@ -3797,6 +3858,87 @@ fn mint_token(role: &str) -> Option<String> {
 /// deliberate full run ("forced" / "empty-diff") through.
 /// #4198 — one line per path: `scoped <units>`, `runs nothing (<why>)`, or
 /// `REFUSED unmapped`. Exit 2 when any path is refused, so a check can gate on it.
+/// #5057 AC2 — `rerun-plan <card> <role> --head <sha>` (exit 0 plan, 2 refused) and
+/// `rerun-verdict <trace>` (exit 0 green, 1 red, 2 unmeasured), both read only;
+/// `rerun-request <card> <role> --head <sha>` plans the same way and, on a plan, writes the
+/// request the next scope step takes (exit 0 written, 2 refused); `rerun-take` takes it.
+fn rerun_mode(args: &[String]) -> Option<Result<i32, String>> {
+    let base = werk_test::run_dir::runs_base();
+    match args.first().map(String::as_str)? {
+        "rerun-plan" => {
+            // `--head <sha>` and `--head=<sha>` both; the sha is never a positional
+            let Some((card, role, head)) = card_role_head(args) else {
+                return Some(Err("usage: werk-test rerun-plan <card> <role> --head <sha>".into()));
+            };
+            Some(Ok(match werk_test::rerun::plan(&base, &card, &role, &head) {
+                Ok(p) => {
+                    werk_test::rerun::plan_lines(&p).iter().for_each(|l| println!("{l}"));
+                    0
+                }
+                Err(e) => {
+                    println!("rerun refused: {e}");
+                    2
+                }
+            }))
+        }
+        // a role asks for a rerun: plan it, and on a plan write <runs>/rerun-<card> for the next scope
+        "rerun-request" => {
+            let Some((card, role, head)) = card_role_head(args) else {
+                return Some(Err("usage: werk-test rerun-request <card> <role> --head <sha>".into()));
+            };
+            Some(Ok(match werk_test::rerun::request(&base, &card, &role, &head) {
+                Ok(p) => {
+                    werk_test::rerun::plan_lines(&p).iter().for_each(|l| println!("{l}"));
+                    0
+                }
+                Err(e) => {
+                    println!("rerun refused: {e}");
+                    2
+                }
+            }))
+        }
+        // the function the scope step calls, exposed for the tests: consumes the request
+        "rerun-take" => {
+            let Some((card, role, head)) = card_role_head(args) else {
+                return Some(Err("usage: werk-test rerun-take <card> <role> --head <sha>".into()));
+            };
+            println!("{}", werk_test::rerun::taken_line(&werk_test::rerun::take_request(&base, &card, &role, &head)));
+            Some(Ok(0))
+        }
+        "rerun-verdict" => {
+            let Some(trace) = args.get(1) else { return Some(Err("usage: werk-test rerun-verdict <trace>".into())) };
+            let (exit, lines) = werk_test::rerun::round(&base, trace);
+            lines.iter().for_each(|l| println!("{l}"));
+            Some(Ok(exit))
+        }
+        _ => None,
+    }
+}
+
+/// #5057 AC2 — `<card> <role> --head <sha>` (or `--head=<sha>`) after the subcommand; the
+/// sha is never taken for a positional.
+fn card_role_head(args: &[String]) -> Option<(String, String, String)> {
+    let mut pos: Vec<&String> = Vec::new();
+    let mut head = flag_value(args, "--head");
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--head" {
+            head = it.next().cloned().filter(|v| !v.is_empty());
+        } else if !a.starts_with("--") {
+            pos.push(a);
+        }
+    }
+    Some((pos.first()?.to_string(), pos.get(1)?.to_string(), head?))
+}
+
+/// #5057 AC2 — the commit the werk is at; None when git cannot say.
+fn git_head(werk: &str) -> Option<String> {
+    Command::new("git").args(["-C", werk, "rev-parse", "HEAD"]).output().ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|h| !h.is_empty())
+}
+
 fn scope_of(args: &[String]) -> i32 {
     let mut root = std::env::var("CHORUS_ROOT").unwrap_or_else(|_| ".".to_string());
     let mut paths: Vec<String> = Vec::new();

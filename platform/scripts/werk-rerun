@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# @domain: pipelines
+# werk-rerun <card> — rerun only the suites that failed in the card's last run, on the same commit
+# (#5057 AC2; Jeff 2026-11-30 19:15 on #5056: "why do we rerun the model for one flaking test").
+#
+# The one sanctioned way to rerun: it asks werk-test what the last run of THIS commit left red
+# (`werk-test rerun-plan`, refused on any other commit, an unfinished run, or a red outside the
+# suites), leaves a request the next run's scope step consumes, and starts the card's pipeline the
+# ordinary way (pipeline-start cicd). The scope step narrows to those suites only if the request
+# still matches the werk's HEAD, else it runs the full scope and says why. The round goes green only
+# when every suite the first run planned has a green result (`werk-test rerun-verdict`); every
+# attempt is kept and shown.
+#
+# Why the land's prove step needs no change (Wren 2026-12-01 06:43): borg-prove reads every case
+# event of the card and takes each check file's newest run. A rerun is refused on any other commit,
+# so the newest run of a check file the rerun did not touch is a run of this same code.
+set -euo pipefail
+card="${1:-}"
+role="${CHORUS_ROLE:-${ROLE:-}}"
+if [[ ! "$card" =~ ^[0-9]+$ || ! "$role" =~ ^[a-z][a-z0-9-]*$ ]]; then
+  echo "usage: werk-rerun <card>   (as the card's role: CHORUS_ROLE)" >&2
+  exit 1
+fi
+: "${CHORUS_HOME:?werk-rerun: CHORUS_HOME not set}"
+: "${CHORUS_WERK_BASE:?werk-rerun: CHORUS_WERK_BASE not set}"
+werk="$CHORUS_WERK_BASE/$role-$card"
+[ -d "$werk" ] || { echo "werk-rerun: no werk for #$card at $werk; nothing was started" >&2; exit 1; }
+head="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" git -C "$werk" rev-parse HEAD)"
+bin="${WERK_TEST_BIN:-$(command -v werk-test-bin || command -v werk-test || echo "$HOME/.chorus/bin/werk-test-bin")}"
+
+# werk-test plans the rerun and, only when it plans, leaves the request its scope step takes
+# (werk-test is the request's one writer and one reader)
+rc=0; plan="$("$bin" rerun-request "$card" "$role" --head "$head" 2>&1)" || rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "werk-rerun: ${plan:-werk-test rerun-request failed}; nothing was started" >&2
+  exit 1
+fi
+trace="$(sed -n 's/^rerun-of \([^ ]*\) attempt .*/\1/p' <<<"$plan")"
+attempt="$(sed -n 's/^rerun-of [^ ]* attempt \(.*\)/\1/p' <<<"$plan")"
+suites="$(awk -F'\t' '/^unit /{print $2}' <<<"$plan")"
+echo "werk-rerun: #$card attempt $attempt reruns $(wc -l <<<"$suites" | tr -d ' ') suite(s) of run $trace at ${head:0:9}:"
+sed 's/^/  /' <<<"$suites"
+exec "${PIPELINE_START:-$CHORUS_HOME/platform/scripts/pipeline-start}" cicd "$card" "$role"

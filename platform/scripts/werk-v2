@@ -4,6 +4,29 @@
 # Kept as a thin wrapper (#4515): athena.yaml's success handler and the docs
 # call it. The starter is pipeline-start (what the chorus-werk Skill runs);
 # its refusals and slot refresh are this script's, unchanged.
+#
+# #5057 AC1 — called by athena's success handler (dagu sets DAG_NAME=athena and
+# DAG_RUN_ID), it first records which run passed which commit of the card:
+# <state>/athena-pass/<card> = `<run>\t<sha>`. The sha is the commit athena put on
+# staging, as its deploy-seed step stamped it (deployedFromCommit=…), never HEAD at
+# the end: a model commit made while the run went must not be blessed (Silas 06:52).
+# pipeline-start reads it, so a later commit that changes no model source starts
+# cicd without a second model run. No stamp found → nothing recorded (fail closed).
 set -euo pipefail
 self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
-exec "$(dirname "$self")/pipeline-start" cicd "${1:-}" "${2:-}"
+card="${1:-}"; role="${2:-}"
+if [ "${DAG_NAME:-}" = athena ] && [ -n "${DAG_RUN_ID:-}" ] && [[ "$card" =~ ^[0-9]+$ && "$role" =~ ^[a-z][a-z0-9-]*$ ]]; then
+  # the handler's own stdout sits in the run's step-log folder, beside deploy-seed's
+  # (dagu's status text is not parsed: it wraps long paths and repeats step names)
+  run_dir="$(dirname "${DAG_RUN_STEP_STDOUT_FILE:-/nonexistent/x}")"
+  seed_log="$(ls -t "$run_dir"/skill-athena-deploy-seed.*.out 2>/dev/null | head -1 || true)"
+  tested="$( { [ -n "$seed_log" ] && grep -oE 'deployedFromCommit=[0-9a-f]{40}' "$seed_log" 2>/dev/null | tail -1 | cut -d= -f2; } || true)"
+  if [ -n "$tested" ]; then
+    dir="${ATHENA_PASS_DIR:-${CHORUS_STATE_DIR:-$HOME/.chorus}/athena-pass}"
+    mkdir -p "$dir" && printf '%s\t%s\n' "$DAG_RUN_ID" "$tested" > "$dir/$card.$$" && mv -f "$dir/$card.$$" "$dir/$card" ||
+      echo "werk-v2: could not record athena run $DAG_RUN_ID for #$card (a later direct start will be refused)" >&2
+  else
+    echo "werk-v2: athena run $DAG_RUN_ID names no deployed commit in its seed log; not recorded (a later direct start will be refused)" >&2
+  fi
+fi
+exec "$(dirname "$self")/pipeline-start" cicd "$card" "$role"
