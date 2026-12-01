@@ -128,6 +128,8 @@ if [ "$pipeline" = cicd ] && [ "${DAG_NAME:-}" != athena ]; then
     # recorded `<run>\t<head>`. cicd starts directly only when (Silas 2026-12-01
     # 06:41) that commit is an ancestor of HEAD, dagu says that run Succeeded, and
     # no model source changed since. Any doubt refuses, as before.
+    # Known limit, kept (Wren 07:18): once a cicd run rebases the card onto a moved main, the
+    # passed commit is no ancestor of HEAD, so the card's next start needs the model run again.
     refuse="start it with chorus-athena so it rehearses on staging first; nothing was enqueued"
     pass_file="${ATHENA_PASS_DIR:-${CHORUS_STATE_DIR:-$HOME/.chorus}/athena-pass}/$card"
     pass_run=""; pass_head=""
