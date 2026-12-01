@@ -45,6 +45,12 @@ describe('#5056 AC4 Infrastructure fold says where the domain\'s services run', 
     expect((r.body as { data: { environments: Array<{ name: string }> } }).data.environments.map((e) => e.name)).toEqual(['fuseki']);
   });
 
+  test('NEGATIVE: a domain with rows in both sources shows the units only, each service once', async () => {
+    const legacy: SparqlResult = { results: { bindings: [{ env: { value: 'e1' }, name: { value: 'principles-api-library' } }] } };
+    const r = await fetchDomainInfra(deps({ sparql: async (q) => (q.includes('urn:borg:instances') ? legacy : units) }), 'principles');
+    expect((r.body as { data: { environments: Array<{ name: string }> } }).data.environments.map((e) => e.name)).toEqual(['com.chorus.principles-api']);
+  });
+
   test('NEGATIVE: a name that is not a domain name is a 400 and no query runs', async () => {
     let asked = false;
     const r = await fetchDomainInfra(deps({ sparql: async () => { asked = true; return emptyResult(); } }), 'x> } DROP ALL #');

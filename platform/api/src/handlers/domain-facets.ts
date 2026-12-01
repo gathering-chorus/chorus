@@ -508,7 +508,11 @@ export async function fetchDomainInfra(
       deps.sparql(buildInfraQuery(sdId)),
       deps.sparql(buildRunningUnitsQuery(sdId)).catch(() => ({ results: { bindings: [] } } as SparqlResult)),
     ]);
-    const environments = [...foldInfraBindings(result.results.bindings as InfraBinding[]), ...unitEnvs(units.results.bindings as UnitBinding[])];
+    // gate-arch, run 12: one source per domain, never both added together (a service in both
+    // would show twice). The model's units answer first; the old borg:instances rows are read
+    // only for a domain the units crawl has no unit for yet (11 domains today, none of them principles).
+    const fromUnits = unitEnvs(units.results.bindings as UnitBinding[]);
+    const environments = fromUnits.length > 0 ? fromUnits : foldInfraBindings(result.results.bindings as InfraBinding[]);
     return {
       status: 200,
       body: deps.envelope('domain-infra', { domain: domainName, environments }, now() - start, { count: environments.length }),
