@@ -19,6 +19,7 @@
 pub mod run_record;
 pub mod why;
 pub mod run_dir;
+pub mod rerun;
 
 /// Known TS packages with their own jest config + node_modules (matches #3397's
 /// hardcoded set — the only packages whose tests are runnable in the werk).

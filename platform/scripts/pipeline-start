@@ -124,8 +124,72 @@ if [ "$pipeline" = cicd ] && [ "${DAG_NAME:-}" != athena ]; then
     fi
     echo "pipeline-start: #$card changes the model ($model); the $handoff hand-off starts it on athena (staging first; athena hands off to cicd)" >&2
   elif [ -n "$model" ]; then
-    echo "pipeline-start: #$card changes the model ($model); start it with chorus-athena so it rehearses on staging first; nothing was enqueued" >&2
-    exit 1
+    # #5057 AC1 — the model already rehearsed: athena's success hand-off (werk-v2)
+    # recorded `<run>\t<head>`. cicd starts directly only when (Silas 2026-12-01
+    # 06:41) that commit is an ancestor of HEAD, dagu says that run Succeeded, and
+    # no model source changed since. Any doubt refuses, as before.
+    # Known limit, kept (Wren 07:18): once a cicd run rebases the card onto a moved main, the
+    # passed commit is no ancestor of HEAD, so the card's next start needs the model run again.
+    refuse="start it with chorus-athena so it rehearses on staging first; nothing was enqueued"
+    pass_file="${ATHENA_PASS_DIR:-${CHORUS_STATE_DIR:-$HOME/.chorus}/athena-pass}/$card"
+    pass_run=""; pass_head=""
+    [ -f "$pass_file" ] && IFS=$'\t' read -r pass_run pass_head < "$pass_file" || true
+    if [ -z "$pass_run" ] || [ -z "$pass_head" ]; then
+      echo "pipeline-start: #$card changes the model ($model); $refuse" >&2
+      exit 1
+    fi
+    # gate-code 12-01: the guards read commits only, and cicd's first step commits whatever is
+    # uncommitted, so an uncommitted model edit would land unrehearsed: a direct start needs a clean werk
+    if ! dirty="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+          git -C "$werk" status --porcelain 2>&1)" || [ -n "$dirty" ]; then
+      echo "pipeline-start: #$card has uncommitted changes (${dirty:0:120}); a direct start after athena run $pass_run needs them committed first, or cicd would commit them unrehearsed; $refuse" >&2
+      exit 1
+    fi
+    if ! anc_out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+          git -C "$werk" merge-base --is-ancestor "$pass_head" HEAD 2>&1)"; then
+      echo "pipeline-start: #$card changes the model ($model); athena run $pass_run passed ${pass_head:0:9}, which is not an ancestor of HEAD (rebased?); $refuse" >&2
+      exit 1
+    fi
+    # dagu's word as every other reader takes it (dagu-enqueue-wait, athena-land): stdout only, any case
+    run_state="$("${DAGU:-/opt/homebrew/bin/dagu}" --config "$CHORUS_HOME/platform/config/dagu.yaml" \
+      status --run-id="$pass_run" athena 2>/dev/null | head -1 || true)"
+    if ! grep -qiE '^(succeeded|success)' <<<"$run_state"; then
+      echo "pipeline-start: #$card changes the model ($model); athena run $pass_run is not Succeeded in dagu (${run_state:-no answer}); $refuse" >&2
+      exit 1
+    fi
+    if ! since_out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+          "$athena_deploy" scope "$werk" "$pass_head..HEAD" 2>&1)"; then
+      echo "pipeline-start: #$card could not read the model change since athena run $pass_run (${since_out:-no message}); $refuse" >&2
+      exit 1
+    fi
+    since="$(sed -n 's/^model|//p' <<<"$since_out" | tr '\n' ' ' | sed 's/ $//' || true)"
+    if [ -n "$since" ]; then
+      echo "pipeline-start: #$card changed the model since athena run $pass_run passed ${pass_head:0:9} ($since); $refuse" >&2
+      exit 1
+    fi
+    # Wren 07:15 — cicd rebases the card onto main, so a model change another card landed on
+    # main after the pass was never rehearsed with this one. Read main now; any doubt refuses.
+    if ! fetch_out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+          git -C "$werk" fetch -q origin main 2>&1)"; then
+      echo "pipeline-start: #$card could not read main (${fetch_out:-no message}) to compare with athena run $pass_run; $refuse" >&2
+      exit 1
+    fi
+    if ! pass_base="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+          git -C "$werk" merge-base "$pass_head" origin/main 2>&1)"; then
+      echo "pipeline-start: #$card could not find where athena run $pass_run left main (${pass_base:-no message}); $refuse" >&2
+      exit 1
+    fi
+    if ! main_out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+          "$athena_deploy" scope "$werk" "$pass_base..origin/main" 2>&1)"; then
+      echo "pipeline-start: #$card could not read main's model change since athena run $pass_run (${main_out:-no message}); $refuse" >&2
+      exit 1
+    fi
+    on_main="$(sed -n 's/^model|//p' <<<"$main_out" | tr '\n' ' ' | sed 's/ $//' || true)"
+    if [ -n "$on_main" ]; then
+      echo "pipeline-start: main gained a model change since athena run $pass_run rehearsed #$card ($on_main); the rebase would land it unrehearsed; $refuse" >&2
+      exit 1
+    fi
+    echo "pipeline-start: #$card changes the model ($model); athena run $pass_run passed the model at ${pass_head:0:9} and no model source changed since, so cicd starts directly" >&2
   fi
 fi
 

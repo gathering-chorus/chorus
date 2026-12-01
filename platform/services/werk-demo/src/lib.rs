@@ -733,6 +733,62 @@ pub fn test_result_recorded_for_patch(witness: &str, card: u64, patch_id: &str) 
         .find_map(|l| json_str_field(l, "result"))
 }
 
+/// #5057 AC4 — werk-test's run folders, as its run_dir::runs_base finds them (no crate
+/// dependency, ADR-032): WERK_TEST_RUNS, else CHORUS_STATE_DIR/werk-test-runs, else
+/// $HOME/.chorus/werk-test-runs.
+fn werk_test_runs_base() -> PathBuf {
+    if let Ok(r) = env::var("WERK_TEST_RUNS") {
+        return PathBuf::from(r);
+    }
+    let state = env::var("CHORUS_STATE_DIR").ok().filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{}/.chorus", env::var("HOME").unwrap_or_default()));
+    PathBuf::from(state).join("werk-test-runs")
+}
+
+/// #5057 AC4 (Wren 06:42: "no retry-until-green in the dark … Jeff decides with that in
+/// front of him") — the demo brief's rerun note for the cicd run `trace`: every suite that
+/// went green only on a rerun, with its attempt. None when the run is no rerun or no suite
+/// went green on one. A rerun round that cannot be read says so, never silent.
+pub fn rerun_note(trace: &str) -> Option<String> {
+    if trace.trim().is_empty() || !werk_test_runs_base().join(trace).join("rerun-of").is_file() {
+        return None;
+    }
+    // rerun-verdict exits 1 on red and 2 on unmeasured: its words are the answer, not its exit
+    let out = Command::new("werk-test").args(["rerun-verdict", trace]).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .map_err(|e| format!("werk-test could not run: {e}"));
+    rerun_note_from_verdict(out)
+}
+
+/// The pure half of [`rerun_note`]: `werk-test rerun-verdict` output (or why it could not
+/// run) → the note. Only `<path> green on rerun attempt <n>` lines are named; a suite green
+/// in the first run, or red on a rerun, is not.
+pub fn rerun_note_from_verdict(out: Result<String, String>) -> Option<String> {
+    let unread = |why: &str| Some(format!("the rerun round could not be read ({why}): which suites went green only on a rerun is unknown"));
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => return unread(&e),
+    };
+    if let Some(l) = out.lines().find(|l| l.starts_with("unmeasured:")) {
+        return unread(l.trim_start_matches("unmeasured:").trim());
+    }
+    if !out.lines().any(|l| l.starts_with("round: ")) {
+        return unread("werk-test rerun-verdict gave no round line");
+    }
+    let greens: Vec<String> = out.lines()
+        .filter_map(|l| l.trim().rsplit_once(" green on rerun attempt "))
+        .map(|(path, n)| format!("{path} (attempt {n})"))
+        .collect();
+    // #5057 AC5 (Jeff 08:18) — a run red only after its tests carries the last run's green:
+    // the brief says the tests were carried, and from which first run
+    let carried = out.lines().map(str::trim).find(|l| l.starts_with("tests carried from ")).map(str::to_string);
+    let green = (!greens.is_empty()).then(|| format!("green only on a rerun: {}", greens.join(", ")));
+    match (carried, green) {
+        (Some(c), Some(g)) => Some(format!("{c} · {g}")),
+        (c, g) => c.or(g),
+    }
+}
+
 /// What the demo step returns to the act pipeline: a human-facing message + the
 /// process exit code act gates the merge on (Decision::exit_code, or a clean
 /// exit 2 for gates-missing). main() turns Err into exit 1 (real error).
@@ -1509,6 +1565,13 @@ pub fn announce_step(card: u64, role: &str, home: &Path) -> R<DemoOutcome> {
     let test_summary = match &test_res {
         Some(r) => format!("tests: {} · {}", r, coverage_words(coverage_recorded(&witness, card).as_deref())),
         None => "tests: NOT run".to_string(),
+    };
+    // #5057 AC4 — a green by rerun is never read as a full run: the brief and the decision
+    // surface name each suite that went green only on a rerun (trace = the cicd run's id,
+    // which is werk-test's run folder)
+    let test_summary = match rerun_note(&trace) {
+        Some(note) => format!("{test_summary} · {note}"),
+        None => test_summary,
     };
     let gate_summary = render_gate_summary(&witness, card);
     let gates_green = !gate_summary.contains('✗') && !gate_summary.to_lowercase().contains("fail");
@@ -3925,6 +3988,50 @@ mod clearing_v2_link_4625 {
         let why = clearing_link_refusal(&v2, &clearing_url_for("abby-normal")).expect("v1 link must be refused");
         assert!(why.contains("Clearing v2"), "{why}");
         assert_eq!(clearing_link_refusal(&paths(&["directing/clearing/src/x.ts"]), &clearing_url_for("kade")), None);
+    }
+}
+
+/// #5057 AC4 — the rerun note names only suites green on a rerun, with their attempt.
+#[cfg(test)]
+mod rerun_note_5057 {
+    use super::rerun_note_from_verdict;
+
+    #[test]
+    fn a_suite_green_only_on_a_rerun_is_named_with_its_attempt() {
+        let out = "round: 3 of 3 suites green\nplatform/tests/x.bats green on rerun attempt 1\nplatform/tests/y.bats green on rerun attempt 2\n";
+        assert_eq!(rerun_note_from_verdict(Ok(out.into())).as_deref(),
+                   Some("green only on a rerun: platform/tests/x.bats (attempt 1), platform/tests/y.bats (attempt 2)"));
+    }
+
+    /// NEGATIVE PROOF: a first-run red, a rerun red and a round with no rerun green name no suite.
+    #[test]
+    fn negative_proof_no_rerun_green_names_nothing() {
+        let out = "round: 1 of 3 suites green\nplatform/tests/a.bats red\nplatform/tests/b.bats red on rerun attempt 1\n";
+        assert_eq!(rerun_note_from_verdict(Ok(out.into())), None);
+    }
+
+    /// #5057 AC5 — a carry says the tests were carried, from which first run; a carry that also
+    /// names a rerun green keeps both. NEGATIVE PROOF: an unreadable carry is unmeasured, never carried.
+    #[test]
+    fn a_carry_names_the_run_it_carries_from() {
+        let out = "round: 3 of 3 suites green\ntests carried from first\n";
+        assert_eq!(rerun_note_from_verdict(Ok(out.into())).as_deref(), Some("tests carried from first"));
+        let both = "round: 3 of 3 suites green\ntests carried from first\nplatform/tests/x.bats green on rerun attempt 1\n";
+        assert_eq!(rerun_note_from_verdict(Ok(both.into())).as_deref(),
+                   Some("tests carried from first · green only on a rerun: platform/tests/x.bats (attempt 1)"));
+        let gone = "unmeasured: the run this reruns cannot be read (gone); no suite counts green from it\n";
+        let note = rerun_note_from_verdict(Ok(gone.into())).expect("never silent");
+        assert!(note.contains("could not be read") && !note.contains("carried from"), "{note}");
+    }
+
+    /// NEGATIVE PROOF: an unreadable round is said, never silent and never a pass.
+    #[test]
+    fn negative_proof_an_unreadable_round_is_said() {
+        let unmeasured = "unmeasured: the run this reruns cannot be read (first); no suite counts green from it\n";
+        for out in [Ok(unmeasured.to_string()), Ok(String::new()), Err("werk-test could not run: not found".to_string())] {
+            let note = rerun_note_from_verdict(out).expect("an unreadable round is never silent");
+            assert!(note.contains("could not be read"), "{note}");
+        }
     }
 }
 

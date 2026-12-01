@@ -116,6 +116,11 @@ fn run(args: &[String]) -> Result<i32, String> {
     if args.first().map(String::as_str) == Some("--scope-of") {
         return Ok(scope_of(&args[1..]));
     }
+    // #5057 AC2 — read-only answers over the run folders: what a rerun would run, and
+    // whether a rerun's round is green across the runs it reruns.
+    if let Some(r) = rerun_mode(args) {
+        return r;
+    }
     // #4540 — the nightly is the same steps with scope = all, plus notify
     if let Some(step) = args.first().map(String::as_str) {
         let all = args.iter().any(|a| a == "--scope=all");
@@ -230,7 +235,8 @@ fn run(args: &[String]) -> Result<i32, String> {
         Some("scope") if flag_value(args, "--scope").as_deref() != Some("diff") => {
             Err("`werk-test scope <card> <role>` needs --scope=diff (or --scope=all for the nightly): a step has no default scope".into())
         }
-        Some("scope") => Ok(step_scope(&ctx)?.unwrap_or(0)),
+        // #5057 AC2 — only dagu's scope step takes a rerun request
+        Some("scope") => Ok(step_scope(&ctx, true)?.unwrap_or(0)),
         Some("prepare") => step_prepare(&ctx),
         // #4540 (Jeff 10-16 B) — `run` is the one queue in his type order;
         // `run --test-type=perf` runs perf alone after it, on a quiet box
@@ -249,7 +255,9 @@ fn run(args: &[String]) -> Result<i32, String> {
         _ => {
             // all five here: what dagu runs as steps, in one process
             let out = (|| -> Result<i32, String> {
-                if let Some(code) = step_scope(&ctx)? {
+                // #5057 AC2 — a hand run in one process never takes a rerun request: it is
+                // left for the cicd run it was asked for
+                if let Some(code) = step_scope(&ctx, false)? {
                     return Ok(code);
                 }
                 step_prepare(&ctx)?;
@@ -359,7 +367,8 @@ impl Picks {
 
 /// #4540 step 1 — scope: what this diff runs, and why. `Some(code)` ends the
 /// run here (a select-only or explain run, or nothing to plan).
-fn step_scope(ctx: &Ctx) -> Result<Option<i32>, String> {
+/// #5057 AC2 — `take_rerun`: this is dagu's scope step, which alone takes a rerun request.
+fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
     let (args, werk, changed, role, card, trace) = (&ctx.args[..], ctx.werk.as_str(), &ctx.changed, ctx.role.as_str(), ctx.card.as_str(), ctx.trace.as_str());
 
     refuse_unlisted_domains(werk, changed, role, card, trace);
@@ -641,6 +650,55 @@ fn step_scope(ctx: &Ctx) -> Result<Option<i32>, String> {
     types.sort();
     types.dedup();
     let d = &ctx.dir;
+    // #5057 AC2 — a requested rerun narrows the plan to the suites the last run of this
+    // commit left unproven, before any step reads it. Read before this run's own meta.
+    let head = git_head(werk);
+    let taken = if take_rerun {
+        werk_test::rerun::take_request(&werk_test::run_dir::runs_base(), card, role, head.as_deref().unwrap_or(""))
+    } else {
+        werk_test::rerun::Taken::NoRequest
+    };
+    // a run with no request says nothing; a request is always answered, never a silent narrowing
+    if !matches!(taken, werk_test::rerun::Taken::NoRequest) {
+        println!("{}", werk_test::rerun::taken_line(&taken));
+    }
+    let rerun = match taken {
+        werk_test::rerun::Taken::Rerun(p) => Some(p),
+        _ => None,
+    };
+    // #5057 AC2 (gate-code) — scope run again in a folder with no rerun now: a stale rerun-of
+    // would make the verdict a round over runs this one never reran
+    if rerun.is_none() {
+        if let Err(e) = std::fs::remove_file(d.path.join("rerun-of")) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("stale rerun-of in {} not removed: {e}", d.path.display()));
+            }
+        }
+    }
+    // #5057 AC2 — the run names itself (card, role, commit, start), so a rerun can find it
+    if let Some(h) = &head {
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs()).unwrap_or(0);
+        if let Err(e) = d.put("meta", &werk_test::rerun::meta_lines(card, role, h, started)) {
+            println!("werk-test: WARN run meta not written ({e}); this run cannot be rerun");
+        }
+    }
+    let (units, jplan, types) = match &rerun {
+        None => (units, jplan, types),
+        Some(p) => {
+            let units = werk_test::run_dir::units_of(&p.units)?;
+            let ts: Vec<&str> = units.iter().filter_map(|u| match u { TestUnit::TsPackage(p) => Some(p.as_str()), _ => None }).collect();
+            let jplan = match jplan {
+                JestPlan::Selected(sels) => JestPlan::Selected(sels.into_iter().filter(|s| ts.contains(&s.package.as_str())).collect()),
+                full @ JestPlan::FullFallback { .. } if !ts.is_empty() => full,
+                JestPlan::FullFallback { .. } => JestPlan::Selected(Vec::new()),
+            };
+            d.put("rerun-of", &[format!("{}\t{}", p.rerun_of, p.attempt)])?;
+            // a rerun reruns suites only; #5057 AC5 — a carry (no suite planned: the last run's
+            // tests were green) runs nothing at all, and its round carries those results
+            let types = if units.is_empty() { Vec::new() } else { vec!["unit".to_string()] };
+            (units, jplan, types)
+        }
+    };
     d.put("units", &werk_test::run_dir::units_lines(&units))?;
     d.put("jest", &werk_test::run_dir::jest_lines(&jplan))?;
     d.put("nightly", &werk_test::run_dir::pair_lines(nightly_only.iter().map(|(a, b)| (a, b))))?;
@@ -977,8 +1035,10 @@ fn step_run(ctx: &Ctx, test_type: &str) -> Result<i32, String> {
     // when the diff touches a ui surface; it is the ui type's step.
     // #5034 AC5 — the card's own new specs play too, not only the registry's
     let ui_set = werk_test::card_ui_files(&rows, changed, &|f: &str| Path::new(werk).join(f).exists());
-    let ui_fired = werk_test::ui_lane_fires(changed)
-        || std::env::var("WERK_TEST_FULL").map(|v| v == "1").unwrap_or(false);
+    // #5057 AC2 — a rerun reruns suites only: the browser lane was not red on this commit
+    // (the plan refuses a run red outside the suites), so it does not play again
+    let ui_fired = d.get("rerun-of").is_none() && (werk_test::ui_lane_fires(changed)
+        || std::env::var("WERK_TEST_FULL").map(|v| v == "1").unwrap_or(false));
     let ui_check = werk_test::ui_plan(ui_fired, ui_set.len()).filter(|_| test_type == "ui");
     if let Some(kind) = ui_check {
         if let Some(down) = &stack_down_ui(&selected_ns, &ns_all) {
@@ -1101,7 +1161,9 @@ fn step_report(ctx: &Ctx, steps: bool) -> Result<i32, String> {
     let completed_refs: Vec<(&str, &str)> = completed.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     emit_spine("test.completed", role, card, trace, &completed_refs);
     if steps {
-        let code = run_verdict(d)?.exit_code();
+        // #5057 (gate-code) — the demo badge is the run's final decision, the one the verdict
+        // step writes: a carry's own "ran nothing" defers to its round
+        let (code, _) = final_run_exit(d, run_verdict(d)?.exit_code());
         record_demo_verdict(&[card.to_string(), role.to_string()], code);
     }
     Ok(0)
@@ -1140,10 +1202,30 @@ fn step_verdict(ctx: &Ctx) -> Result<i32, String> {
             .collect();
         println!("verdict: RED — {} type{} failed: {}", red.len(), if red.len() == 1 { "" } else { "s" }, red.join(", "));
     }
-    let exit = v.exit_code();
-    println!("werk-test: {} (exit {})", v.label(), exit);
+    let own = v.exit_code();
+    println!("werk-test: {} (exit {})", v.label(), own);
+    let (exit, lines) = final_run_exit(d, own);
+    lines.iter().for_each(|l| println!("{l}"));
     d.put("verdict", &[exit.to_string()])?;
     Ok(exit)
+}
+
+/// #5057 AC2/AC5 — the run's final exit, one decision for the verdict step and the report
+/// step's demo badge. A rerun is green only when the round is: every suite the first run
+/// planned has a green result across the chain. Its own red stands first; a carry plans no
+/// suite, so its own "ran nothing" defers to the round (rerun::final_exit). Not a rerun: own.
+fn final_run_exit(d: &werk_test::run_dir::RunDir, own: i32) -> (i32, Vec<String>) {
+    if d.get("rerun-of").is_none() {
+        return (own, Vec::new());
+    }
+    let planned = d.get("units").map(|u| u.iter().filter(|l| !l.is_empty()).count()).unwrap_or(0);
+    let (round, mut lines) = match (d.path.parent(), d.path.file_name().and_then(|n| n.to_str())) {
+        (Some(base), Some(trace)) => werk_test::rerun::round(base, trace),
+        _ => (2, vec![format!("werk-test: rerun round unmeasured — the run folder {} has no parent or name", d.path.display())]),
+    };
+    let exit = werk_test::rerun::final_exit(own, planned, round);
+    lines.push(format!("werk-test: rerun round verdict (exit {})", exit));
+    (exit, lines)
 }
 
 
@@ -3797,6 +3879,107 @@ fn mint_token(role: &str) -> Option<String> {
 /// deliberate full run ("forced" / "empty-diff") through.
 /// #4198 — one line per path: `scoped <units>`, `runs nothing (<why>)`, or
 /// `REFUSED unmapped`. Exit 2 when any path is refused, so a check can gate on it.
+/// #5057 AC2 — `rerun-plan <card> <role> --head <sha>` (exit 0 plan, 2 refused) and
+/// `rerun-verdict <trace>` (exit 0 green, 1 red, 2 unmeasured), both read only;
+/// `rerun-request <card> <role> --head <sha>` plans the same way and, on a plan, writes the
+/// request the next scope step takes (exit 0 written, 2 refused); `rerun-take` takes it.
+fn rerun_mode(args: &[String]) -> Option<Result<i32, String>> {
+    let base = werk_test::run_dir::runs_base();
+    match args.first().map(String::as_str)? {
+        "rerun-plan" => {
+            // `--head <sha>` and `--head=<sha>` both; the sha is never a positional
+            let Some((card, role, head)) = card_role_head(args) else {
+                return Some(Err("usage: werk-test rerun-plan <card> <role> --head <sha>".into()));
+            };
+            Some(Ok(match werk_test::rerun::plan(&base, &card, &role, &head) {
+                Ok(p) => {
+                    werk_test::rerun::plan_lines(&p).iter().for_each(|l| println!("{l}"));
+                    0
+                }
+                Err(e) => {
+                    println!("rerun refused: {e}");
+                    2
+                }
+            }))
+        }
+        // a role asks for a rerun: plan it, and on a plan write <runs>/rerun-<card> for the next scope
+        "rerun-request" => {
+            let Some((card, role, head)) = card_role_head(args) else {
+                return Some(Err("usage: werk-test rerun-request <card> <role> --head <sha>".into()));
+            };
+            Some(Ok(match werk_test::rerun::request(&base, &card, &role, &head) {
+                Ok(p) => {
+                    werk_test::rerun::plan_lines(&p).iter().for_each(|l| println!("{l}"));
+                    0
+                }
+                Err(e) => {
+                    println!("rerun refused: {e}");
+                    2
+                }
+            }))
+        }
+        // the function the scope step calls, exposed for the tests: consumes the request
+        "rerun-take" => {
+            let Some((card, role, head)) = card_role_head(args) else {
+                return Some(Err("usage: werk-test rerun-take <card> <role> --head <sha>".into()));
+            };
+            println!("{}", werk_test::rerun::taken_line(&werk_test::rerun::take_request(&base, &card, &role, &head)));
+            Some(Ok(0))
+        }
+        // #5057 AC5 — the verdict step's final exit rule, exposed for the tests
+        "rerun-final-exit" => {
+            let num = |f: &str| -> Option<i64> {
+                let mut it = args.iter();
+                while let Some(a) = it.next() {
+                    if a == f {
+                        return it.next()?.parse().ok();
+                    }
+                    if let Some(v) = a.strip_prefix(&format!("{f}=")) {
+                        return v.parse().ok();
+                    }
+                }
+                None
+            };
+            let (Some(own), Some(planned), Some(round)) = (num("--own"), num("--planned"), num("--round")) else {
+                return Some(Err("usage: werk-test rerun-final-exit --own <n> --planned <n> --round <n>".into()));
+            };
+            println!("{}", werk_test::rerun::final_exit(own as i32, planned.max(0) as usize, round as i32));
+            Some(Ok(0))
+        }
+        "rerun-verdict" => {
+            let Some(trace) = args.get(1) else { return Some(Err("usage: werk-test rerun-verdict <trace>".into())) };
+            let (exit, lines) = werk_test::rerun::round(&base, trace);
+            lines.iter().for_each(|l| println!("{l}"));
+            Some(Ok(exit))
+        }
+        _ => None,
+    }
+}
+
+/// #5057 AC2 — `<card> <role> --head <sha>` (or `--head=<sha>`) after the subcommand; the
+/// sha is never taken for a positional.
+fn card_role_head(args: &[String]) -> Option<(String, String, String)> {
+    let mut pos: Vec<&String> = Vec::new();
+    let mut head = flag_value(args, "--head");
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--head" {
+            head = it.next().cloned().filter(|v| !v.is_empty());
+        } else if !a.starts_with("--") {
+            pos.push(a);
+        }
+    }
+    Some((pos.first()?.to_string(), pos.get(1)?.to_string(), head?))
+}
+
+/// #5057 AC2 — the commit the werk is at; None when git cannot say.
+fn git_head(werk: &str) -> Option<String> {
+    Command::new("git").args(["-C", werk, "rev-parse", "HEAD"]).output().ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|h| !h.is_empty())
+}
+
 fn scope_of(args: &[String]) -> i32 {
     let mut root = std::env::var("CHORUS_ROOT").unwrap_or_else(|_| ".".to_string());
     let mut paths: Vec<String> = Vec::new();
