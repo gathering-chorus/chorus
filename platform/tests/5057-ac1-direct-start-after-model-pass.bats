@@ -184,3 +184,25 @@ test_commit() { echo "$1" > "$W/$2"; git -C "$W" add -A && git -C "$W" commit -q
   echo "$output" | grep -q 'start it with chorus-athena so it rehearses on staging first' || { echo "$output"; return 1; }
   [ ! -f "$T/args" ]
 }
+
+# gate-code 2026-12-01 09:02 (pipeline-start:151): the guards read commit ranges only, and cicd's
+# first step commits whatever is uncommitted, so an uncommitted model edit would land unrehearsed
+@test "AC1 NEGATIVE: uncommitted changes in the werk refuse the direct start (cicd would commit them unrehearsed)" {
+  athena_passes
+  rm -f "$T/args"
+  test_commit fix platform/tests-fix.txt
+  echo 'x uncommitted .' >> "$W/roles/wren/ontology/rows.ttl"
+  run "$ROOT/platform/scripts/pipeline-start" cicd 5056 wren
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  echo "$output" | grep -q 'uncommitted' || { echo "$output"; return 1; }
+  [ ! -f "$T/args" ]
+}
+
+# gate-code (pipeline-start:147): read dagu's word as every other reader does — stdout only, any case
+@test "AC1: a run dagu reports in lower case as succeeded still counts; stderr noise does not decide" {
+  athena_passes
+  rm -f "$T/args"
+  test_commit fix platform/tests-fix.txt
+  DAGU_STATUS="succeeded - 2026-12-01T02:18:01-05:00" run "$ROOT/platform/scripts/pipeline-start" cicd 5056 wren
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}

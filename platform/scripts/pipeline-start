@@ -138,14 +138,22 @@ if [ "$pipeline" = cicd ] && [ "${DAG_NAME:-}" != athena ]; then
       echo "pipeline-start: #$card changes the model ($model); $refuse" >&2
       exit 1
     fi
+    # gate-code 12-01: the guards read commits only, and cicd's first step commits whatever is
+    # uncommitted, so an uncommitted model edit would land unrehearsed: a direct start needs a clean werk
+    if ! dirty="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+          git -C "$werk" status --porcelain 2>&1)" || [ -n "$dirty" ]; then
+      echo "pipeline-start: #$card has uncommitted changes (${dirty:0:120}); a direct start after athena run $pass_run needs them committed first, or cicd would commit them unrehearsed; $refuse" >&2
+      exit 1
+    fi
     if ! anc_out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
           git -C "$werk" merge-base --is-ancestor "$pass_head" HEAD 2>&1)"; then
       echo "pipeline-start: #$card changes the model ($model); athena run $pass_run passed ${pass_head:0:9}, which is not an ancestor of HEAD (rebased?); $refuse" >&2
       exit 1
     fi
+    # dagu's word as every other reader takes it (dagu-enqueue-wait, athena-land): stdout only, any case
     run_state="$("${DAGU:-/opt/homebrew/bin/dagu}" --config "$CHORUS_HOME/platform/config/dagu.yaml" \
-      status --run-id="$pass_run" athena 2>&1 | head -1 || true)"
-    if [[ "$run_state" != Succeeded* ]]; then
+      status --run-id="$pass_run" athena 2>/dev/null | head -1 || true)"
+    if ! grep -qiE '^(succeeded|success)' <<<"$run_state"; then
       echo "pipeline-start: #$card changes the model ($model); athena run $pass_run is not Succeeded in dagu (${run_state:-no answer}); $refuse" >&2
       exit 1
     fi

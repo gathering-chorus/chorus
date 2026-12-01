@@ -985,12 +985,15 @@ def rerun_note(run_id):
 
 
 def with_rerun(summary, run_id):
-    """`tests 1 ok` → `tests rerun of 03570rGc…, attempt 1: 1 of 43 suites · 1 ok`."""
+    """`tests 1 ok` → `tests rerun of 03570rGc…, attempt 1: 1 of 43 suites · 1 ok`.
+    #5057 AC5 — a carry has no suite events of its own (summary ""), so the note
+    alone is the tests part: `tests carried from <run…>, attempt n`."""
     note = rerun_note(run_id) if run_id else None
-    if not note or not summary.startswith("tests "):
+    if not note or (summary and not summary.startswith("tests ")):
         return summary
     note = re.sub(r"^(rerun of|tests carried from) (\S{8})\S+,", r"\1 \2…,", note)
-    return f"{note if note.startswith('tests ') else 'tests ' + note} · {summary[len('tests '):]}"
+    note = note if note.startswith("tests ") else "tests " + note
+    return f"{note} · {summary[len('tests '):]}" if summary else note
 
 
 def tests_detail(state, label, live=True):
@@ -1175,9 +1178,13 @@ def retry_line(name, run_id, node, nodes=None, run=None):
         card = card.group(1) if card else "<card>"
         if name == "cicd-land":
             return f"retry on Jeff's recorded go: platform/scripts/werk-land-retry {card}"
-        if node["step"]["name"] == "skill-werk-test-pipeline":
+        # /cws <card> passes {} when no step of the run matches the stopped one: no step, no line
+        step = (node.get("step") or {}).get("name")
+        if not step:
+            return None
+        if step == "skill-werk-test-pipeline":
             return f"rerun the red suites on this commit: platform/scripts/werk-rerun {card}, then /cw {card}"
-        if node["step"]["name"] in AFTER_TESTS:
+        if step in AFTER_TESTS:
             return f"carry the green tests: platform/scripts/werk-rerun {card}, then /cw {card}"
         return f"after the fix, start it again: /cw {card}"
     kids = child_runs(run or {"name": name, "dagRunId": run_id}, node)
@@ -1452,11 +1459,16 @@ def card_line(card, role, runs, lands, places, now=None, wip=False, parts=None):
     if land is None and status in ("running", "failed") and newest.get("dagRunId") and parts is None:
         began = run_began(newest)
         ev = run_test_events(newest["dagRunId"], began / 1000 if began else now - 86400)
-        # #5057 AC4 — a rerun's tests say they are a rerun, and of how many suites
-        tests = (" · " + with_rerun(tests_summary(tests_state(ev)), newest["dagRunId"])) if ev else ""
-        tests = "" if tests == " · " else tests
+        # #5057 AC4 — a rerun's tests say they are a rerun, and of how many suites;
+        # AC5 — a carry, with no suite events of its own, still says it carried them
+        summary = tests_summary(tests_state(ev)) if ev else ""
+        shown = with_rerun(summary, newest["dagRunId"])
+        tests = f" · {shown}" if shown else ""
+    else:
+        summary = ""
     why = ""
-    if status == "failed" and not tests and not (land and "landed on main" in where):
+    # the step's reason gives way to a suite summary only; a carry note never hides why it stopped
+    if status == "failed" and not summary and not (land and "landed on main" in where):
         why = failed_reason(run, node)
         live = LIVE_REFUSAL.search(why)
         if live:

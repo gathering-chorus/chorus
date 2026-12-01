@@ -61,3 +61,21 @@ EOF
   PATH="$(dirname "$WT"):$PATH" run "$DEMO" rerun-note first
   [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "got: $output"; return 1; }
 }
+
+# Wren 09:06 (gate-code note 13): /cws and werk-demo each walk the rerun chain with their own copy of
+# the rule; fed one chain, they must name the same first run, so the copies cannot drift silently
+@test "AC4: /cws and the demo brief name the same first run for one carry-of-a-carry chain" {
+  [ -x "$DEMO" ] && [ -x "$WT" ] || { echo "werk-demo or werk-test not built"; return 1; }
+  echo 0 > "$WERK_TEST_RUNS/first/verdict"
+  printf 'unmatched\t0\nsecs\tbats:platform/tests/a.bats\t1\nsecs\tbats:platform/tests/b.bats\t1\nsecs\tbats:platform/tests/public-apex-page-routes.bats\t22\n' > "$WERK_TEST_RUNS/first/ran-unit"
+  for c in carry1 carry2; do
+    mkdir -p "$WERK_TEST_RUNS/$c"; : > "$WERK_TEST_RUNS/$c/units"
+    printf 'card\t5056\nrole\twren\nhead\t%s\nstarted\t1796101000\n' "$HEAD" > "$WERK_TEST_RUNS/$c/meta"
+  done
+  printf 'first\t1\n' > "$WERK_TEST_RUNS/carry1/rerun-of"; printf 'carry1\t2\n' > "$WERK_TEST_RUNS/carry2/rerun-of"
+  run python3 -I "$T/note.py" "$CWS" carry2
+  cws_run="$(echo "$output" | sed -n 's/^tests carried from \([^,]*\),.*/\1/p')"
+  PATH="$(dirname "$WT"):$PATH" run "$DEMO" rerun-note carry2
+  demo_run="$(echo "$output" | sed -n 's/.*tests carried from \([^ ·,]*\).*/\1/p')"
+  [ -n "$cws_run" ] && [ "$cws_run" = "$demo_run" ] && [ "$cws_run" = first ] || { echo "cws='$cws_run' demo='$demo_run'"; return 1; }
+}

@@ -66,7 +66,7 @@ pub enum Outcome {
 struct Folder {
     units: Vec<String>,
     outcomes: BTreeMap<String, Outcome>,
-    /// failed keys that are not suites (tsc, ui, perf): a rerun of suites cannot clear them
+    /// failed or unmeasured results that are not suites (tsc, ui, perf): a rerun of suites cannot clear them
     other_red: Vec<String>,
     verdict: Option<String>,
     rerun_of: Option<(String, u32)>,
@@ -75,8 +75,8 @@ struct Folder {
 fn folder(dir: &Path) -> Option<Folder> {
     let units = read_lines(&dir.join("units"))?;
     let keys: Vec<String> = units.iter().filter_map(|u| unit_key(u)).collect();
-    let mut outcomes = BTreeMap::new();
     let mut other_red = Vec::new();
+    let (mut timed, mut failed, mut unmeasured) = (Vec::new(), Vec::new(), Vec::new());
     let mut ran: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path())
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("ran-"))).collect();
     ran.sort();
@@ -84,26 +84,30 @@ fn folder(dir: &Path) -> Option<Folder> {
         for l in read_lines(&p).unwrap_or_default() {
             let Some((k, rest)) = l.split_once('\t') else { continue };
             match k {
-                "secs" => {
-                    let u = rest.rsplit_once('\t').map(|(u, _)| u).unwrap_or(rest).to_string();
-                    outcomes.entry(u).or_insert(Outcome::Green);
-                }
-                "failed" => {
-                    if keys.iter().any(|x| x == rest) {
-                        outcomes.insert(rest.to_string(), Outcome::Red);
-                    } else {
-                        other_red.push(rest.to_string());
-                    }
-                }
-                "unmeasured" => {
-                    if outcomes.get(rest) != Some(&Outcome::Red) {
-                        outcomes.insert(rest.to_string(), Outcome::Unmeasured);
-                    }
-                }
+                "secs" => timed.push(rest.rsplit_once('\t').map(|(u, _)| u).unwrap_or(rest).to_string()),
+                "failed" if keys.iter().any(|x| x == rest) => failed.push(rest.to_string()),
+                "failed" => other_red.push(rest.to_string()),
+                // gate-code 12-01 (rerun.rs:88): written `<path> — <reason>`, the bare path, never a
+                // unit key; and the suite has a `secs` line too, so it must win over `secs`
+                "unmeasured" => unmeasured.push(rest.split(" — ").next().unwrap_or(rest).trim().to_string()),
                 _ => {}
             }
         }
     }
+    let path_of = |k: &str| k.split_once(':').map(|(_, p)| p.to_string()).unwrap_or_default();
+    // an unmeasured result that is no suite of this run (a lane, a type) is red outside the suites
+    for u in &unmeasured {
+        if !keys.iter().any(|k| path_of(k) == *u) {
+            other_red.push(format!("unmeasured {u}"));
+        }
+    }
+    let outcomes: BTreeMap<String, Outcome> = keys.iter().filter_map(|k| {
+        let o = if failed.contains(k) { Outcome::Red }
+            else if unmeasured.contains(&path_of(k)) { Outcome::Unmeasured }
+            else if timed.contains(k) { Outcome::Green }
+            else { return None };
+        Some((k.clone(), o))
+    }).collect();
     let verdict = read_lines(&dir.join("verdict")).and_then(|v| v.first().cloned());
     let rerun_of = read_lines(&dir.join("rerun-of")).and_then(|v| {
         let (t, a) = v.first()?.split_once('\t')?;

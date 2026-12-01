@@ -191,3 +191,65 @@ verb_env() {
   echo "$output" | grep -q 'a new commit needs a full run' || { echo "$output"; return 1; }
   [ ! -e "$T/started" ] && [ ! -e "$WERK_TEST_RUNS/rerun-5056" ] || return 1
 }
+
+# gate-code 2026-12-01 09:02 (rerun.rs:88): werk-test writes `secs` for an unmeasured suite too, and
+# its `unmeasured` line as `<path> — <reason>`, never as a unit key
+@test "AC2 NEGATIVE: a suite with a secs line but reported unmeasured is rerun, never counted green" {
+  run_folder 03570rGcx4HAz5N9ceqPVr 5056 wren "$HEAD" 1796100000 1
+  printf 'unmeasured\tplatform/tests/b.bats — not built\n' >> "$WERK_TEST_RUNS/03570rGcx4HAz5N9ceqPVr/ran-unit"
+  plan 5056 wren --head "$HEAD"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  echo "$output" | grep -qxF "$(printf 'unit bats\tplatform/tests/b.bats')" || { echo "$output"; return 1; }
+}
+
+@test "AC2 NEGATIVE: the round counts a secs-but-unmeasured suite unmeasured, not green" {
+  run_folder first 5056 wren "$HEAD" 1796100000 1
+  d="$WERK_TEST_RUNS/rerun"; mkdir -p "$d"
+  printf 'card\t5056\nrole\twren\nhead\t%s\nstarted\t1796100500\n' "$HEAD" > "$d/meta"
+  printf 'first\t1\n' > "$d/rerun-of"
+  printf 'bats\tplatform/tests/public-apex-page-routes.bats\n' > "$d/units"
+  printf 'unmatched\t0\nsecs\tbats:platform/tests/public-apex-page-routes.bats\t0.1\nunmeasured\tplatform/tests/public-apex-page-routes.bats — not built\n' > "$d/ran-unit"
+  round rerun
+  [ "$status" -eq 2 ] || { echo "status $status: $output"; return 1; }
+  echo "$output" | grep -qF 'public-apex-page-routes.bats unmeasured' || { echo "$output"; return 1; }
+}
+
+@test "AC2 NEGATIVE: a run unmeasured outside the suites is never rerun or carried: a full run is needed" {
+  run_folder 03570rGcx4HAz5N9ceqPVr 5056 wren "$HEAD" 1796100000 1
+  printf 'unmeasured\tplatform/tests — ran nothing\n' > "$WERK_TEST_RUNS/03570rGcx4HAz5N9ceqPVr/ran-ui"
+  plan 5056 wren --head "$HEAD"
+  [ "$status" -eq 2 ] || { echo "status $status: $output"; return 1; }
+  echo "$output" | grep -q 'outside the suites' || { echo "$output"; return 1; }
+}
+
+# a step run's world: a git werk with an empty diff, every store and probe on a dead port, a
+# stub werk-demo first on PATH, HOME and CHORUS_HOME out of reach
+step_world() {
+  export CHORUS_WERK_BASE="$T/werks" HOME="$T/h" OWL_API_TESTS="http://127.0.0.1:9/tests" \
+    FUSEKI_QUERY="http://127.0.0.1:9/q" ATHENA_MAKE_URL="http://127.0.0.1:9" \
+    WERK_STACK_PROBES="x=http://127.0.0.1:9/" WERK_STACK_PROBE_TIMEOUT=1
+  unset CHORUS_HOME CHORUS_STATE_DIR CHORUS_TRACE_ID WERK_TEST_TREE WERK_TEST_REPLAY
+  W="$CHORUS_WERK_BASE/kade-5057"; mkdir -p "$W" "$HOME" "$T/bin"
+  git -C "$W" init -q && git -C "$W" config user.email t@t && git -C "$W" config user.name t
+  git -C "$W" commit -q --allow-empty -m a && git -C "$W" commit -q --allow-empty -m b
+  WHEAD="$(git -C "$W" rev-parse HEAD)"
+  printf '#!/bin/sh\necho "$@" >> "%s/demo-calls"\n' "$T" > "$T/bin/werk-demo"; chmod +x "$T/bin/werk-demo"
+  export PATH="$T/bin:$PATH"
+}
+
+# gate-code note: a folder scope runs in again must not keep a rerun-of no request asked for
+@test "AC2 NEGATIVE: scope run again with no request removes a stale rerun-of, so the verdict is not a round" {
+  step_world; mkdir -p "$WERK_TEST_RUNS/again"; printf 'old\t1\n' > "$WERK_TEST_RUNS/again/rerun-of"
+  CHORUS_TRACE_ID=again run "$BIN" scope 5057 kade --scope=diff
+  [ "$status" -eq 0 ] || { echo "status $status: $output"; return 1; }
+  [ -e "$WERK_TEST_RUNS/again/meta" ] || { echo "scope did not finish: $output"; return 1; }
+  [ ! -e "$WERK_TEST_RUNS/again/rerun-of" ] || { echo "stale rerun-of kept: $output"; return 1; }
+}
+
+# gate-code note: only dagu's scope step takes the request; a hand run in one process leaves it
+@test "AC2 NEGATIVE: a hand run (no step) never takes or narrows on the rerun request" {
+  step_world; mkdir -p "$WERK_TEST_RUNS"; printf 'somerun\t%s\n' "$WHEAD" > "$WERK_TEST_RUNS/rerun-5057"
+  run "$BIN" 5057 kade
+  [ -e "$WERK_TEST_RUNS/rerun-5057" ] || { echo "the hand run consumed the request: $output"; return 1; }
+  ! echo "$output" | grep -q 'rerun request\|rerun of ' || { echo "$output"; return 1; }
+}

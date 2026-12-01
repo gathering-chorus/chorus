@@ -158,3 +158,73 @@ PY
     ! echo "$output" | grep -qE 'dagu .*retry' || { echo "$step: $output"; return 1; }
   done
 }
+
+# gate-code: /cws <card> passes `{}` as the node when no step of the run matches the stopped one
+@test "AC5: a stopped cicd run with no matching step names no line and does not crash" {
+  cat > "$T/nostep.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("cws", sys.argv[1])
+spec = importlib.util.spec_from_loader("cws", loader)
+cws = importlib.util.module_from_spec(spec)
+loader.exec_module(cws)
+print(repr(cws.retry_line("cicd", "03578i5D1RfPZBfx2drf9Q", {}, [], {"name": "cicd", "dagRunId": "x", "params": "CARD=5057 ROLE=kade"})))
+PY
+  run python3 -I "$T/nostep.py" "$BATS_TEST_DIRNAME/../scripts/chorus-werk-status"
+  [ "$status" -eq 0 ] && [ "$output" = "None" ] || { echo "status $status: $output"; return 1; }
+}
+
+# gate-code: the /cws card line's tests part, for a carry that has no suite events of its own
+@test "AC5: the /cws card line says a carry is a carry even with no suite events (NEGATIVE: a run that is no rerun shows nothing)" {
+  green_run first "$HEAD"; carry_run first
+  cat > "$T/line.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("cws", sys.argv[1])
+spec = importlib.util.spec_from_loader("cws", loader)
+cws = importlib.util.module_from_spec(spec)
+loader.exec_module(cws)
+print(cws.with_rerun(cws.tests_summary(cws.tests_state([])), sys.argv[2]))
+PY
+  run python3 -I "$T/line.py" "$BATS_TEST_DIRNAME/../scripts/chorus-werk-status" carry
+  [ "$output" = "tests carried from first, attempt 1" ] || { echo "got: $output"; return 1; }
+  run python3 -I "$T/line.py" "$BATS_TEST_DIRNAME/../scripts/chorus-werk-status" first
+  [ "$status" -eq 0 ] && [ -z "$output" ] || { echo "got: $output"; return 1; }
+}
+
+# a step run's world: a git werk with an empty diff, every store and probe on a dead port, a
+# stub werk-demo first on PATH that records its arguments, HOME and CHORUS_HOME out of reach
+step_world() {
+  export CHORUS_WERK_BASE="$T/werks" HOME="$T/h" OWL_API_TESTS="http://127.0.0.1:9/tests" \
+    FUSEKI_QUERY="http://127.0.0.1:9/q" ATHENA_MAKE_URL="http://127.0.0.1:9" \
+    WERK_STACK_PROBES="x=http://127.0.0.1:9/" WERK_STACK_PROBE_TIMEOUT=1
+  unset CHORUS_HOME CHORUS_STATE_DIR CHORUS_TRACE_ID WERK_TEST_TREE WERK_TEST_REPLAY
+  W="$CHORUS_WERK_BASE/kade-5057"; mkdir -p "$W" "$HOME" "$T/bin"
+  git -C "$W" init -q && git -C "$W" config user.email t@t && git -C "$W" config user.name t
+  git -C "$W" commit -q --allow-empty -m a && git -C "$W" commit -q --allow-empty -m b
+  WHEAD="$(git -C "$W" rev-parse HEAD)"
+  printf '#!/bin/sh\necho "$@" >> "%s/demo-calls"\n' "$T" > "$T/bin/werk-demo"; chmod +x "$T/bin/werk-demo"
+  export PATH="$T/bin:$PATH"
+}
+
+# a carry's run folder as scope leaves it: no suite, no type, rerun-of the run it carries
+carry_folder() {
+  local d="$WERK_TEST_RUNS/$1"; mkdir -p "$d"
+  printf 'card\t5057\nrole\tkade\nhead\t%s\nstarted\t1796200000\n' "$HEAD" > "$d/meta"
+  : > "$d/units"; echo selected > "$d/jest"; : > "$d/types"; : > "$d/uncovered"; : > "$d/rows"
+  echo fallback > "$d/source"; echo up > "$d/stack"
+  printf '%s\t1\n' "$2" > "$d/rerun-of"
+}
+
+# gate-code blocker: the report step writes the demo's tests badge; it must decide as the verdict does
+@test "AC5: the report step records a carry's demo test-result from the round (pass), not its own 'ran nothing'" {
+  step_world; green_run first "$HEAD"; carry_folder carry first
+  CHORUS_TRACE_ID=carry run "$BIN" report 5057 kade
+  [ "$status" -eq 0 ] || { echo "status $status: $output"; return 1; }
+  grep -qx 'test-result 5057 pass.*' "$T/demo-calls" || { echo "demo calls: $(cat "$T/demo-calls" 2>/dev/null)"; return 1; }
+}
+
+@test "AC5 NEGATIVE: the report step records fail for a carry whose carried run cannot be read" {
+  step_world; carry_folder carry gone
+  CHORUS_TRACE_ID=carry run "$BIN" report 5057 kade
+  [ "$status" -eq 0 ] || { echo "status $status: $output"; return 1; }
+  grep -qx 'test-result 5057 fail.*' "$T/demo-calls" || { echo "demo calls: $(cat "$T/demo-calls" 2>/dev/null)"; return 1; }
+}
