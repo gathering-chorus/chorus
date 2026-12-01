@@ -31,13 +31,14 @@ door_after() {
   python3 - "$PLAN" "$T/live.json" "$S" <<'PY'
 import json, sys
 plan = json.load(open(sys.argv[1]))
-fields = ("label", "decisionNumber", "decidedOn", "status", "context", "decision", "rationale", "source", "holdsFor")
-rows = [{"name": r["name"], **{k: r[k] for k in fields}, "hasDomain": "principles", "ownedBy": "principal-wren"} for r in plan]
+rows = None  # built below from the script's own FIELDS, so the fixture cannot drift from it
 # the document row exactly as the script plans it (its own DESIGN_DOC), so the two cannot drift
 import importlib.machinery, importlib.util
 ld = importlib.machinery.SourceFileLoader("land5056", sys.argv[3])
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("land5056", ld)); ld.exec_module(m)
 doc = {"name": m.DESIGN_DOC[0][1], **m.DESIGN_DOC[0][2]}
+# the door serves a one-valued link as a scalar
+rows = [{"name": r["name"], **{k: r[k] for k in m.FIELDS if k != "hasDomain"}, "hasDomain": "principles", "ownedBy": "principal-wren"} for r in plan]
 json.dump({"businessdecisions": rows, "documents": [doc],
            "domains": [{"name": "principles", "hasDesignDoc": "document-domain-design-principles"}]}, open(sys.argv[2], "w"))
 PY

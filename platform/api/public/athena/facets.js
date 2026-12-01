@@ -84,7 +84,8 @@ async function renderFacetTables(el, fid, opts) {
     // edge on one line: the cut Jeff photographed at 15:45, read again from this page at 19:47)
     { t: 'Pipeline', u: DOM + dname + '/pipeline', k: 'stages', cols: ['name', 'status', 'summary'], one: ['name'], fit: true },
     { t: 'Releases', u: DOM + fid + '/releases', k: 'releases', cols: ['timestamp', 'cardId', 'title', 'role'] },
-    { t: 'Infrastructure', u: DOM + fid + '/infra', k: 'environments', cols: ['name', 'port', 'engine', 'host'] },
+    // #5056 — `health` is the state the crawl last saw for a unit ("running"), so a stopped unit is not read as running
+    { t: 'Infrastructure', u: DOM + fid + '/infra', k: 'environments', cols: ['name', 'host', 'engine', 'health', 'port'] },
     { t: 'Tests', u: DOM + fid + '/tests', k: 'tests', cols: ['path', 'type'] },
     { t: 'Code', u: OWL + '/code/files' + forDomain, k: 'items', graph: true, filter: onDomain, cols: ['filePath', 'hasLanguage'], src: 'chorus:SourceFile · hasDomain = ' + dname },
   ];

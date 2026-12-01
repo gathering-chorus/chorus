@@ -458,29 +458,33 @@ function foldInfraBindings(bindings: InfraBinding[]): InfraEnv[] {
 // while its API ran under launchd on Library (and a hand-written note on the row said so).
 // The rows are the ones the Services fold shows: the services the Domain row hosts, the units
 // the services crawl found running them, and the machine each unit is on. Nothing is listed here.
-type UnitBinding = { name?: { value: string }; host?: { value: string }; state?: { value: string } };
+type UnitBinding = { name?: { value: string }; machine?: { value: string }; host?: { value: string }; state?: { value: string } };
 
 function buildRunningUnitsQuery(sdId: string): string {
   return `PREFIX chorus: <https://jeffbridwell.com/chorus#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-SELECT ?name ?host ?state WHERE {
+SELECT ?name ?machine ?host ?state WHERE {
   GRAPH <urn:chorus:domains:domains> { <https://jeffbridwell.com/chorus#${sdId}> chorus:hosts ?svc }
-  GRAPH <urn:chorus:domains:services> {
-    ?u chorus:runsService ?svc ; chorus:launchdLabel ?name .
-    OPTIONAL { ?u chorus:onMachine ?m }
-    OPTIONAL { ?u chorus:runState ?state }
+  GRAPH <urn:chorus:domains:services> { ?u chorus:runsService ?svc ; chorus:launchdLabel ?name }
+  OPTIONAL { GRAPH <urn:chorus:domains:services> { ?u chorus:runState ?state } }
+  # the machine's label is asked only once the unit names a machine: an OPTIONAL on an unbound
+  # ?machine would match every labelled row in the infrastructure graph (code review, 20:49)
+  OPTIONAL {
+    GRAPH <urn:chorus:domains:services> { ?u chorus:onMachine ?machine }
+    OPTIONAL { GRAPH <urn:chorus:domains:infrastructure> { ?machine rdfs:label ?host } }
   }
-  OPTIONAL { GRAPH <urn:chorus:domains:infrastructure> { ?m rdfs:label ?host } }
 } ORDER BY ?host ?name`;
 }
 
-/** One row per running unit; a unit the crawl placed on no machine keeps host null (never a guess). */
+/** One row per unit, with the state the crawl last saw (shown in the fold: a stopped unit reads
+ *  "stopped", not as where the service runs). The machine is its label, or its own name when it
+ *  carries none; a unit the crawl placed on no machine keeps host null (never a guess). */
 function unitEnvs(bindings: UnitBinding[]): InfraEnv[] {
   const seen = new Set<string>();
   const out: InfraEnv[] = [];
   for (const b of bindings) {
     const name = b.name?.value || '';
-    const host = b.host?.value || null;
+    const host = b.host?.value || (b.machine?.value || '').split('#').pop() || null;
     const key = `${name}|${host ?? ''}`;
     if (!name || seen.has(key)) continue;
     seen.add(key);
@@ -496,8 +500,14 @@ export async function fetchDomainInfra(
   const now = deps.now ?? Date.now;
   const start = now();
   try {
+    // #5056 — a name that is not a domain name reaches no query (it is put inside an IRI)
+    if (!isDomainName(domainName)) return { status: 400, body: { error: 'domain must be a domain name, e.g. principles' } };
     const sdId = domainName.toLowerCase();
-    const [result, units] = await Promise.all([deps.sparql(buildInfraQuery(sdId)), deps.sparql(buildRunningUnitsQuery(sdId))]);
+    // the two reads fail apart: the model's units going unread never hides the legacy environments
+    const [result, units] = await Promise.all([
+      deps.sparql(buildInfraQuery(sdId)),
+      deps.sparql(buildRunningUnitsQuery(sdId)).catch(() => ({ results: { bindings: [] } } as SparqlResult)),
+    ]);
     const environments = [...foldInfraBindings(result.results.bindings as InfraBinding[]), ...unitEnvs(units.results.bindings as UnitBinding[])];
     return {
       status: 200,
