@@ -25,7 +25,10 @@ setup() {
   mkdir -p "$CHORUS_HOME" "$W/platform/pipelines" "$W/roles/wren/ontology" "$CHORUS_STATE_DIR"
   for p in cicd athena; do touch "$W/platform/pipelines/$p.yaml"; done
   git -C "$W" init -q && git -C "$W" config user.email t@t && git -C "$W" config user.name t
-  git -C "$W" add -A && git -C "$W" commit -qm base && git -C "$W" update-ref refs/remotes/origin/main HEAD
+  git -C "$W" add -A && git -C "$W" commit -qm base
+  # a real origin: pipeline-start fetches main to see what the rebase would bring (Wren 07:15)
+  git init -q --bare "$T/origin.git" && git -C "$W" remote add origin "$T/origin.git"
+  git -C "$W" push -q origin HEAD:refs/heads/main && git -C "$W" fetch -q origin
   echo 'x a y .' > "$W/roles/wren/ontology/rows.ttl"; git -C "$W" add -A && git -C "$W" commit -qm model
   PASSED="$(git -C "$W" rev-parse HEAD)"
   # athena-deploy scope: a model source in the range named → `model|<path>`; SCOPE_FAIL=1 errors
@@ -103,6 +106,42 @@ test_commit() { echo "$1" > "$W/$2"; git -C "$W" add -A && git -C "$W" commit -q
   [ "$status" -ne 0 ] || { echo "$output"; return 1; }
   echo "$output" | grep -q 'start it with chorus-athena' || { echo "$output"; return 1; }
   echo "$output" | grep -q 'changed the model since' || { echo "$output"; return 1; }
+  [ ! -f "$T/args" ]
+}
+
+@test "AC1 NEGATIVE: a model change another card landed on main after the pass is refused (the rebase would land it unrehearsed)" {
+  athena_passes
+  rm -f "$T/args"
+  git clone -q "$T/origin.git" "$T/other" && git -C "$T/other" config user.email t@t && git -C "$T/other" config user.name t
+  mkdir -p "$T/other/roles/silas/ontology" && echo 'y b z .' > "$T/other/roles/silas/ontology/theirs.ttl"
+  git -C "$T/other" add -A && git -C "$T/other" commit -qm theirs && git -C "$T/other" push -q origin HEAD:main
+  test_commit fix platform/tests-fix.txt
+  run "$ROOT/platform/scripts/pipeline-start" cicd 5056 wren
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  echo "$output" | grep -q 'main gained a model change since athena run 03570aVHX4AfDfIXek5cCr' || { echo "$output"; return 1; }
+  echo "$output" | grep -q 'roles/silas/ontology/theirs.ttl' || { echo "$output"; return 1; }
+  [ ! -f "$T/args" ]
+}
+
+@test "AC1: a code-only change landed on main after the pass does not stop the direct start" {
+  athena_passes
+  rm -f "$T/args"
+  git clone -q "$T/origin.git" "$T/other" && git -C "$T/other" config user.email t@t && git -C "$T/other" config user.name t
+  echo code > "$T/other/theirs.txt"; git -C "$T/other" add -A && git -C "$T/other" commit -qm theirs && git -C "$T/other" push -q origin HEAD:main
+  test_commit fix platform/tests-fix.txt
+  run "$ROOT/platform/scripts/pipeline-start" cicd 5056 wren
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ -f "$T/args" ] || return 1
+}
+
+@test "AC1 NEGATIVE: main that cannot be read refuses (fail closed)" {
+  athena_passes
+  rm -f "$T/args"
+  test_commit fix platform/tests-fix.txt
+  git -C "$W" remote set-url origin "$T/no-such-origin.git"
+  run "$ROOT/platform/scripts/pipeline-start" cicd 5056 wren
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  echo "$output" | grep -q 'could not read main' || { echo "$output"; return 1; }
   [ ! -f "$T/args" ]
 }
 

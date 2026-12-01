@@ -1152,15 +1152,16 @@ def retry_line(name, run_id, node, nodes=None, run=None):
     `dagu … retry`: roles are barred from dagu retry, and on #5056 (11-30 19:09)
     the alert printed three of them, so the only sanctioned way on was the whole
     model run and every suite again. A red test step reruns only its red suites
-    on the same commit (werk-rerun); any other red step starts again after the
-    fix (/cw)."""
+    on the same commit (werk-rerun, then /cw: werk-rerun only leaves the request,
+    and chorus-werk is the one verified starter — Wren 07:16); any other red
+    step starts again after the fix (/cw)."""
     if name in ("cicd-land", DAGU_DAG):
         card = re.search(r"(?:^|\s)CARD=\"?(\d+)", (run or {}).get("params") or "")
         card = card.group(1) if card else "<card>"
         if name == "cicd-land":
             return f"retry on Jeff's recorded go: platform/scripts/werk-land-retry {card}"
         if node["step"]["name"] == "skill-werk-test-pipeline":
-            return f"rerun the red suites on this commit: platform/scripts/werk-rerun {card}"
+            return f"rerun the red suites on this commit: platform/scripts/werk-rerun {card}, then /cw {card}"
         return f"after the fix, start it again: /cw {card}"
     kids = child_runs(run or {"name": name, "dagRunId": run_id}, node)
     if not kids:
@@ -1773,7 +1774,7 @@ def fixture_4553():
              retry_line("cicd-land", "L", node("failed", "skill-borg-ask"), None, {"params": "CARD=4715 ROLE=kade ACCEPTER=jeff"})
              == "retry on Jeff's recorded go: platform/scripts/werk-land-retry 4715"
              and retry_line("cicd", "x", node("failed", "skill-werk-test-pipeline"), None, {"params": "CARD=4715 ROLE=kade"})
-             == "rerun the red suites on this commit: platform/scripts/werk-rerun 4715"
+             == "rerun the red suites on this commit: platform/scripts/werk-rerun 4715, then /cw 4715"
              and retry_line("cicd", "x", node("failed", "skill-werk-build", "werk-build: error"), None, {"params": "CARD=4715 ROLE=kade"})
              == "after the fix, start it again: /cw 4715"
              and "dagu" not in retry_line("cicd", "p", child_stop["nodes"][0], child_stop["nodes"], child_stop)),

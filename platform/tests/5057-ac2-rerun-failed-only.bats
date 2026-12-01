@@ -166,23 +166,25 @@ take() { run "$BIN" rerun-take 5056 wren --head "$1"; }
   ! echo "$output" | grep -q 'werk-test: rerun of' || return 1
 }
 
-# the one sanctioned verb: werk-rerun asks werk-test, leaves the request, starts the ordinary pipeline
+# the one sanctioned verb: werk-rerun asks werk-test and leaves the request; the role starts the run with /cw
 verb_env() {
   export CHORUS_HOME="$T/home" CHORUS_WERK_BASE="$T/werks" CHORUS_ROLE=wren WERK_TEST_BIN="$BIN"
   W="$CHORUS_WERK_BASE/wren-5056"; mkdir -p "$W" "$CHORUS_HOME"
   git -C "$W" init -q && git -C "$W" config user.email t@t && git -C "$W" config user.name t
   git -C "$W" commit -q --allow-empty -m base
   WHEAD="$(git -C "$W" rev-parse HEAD)"
-  export PIPELINE_START="$T/pipeline-start"
-  printf '#!/bin/sh\necho "$@" > "%s/started"\n' "$T" > "$PIPELINE_START"; chmod +x "$PIPELINE_START"
+  # a stand-in dagu that records any enqueue: werk-rerun must never start a run itself
+  export DAGU="$T/dagu"
+  printf '#!/bin/sh\necho "$@" > "%s/started"\n' "$T" > "$DAGU"; chmod +x "$DAGU"
 }
 
-@test "AC2: werk-rerun leaves the request for this commit and starts the ordinary cicd pipeline" {
+@test "AC2: werk-rerun leaves the request for this commit, starts nothing itself, and names /cw as the start" {
   verb_env
   run_folder 03570rGcx4HAz5N9ceqPVr 5056 wren "$WHEAD" 1796100000 1
   run "$BATS_TEST_DIRNAME/../scripts/werk-rerun" 5056
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ "$(cat "$T/started")" = "cicd 5056 wren" ] || { cat "$T/started"; return 1; }
+  [ ! -e "$T/started" ] || { echo "werk-rerun enqueued a run itself: $(cat "$T/started")"; return 1; }
+  echo "$output" | grep -qF 'start it the ordinary way: /cw 5056' || { echo "$output"; return 1; }
   [ "$(cat "$WERK_TEST_RUNS/rerun-5056")" = "$(printf '03570rGcx4HAz5N9ceqPVr\t%s' "$WHEAD")" ] || { cat "$WERK_TEST_RUNS/rerun-5056"; return 1; }
   echo "$output" | grep -qF 'reruns 1 suite(s) of run 03570rGcx4HAz5N9ceqPVr' || { echo "$output"; return 1; }
   echo "$output" | grep -qF 'platform/tests/public-apex-page-routes.bats' || { echo "$output"; return 1; }
@@ -193,6 +195,6 @@ verb_env() {
   run_folder 03570rGcx4HAz5N9ceqPVr 5056 wren "$HEAD" 1796100000 1
   run "$BATS_TEST_DIRNAME/../scripts/werk-rerun" 5056
   [ "$status" -ne 0 ] || { echo "$output"; return 1; }
-  echo "$output" | grep -q 'a new commit needs a full run; nothing was started' || { echo "$output"; return 1; }
+  echo "$output" | grep -q 'a new commit needs a full run' || { echo "$output"; return 1; }
   [ ! -e "$T/started" ] && [ ! -e "$WERK_TEST_RUNS/rerun-5056" ] || return 1
 }

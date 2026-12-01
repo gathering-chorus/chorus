@@ -157,6 +157,28 @@ if [ "$pipeline" = cicd ] && [ "${DAG_NAME:-}" != athena ]; then
       echo "pipeline-start: #$card changed the model since athena run $pass_run passed ${pass_head:0:9} ($since); $refuse" >&2
       exit 1
     fi
+    # Wren 07:15 — cicd rebases the card onto main, so a model change another card landed on
+    # main after the pass was never rehearsed with this one. Read main now; any doubt refuses.
+    if ! fetch_out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+          git -C "$werk" fetch -q origin main 2>&1)"; then
+      echo "pipeline-start: #$card could not read main (${fetch_out:-no message}) to compare with athena run $pass_run; $refuse" >&2
+      exit 1
+    fi
+    if ! pass_base="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+          git -C "$werk" merge-base "$pass_head" origin/main 2>&1)"; then
+      echo "pipeline-start: #$card could not find where athena run $pass_run left main (${pass_base:-no message}); $refuse" >&2
+      exit 1
+    fi
+    if ! main_out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+          "$athena_deploy" scope "$werk" "$pass_base..origin/main" 2>&1)"; then
+      echo "pipeline-start: #$card could not read main's model change since athena run $pass_run (${main_out:-no message}); $refuse" >&2
+      exit 1
+    fi
+    on_main="$(sed -n 's/^model|//p' <<<"$main_out" | tr '\n' ' ' | sed 's/ $//' || true)"
+    if [ -n "$on_main" ]; then
+      echo "pipeline-start: main gained a model change since athena run $pass_run rehearsed #$card ($on_main); the rebase would land it unrehearsed; $refuse" >&2
+      exit 1
+    fi
     echo "pipeline-start: #$card changes the model ($model); athena run $pass_run passed the model at ${pass_head:0:9} and no model source changed since, so cicd starts directly" >&2
   fi
 fi

@@ -8,7 +8,8 @@
 # way on was the whole model run and every suite again (Jeff: "why do we rerun the model for one
 # flaking test").
 #
-# A red test step names `platform/scripts/werk-rerun <card>`; any other red cicd step names
+# A red test step names both steps, `platform/scripts/werk-rerun <card>, then /cw <card>` (the verb
+# leaves the request; chorus-werk is the one verified starter, Wren 07:16); any other red cicd step names
 # `/cw <card>` after the fix. NEGATIVE: neither text holds a `dagu … retry` line; the land keeps
 # its own verb (werk-land-retry on Jeff's recorded go).
 
@@ -35,7 +36,7 @@ line() { run python3 -I "$T/line.py" "$CWS" "$@"; }
 @test "AC3: a red test step names werk-rerun for the card, and no dagu retry" {
   line cicd skill-werk-test-pipeline 'CARD=5056 ROLE=wren'
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  echo "$output" | grep -qF 'platform/scripts/werk-rerun 5056' || { echo "$output"; return 1; }
+  echo "$output" | grep -qF 'platform/scripts/werk-rerun 5056, then /cw 5056' || { echo "$output"; return 1; }
   ! echo "$output" | grep -qE 'dagu .*retry' || { echo "a dagu retry is printed: $output"; return 1; }
 }
 
