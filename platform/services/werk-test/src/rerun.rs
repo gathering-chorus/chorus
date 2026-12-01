@@ -137,11 +137,16 @@ pub fn plan(base: &Path, card: &str, role: &str, head: &str) -> Result<Plan, Str
     let Some(v) = f.verdict.as_deref() else {
         return Err(format!("run {trace} has no verdict (it never finished); a full run is needed"));
     };
-    if v == "0" {
-        return Err(format!("run {trace} is green; nothing to rerun"));
-    }
+    // `meta.head` is the commit the scope step read, after cicd's werk-commit rebased the werk:
+    // the commit the tests ran on, never the one the role had before the rebase (Wren 08:20)
     if meta.head != head {
         return Err(format!("run {trace} tested {}, the werk is at {}; a new commit needs a full run", meta.head, head));
+    }
+    let attempt = f.rerun_of.as_ref().map(|(_, a)| a + 1).unwrap_or(1);
+    // #5057 AC5 (Jeff 08:18) — the tests were green and the run stopped after them (demo,
+    // deploy, env-up): plan a carry, no suite; the next run's round takes this run's green
+    if v == "0" {
+        return Ok(Plan { rerun_of: trace, attempt, units: Vec::new() });
     }
     if !f.other_red.is_empty() {
         return Err(format!("run {trace} is red outside the suites ({}); a full run is needed", f.other_red.join(", ")));
@@ -152,8 +157,18 @@ pub fn plan(base: &Path, card: &str, role: &str, head: &str) -> Result<Plan, Str
     if units.is_empty() {
         return Err(format!("run {trace} is red but names no suite to rerun; a full run is needed"));
     }
-    let attempt = f.rerun_of.as_ref().map(|(_, a)| a + 1).unwrap_or(1);
     Ok(Plan { rerun_of: trace, attempt, units })
+}
+
+/// #5057 AC5 — a run's final exit. A carry plans no suite, so its own verdict is "ran nothing,
+/// unmeasured" (2); for a carry the round decides. A red of its own always stands, and a rerun
+/// that planned suites and measured nothing stays unmeasured.
+pub fn final_exit(own: i32, planned: usize, round: i32) -> i32 {
+    match own {
+        0 => round,
+        2 if planned == 0 => round,
+        _ => own,
+    }
 }
 
 pub fn plan_lines(p: &Plan) -> Vec<String> {
@@ -272,6 +287,13 @@ pub fn round(base: &Path, trace: &str) -> (i32, Vec<String>) {
                 unmeasured += 1;
                 lines.push(format!("{path} unmeasured (never ran)"));
             }
+        }
+    }
+    // #5057 AC5 — a carry (this run planned no suite) names the first run, whose tests it carries;
+    // a carry of a carry still names the first run
+    if chain.first().and_then(|(_, f, _)| f.as_ref()).is_some_and(|f| f.units.is_empty()) {
+        if let Some((root, _, _)) = chain.last() {
+            lines.insert(0, format!("tests carried from {root}"));
         }
     }
     lines.insert(0, format!("round: {green} of {} suites green", root_units.len()));

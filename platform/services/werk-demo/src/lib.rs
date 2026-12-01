@@ -779,7 +779,14 @@ pub fn rerun_note_from_verdict(out: Result<String, String>) -> Option<String> {
         .filter_map(|l| l.trim().rsplit_once(" green on rerun attempt "))
         .map(|(path, n)| format!("{path} (attempt {n})"))
         .collect();
-    (!greens.is_empty()).then(|| format!("green only on a rerun: {}", greens.join(", ")))
+    // #5057 AC5 (Jeff 08:18) — a run red only after its tests carries the last run's green:
+    // the brief says the tests were carried, and from which first run
+    let carried = out.lines().map(str::trim).find(|l| l.starts_with("tests carried from ")).map(str::to_string);
+    let green = (!greens.is_empty()).then(|| format!("green only on a rerun: {}", greens.join(", ")));
+    match (carried, green) {
+        (Some(c), Some(g)) => Some(format!("{c} · {g}")),
+        (c, g) => c.or(g),
+    }
 }
 
 /// What the demo step returns to the act pipeline: a human-facing message + the
@@ -4001,6 +4008,20 @@ mod rerun_note_5057 {
     fn negative_proof_no_rerun_green_names_nothing() {
         let out = "round: 1 of 3 suites green\nplatform/tests/a.bats red\nplatform/tests/b.bats red on rerun attempt 1\n";
         assert_eq!(rerun_note_from_verdict(Ok(out.into())), None);
+    }
+
+    /// #5057 AC5 — a carry says the tests were carried, from which first run; a carry that also
+    /// names a rerun green keeps both. NEGATIVE PROOF: an unreadable carry is unmeasured, never carried.
+    #[test]
+    fn a_carry_names_the_run_it_carries_from() {
+        let out = "round: 3 of 3 suites green\ntests carried from first\n";
+        assert_eq!(rerun_note_from_verdict(Ok(out.into())).as_deref(), Some("tests carried from first"));
+        let both = "round: 3 of 3 suites green\ntests carried from first\nplatform/tests/x.bats green on rerun attempt 1\n";
+        assert_eq!(rerun_note_from_verdict(Ok(both.into())).as_deref(),
+                   Some("tests carried from first · green only on a rerun: platform/tests/x.bats (attempt 1)"));
+        let gone = "unmeasured: the run this reruns cannot be read (gone); no suite counts green from it\n";
+        let note = rerun_note_from_verdict(Ok(gone.into())).expect("never silent");
+        assert!(note.contains("could not be read") && !note.contains("carried from"), "{note}");
     }
 
     /// NEGATIVE PROOF: an unreadable round is said, never silent and never a pass.

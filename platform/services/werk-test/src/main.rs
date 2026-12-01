@@ -676,8 +676,10 @@ fn step_scope(ctx: &Ctx) -> Result<Option<i32>, String> {
                 JestPlan::FullFallback { .. } => JestPlan::Selected(Vec::new()),
             };
             d.put("rerun-of", &[format!("{}\t{}", p.rerun_of, p.attempt)])?;
-            // a rerun reruns suites only
-            (units, jplan, vec!["unit".to_string()])
+            // a rerun reruns suites only; #5057 AC5 — a carry (no suite planned: the last run's
+            // tests were green) runs nothing at all, and its round carries those results
+            let types = if units.is_empty() { Vec::new() } else { vec!["unit".to_string()] };
+            (units, jplan, types)
         }
     };
     d.put("units", &werk_test::run_dir::units_lines(&units))?;
@@ -1184,23 +1186,22 @@ fn step_verdict(ctx: &Ctx) -> Result<i32, String> {
     let mut exit = v.exit_code();
     println!("werk-test: {} (exit {})", v.label(), exit);
     // #5057 AC2 — a rerun is green only when the round is: every suite the first run planned
-    // has a green result across the chain. Its own red or unmeasured stands first.
+    // has a green result across the chain. Its own red stands first; #5057 AC5 — a carry plans
+    // no suite, so its own "ran nothing" defers to the round (rerun::final_exit).
     if d.get("rerun-of").is_some() {
-        match (d.path.parent(), d.path.file_name().and_then(|n| n.to_str())) {
+        let planned = d.get("units").map(|u| u.iter().filter(|l| !l.is_empty()).count()).unwrap_or(0);
+        let round = match (d.path.parent(), d.path.file_name().and_then(|n| n.to_str())) {
             (Some(base), Some(trace)) => {
                 let (round, lines) = werk_test::rerun::round(base, trace);
                 lines.iter().for_each(|l| println!("{l}"));
-                if exit == 0 {
-                    exit = round;
-                }
+                round
             }
             _ => {
                 println!("werk-test: rerun round unmeasured — the run folder {} has no parent or name", d.path.display());
-                if exit == 0 {
-                    exit = 2;
-                }
+                2
             }
-        }
+        };
+        exit = werk_test::rerun::final_exit(exit, planned, round);
         println!("werk-test: rerun round verdict (exit {})", exit);
     }
     d.put("verdict", &[exit.to_string()])?;
@@ -3903,6 +3904,26 @@ fn rerun_mode(args: &[String]) -> Option<Result<i32, String>> {
                 return Some(Err("usage: werk-test rerun-take <card> <role> --head <sha>".into()));
             };
             println!("{}", werk_test::rerun::taken_line(&werk_test::rerun::take_request(&base, &card, &role, &head)));
+            Some(Ok(0))
+        }
+        // #5057 AC5 — the verdict step's final exit rule, exposed for the tests
+        "rerun-final-exit" => {
+            let num = |f: &str| -> Option<i64> {
+                let mut it = args.iter();
+                while let Some(a) = it.next() {
+                    if a == f {
+                        return it.next()?.parse().ok();
+                    }
+                    if let Some(v) = a.strip_prefix(&format!("{f}=")) {
+                        return v.parse().ok();
+                    }
+                }
+                None
+            };
+            let (Some(own), Some(planned), Some(round)) = (num("--own"), num("--planned"), num("--round")) else {
+                return Some(Err("usage: werk-test rerun-final-exit --own <n> --planned <n> --round <n>".into()));
+            };
+            println!("{}", werk_test::rerun::final_exit(own as i32, planned.max(0) as usize, round as i32));
             Some(Ok(0))
         }
         "rerun-verdict" => {

@@ -67,13 +67,6 @@ plan() { run "$BIN" rerun-plan "$@"; }
   echo "$output" | grep -q 'no verdict' || { echo "$output"; return 1; }
 }
 
-@test "AC2 NEGATIVE: a green run has nothing to rerun" {
-  run_folder 03570rGcx4HAz5N9ceqPVr 5056 wren "$HEAD" 1796100000 0
-  plan 5056 wren --head "$HEAD"
-  [ "$status" -eq 2 ] || { echo "status $status: $output"; return 1; }
-  echo "$output" | grep -q 'nothing to rerun' || { echo "$output"; return 1; }
-}
-
 @test "AC2: the run reread is the card's newest by its own start, for this role only; old folders without meta are skipped" {
   run_folder older 5056 wren "$HEAD" 1796000000 1
   run_folder newest 5056 wren "$HEAD" 1796100000 1
