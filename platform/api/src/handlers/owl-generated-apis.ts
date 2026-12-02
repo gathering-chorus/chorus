@@ -44,7 +44,9 @@ const RULE_HOSTS = 'owl.proxy.allowed_hosts';
 const RULE_PORTS = 'owl.proxy.port_range';
 /** a domain is a local name — it is matched against a path segment */
 const DOMAIN = /^[A-Za-z][A-Za-z0-9_-]*$/;
-const READ_TIMEOUT_MS = 3000;
+// #5056 (2026-12-01): 3 s was shorter than chorus-api's own stalls that day (3.1, 3.1, 3.7, 5.3 s),
+// so a /domains page answered 502 four times while the rows were only late. Bounded still, past them.
+const READ_TIMEOUT_MS = 10_000;
 const CACHE_TTL_MS = 60_000;
 /** how long a failed map read is remembered before athena-make is asked again */
 const FAILURE_TTL_MS = 5_000;
@@ -54,7 +56,7 @@ const MAX_PAGES = 20;
 /**
  * Every upstream read this module makes is bounded by this: a hung athena-make or
  * generated API must not hang /owl/ or a /domains page. Overridable so a test with a
- * stub that never answers does not wait the real three seconds.
+ * stub that never answers does not wait the real ten seconds.
  */
 let readTimeoutMs = READ_TIMEOUT_MS;
 export function setReadTimeoutMs(ms: number = READ_TIMEOUT_MS): void {

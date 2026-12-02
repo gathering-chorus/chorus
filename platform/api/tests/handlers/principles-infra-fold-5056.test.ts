@@ -6,6 +6,7 @@
  * each was made, and Infrastructure says where the principles API runs instead of 0.
  */
 import { fetchDomainInfra, type DomainFacetDeps } from '../../src/handlers/domain-facets';
+import { domainsViewStatus, setReadTimeoutMs, type FetchLike } from '../../src/handlers/owl-generated-apis';
 import type { SparqlResult } from '../../src/handlers/athena-health';
 
 const C = 'https://jeffbridwell.com/chorus#';
@@ -68,4 +69,30 @@ describe('#5056 AC4 Infrastructure fold says where the domain\'s services run', 
     const r = await fetchDomainInfra(deps({ sparql: async (q) => (q.includes('urn:borg:instances') ? emptyResult() : noHost) }), 'principles');
     expect((r.body as { data: { environments: Array<{ host: unknown; health: unknown }> } }).data.environments[0]).toMatchObject({ host: null, health: null });
   });
+});
+
+/**
+ * #5056 run 13 — a policy page answered 502 when chorus-api stalled 3.1 s at 18:26 (log: "the Domain
+ * rows could not be read: The operation was aborted due to timeout"); four such 502s that day.
+ * The page's check of the Domain rows must outlast a stall that long. Real time: the rows come in 4 s.
+ */
+describe('#5056 a /domains page whose rows come late, inside a stall, still opens', () => {
+  const lateRows = (ms: number): FetchLike => (_url, init) => new Promise((resolve, reject) => {
+    const t = setTimeout(() => resolve(new Response(JSON.stringify({ data: [{ name: 'policies' }] }), { status: 200 })), ms);
+    init?.signal?.addEventListener('abort', () => { clearTimeout(t); reject(new Error('The operation was aborted due to timeout')); });
+  });
+  afterEach(() => setReadTimeoutMs());
+
+  test('rows that come in 4 s (longer than the day\'s 3.7 s stall) → 200, not 502', async () => {
+    setReadTimeoutMs();   // the module's own bound
+    const r = await domainsViewStatus('policies', undefined, 'http://owl.test', lateRows(4000), 1);
+    expect(r).toEqual({ status: 200 });
+  }, 15_000);
+
+  test('NEGATIVE: under the old 3 s bound the same late rows are the 502 the run saw', async () => {
+    setReadTimeoutMs(3000);
+    const r = await domainsViewStatus('policies', undefined, 'http://owl.test', lateRows(4000), 1);
+    expect(r.status).toBe(502);
+    expect(r.reason).toMatch(/aborted due to timeout/);
+  }, 15_000);
 });
