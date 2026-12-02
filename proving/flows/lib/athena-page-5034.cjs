@@ -134,6 +134,18 @@ async function ownMeasured(domain) {
   return a;
 }
 /**
+ * #5056 run 15 — the page tests waited on a FRESH principles check inside their 180 s page wait.
+ * That check takes 104 s alone (12-02 07:50; 12 s on 11-24, 95 s on 11-30) and passed 180 s beside
+ * the other suites, so two page tests went red with the page itself fine. Run the check once before
+ * a group of page tests, under this hook's own limit, so the page reads its kept result
+ * (realLint keeps it ten minutes) and a page wait never includes a check.
+ */
+async function warmConformance(domain = DOMAIN) {
+  if (LIVE_DISCOVERY) { await lintAnswer(`?domain=${encodeURIComponent(domain)}`); return; }
+  await ownMeasured(domain);
+}
+const WARM_LIMIT_MS = 600_000;
+/**
  * #5045 — a domain's Gaps read (GET /api/chorus/domain/<d>/gaps), answered by this tree's handler.
  * `gaps` states what a Domain row holds, by domain: { principles: '5047,99999' } (card numbers),
  * '' (none), or 'down' (the store does not answer). The rows that carry chorus:gapCard are written
@@ -520,4 +532,4 @@ async function letRoutesGo({ page }) {
 }
 
 module.exports = {
-  letRoutesGo, rewriteLive, serveOwnApiDocs, ownApiDocs, LANDED_OPENAPI, asLanded, landedDocument, serveOwnGaps, serveOwnRoutes, ownControl, ownSettled, ownMeasured, ownPipeline, serveLintOnce, BEFORE_5041, athenaFileAt, serveAthenaFilesAsOf, openOldDomainPage, LIVE_DISCOVERY, ROOT, ATHENA_DIR, BASE, DOMAIN, PHONE, ownAthenaFile, serveOwnAthenaFiles, serveOwnModelView, serveDiscoveryAsLanded, openDomainPage, openModelView, sameOriginLinks, deadLinks, doorTruth, startDoor, signedInPage };
+  letRoutesGo, rewriteLive, serveOwnApiDocs, ownApiDocs, LANDED_OPENAPI, asLanded, landedDocument, serveOwnGaps, serveOwnRoutes, ownControl, ownSettled, ownMeasured, warmConformance, WARM_LIMIT_MS, ownPipeline, serveLintOnce, BEFORE_5041, athenaFileAt, serveAthenaFilesAsOf, openOldDomainPage, LIVE_DISCOVERY, ROOT, ATHENA_DIR, BASE, DOMAIN, PHONE, ownAthenaFile, serveOwnAthenaFiles, serveOwnModelView, serveDiscoveryAsLanded, openDomainPage, openModelView, sameOriginLinks, deadLinks, doorTruth, startDoor, signedInPage };

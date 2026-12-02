@@ -41,6 +41,7 @@ function unansweredFolds(pattern) {
 }
 
 test.describe(`#5034 every fold on the ${DOMAIN} domain page is filled or says why`, () => {
+  test.beforeAll(async ({}, testInfo) => { testInfo.setTimeout(require('./lib/athena-page-5034.cjs').WARM_LIMIT_MS); await require('./lib/athena-page-5034.cjs').warmConformance(); });   // #5056 run 15: the check runs here, never inside a page wait
   // the conformance fold runs the whole domain lint on the server: 12 s alone, over 60 s
   // measured when four suites ran together (11-24 15:10). The wait below is the stated limit.
   test.setTimeout(240_000);
@@ -154,6 +155,7 @@ for (const [where, mount] of MOUNTS) {
     test.setTimeout(300_000);
     let door;
     test.beforeAll(async () => { door = await startDoor({ mount }); });
+      test.beforeAll(async ({}, testInfo) => { testInfo.setTimeout(require('./lib/athena-page-5034.cjs').WARM_LIMIT_MS); await require('./lib/athena-page-5034.cjs').warmConformance(); });   // #5056 run 15: the check runs here, never inside a page wait
     test.afterAll(() => door && door.stop());
 
     test('the ops view: every fold is filled or says a true reason, and nothing leaves or is refused by the door', async ({ browser }) => {
@@ -370,6 +372,7 @@ const policiesAnswer = (verdicts) => (route) => route.fulfill({ status: 200, con
 const isPoliciesRead = (url) => url.pathname === '/api/chorus/policies/counts';
 
 test.describe(`#5041 the folds of the ${DOMAIN} ops view come in the reader's order and start as they should`, () => {
+  test.beforeAll(async ({}, testInfo) => { testInfo.setTimeout(require('./lib/athena-page-5034.cjs').WARM_LIMIT_MS); await require('./lib/athena-page-5034.cjs').warmConformance(); });   // #5056 run 15: the check runs here, never inside a page wait
   test.setTimeout(300_000);
 
   test('the folds are drawn in the reader\'s order; Conformance is closed unless a policy is red; Code starts closed', async ({ page }) => {
@@ -658,6 +661,7 @@ async function openGap(page) {
 }
 
 test.describe('#5045 AC2 each gap is a link to the card that will close it', () => {
+  test.beforeAll(async ({}, testInfo) => { testInfo.setTimeout(require('./lib/athena-page-5034.cjs').WARM_LIMIT_MS); await require('./lib/athena-page-5034.cjs').warmConformance(); });   // #5056 run 15: the check runs here, never inside a page wait
   test.setTimeout(240_000);
 
   test("a gap shows its card's number as a link, with the board's own title, owner and standing", async ({ page }) => {
@@ -803,6 +807,7 @@ async function withDesignDoc(page, domain, value) {
 }
 
 test.describe('#5045 AC4 the Design doc fold shows only a document that belongs to the domain', () => {
+  test.beforeAll(async ({}, testInfo) => { testInfo.setTimeout(require('./lib/athena-page-5034.cjs').WARM_LIMIT_MS); await require('./lib/athena-page-5034.cjs').warmConformance(); });   // #5056 run 15: the check runs here, never inside a page wait
   test.setTimeout(240_000);
 
   test('a domain whose document names it is offered that document, by its title', async ({ page }) => {
