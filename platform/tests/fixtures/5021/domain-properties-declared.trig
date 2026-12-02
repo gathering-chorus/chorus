@@ -10,3 +10,7 @@
                         c:CoreShape sh:property [ sh:path rdfs:label ] . }
 <urn:chorus:domains:x> { c:x-one a c:Thing ; rdfs:label "one" ; c:size "2" ; c:status "" ; dcterms:created "2026-11-20" . }
 <urn:chorus:domains:y> { c:y-one a c:Thing ; rdfs:label "one" ; c:size "3" . }
+# #5059 — domain z: a row typed only with a subclass of Thing. Its size is declared by ThingShape
+# (a shape covers its target's subclasses), so it is not counted; its stray field is (one violation).
+<urn:chorus:ontology> { c:SubThing rdfs:subClassOf c:Thing . }
+<urn:chorus:domains:z> { c:z-one a c:SubThing ; rdfs:label "one" ; c:size "4" ; c:stray "x" . }
