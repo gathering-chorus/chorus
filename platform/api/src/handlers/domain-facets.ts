@@ -503,16 +503,16 @@ export async function fetchDomainInfra(
     // #5056 — a name that is not a domain name reaches no query (it is put inside an IRI)
     if (!isDomainName(domainName)) return { status: 400, body: { error: 'domain must be a domain name, e.g. principles' } };
     const sdId = domainName.toLowerCase();
-    // the two reads fail apart: the model's units going unread never hides the legacy environments
-    const [result, units] = await Promise.all([
-      deps.sparql(buildInfraQuery(sdId)),
-      deps.sparql(buildRunningUnitsQuery(sdId)).catch(() => ({ results: { bindings: [] } } as SparqlResult)),
-    ]);
-    // gate-arch, run 12: one source per domain, never both added together (a service in both
-    // would show twice). The model's units answer first; the old borg:instances rows are read
-    // only for a domain the units crawl has no unit for yet (11 domains today, none of them principles).
+    // gate-arch, runs 12 and 14: one source per domain, never both added together (a service in
+    // both would show twice), and the old source is not even read when the model answers. The
+    // model's units go first; the old borg:instances rows are read only for a domain the units
+    // crawl has no unit for yet (11 domains today, none of them principles). A units read that
+    // fails counts as no units, so it never hides the old environments.
+    const units = await deps.sparql(buildRunningUnitsQuery(sdId)).catch(() => ({ results: { bindings: [] } } as SparqlResult));
     const fromUnits = unitEnvs(units.results.bindings as UnitBinding[]);
-    const environments = fromUnits.length > 0 ? fromUnits : foldInfraBindings(result.results.bindings as InfraBinding[]);
+    const environments = fromUnits.length > 0
+      ? fromUnits
+      : foldInfraBindings((await deps.sparql(buildInfraQuery(sdId))).results.bindings as InfraBinding[]);
     return {
       status: 200,
       body: deps.envelope('domain-infra', { domain: domainName, environments }, now() - start, { count: environments.length }),
