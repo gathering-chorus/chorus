@@ -1456,9 +1456,19 @@ import {
   fetchDomainInfra,
 } from './handlers/domain-facets';
 
+// #5056 — one read through the model door (athena-make), for every handler that needs another
+// domain's rows; a non-2xx answer throws, so a caller never reads an error body as rows
+const OWL_DOOR = process.env.OWL_API_URL || 'http://localhost:3360';
+async function owlDoorRead(path: string): Promise<unknown> {
+  const resp = await fetch(`${OWL_DOOR}${path}`, { signal: AbortSignal.timeout(10_000) });
+  if (!resp.ok) throw new Error(`athena-make ${resp.status} on ${path}`);
+  return resp.json();
+}
+
 const domainFacetDeps = () => ({
   sparql: athenaSparqlQuery,
   envelope: athenaEnvelope,
+  owl: owlDoorRead,
 });
 
 // #5021 — the Cards fold: the board's cards labelled domain:<name>, for any domain
@@ -1817,20 +1827,15 @@ app.get('/api/chorus/context/board/wip', async (req: Request, res: Response) => 
 // chunks → cards); products/domains read the GENERATED athena-make routes.
 app.get('/api/chorus/context/priorities', async (req: Request, res: Response) => {
   const role = typeof req.query.role === 'string' ? req.query.role : '';
-  const owlBase = process.env.OWL_API_URL || 'http://localhost:3360';
   const r = await fetchContextPriorities(
     {
       sparql: _athena,
       readPulse: readPulseFile,
       // #4350 — the whole board, so /sup's unsequenced list covers every open column
       readOpenCards: () => getBoardCards().map((c) => ({ id: Number(c.id), title: c.title, owner: c.owner, status: c.status, priority: c.priority })),
-      owl: async (path: string) => {
-        const resp = await fetch(`${owlBase}${path}`);
-        if (!resp.ok) throw new Error(`athena-make ${resp.status} on ${path}`);
-        return resp.json();
-      },
+      owl: owlDoorRead,
       listRoles: async () => {
-        const resp = await fetch(`${owlBase}/v1/roles/roles?limit=500`, { signal: AbortSignal.timeout(3000) });
+        const resp = await fetch(`${OWL_DOOR}/v1/roles/roles?limit=500`, { signal: AbortSignal.timeout(3000) });
         if (!resp.ok) throw new Error(`roles door ${resp.status}`);
         return roleNames(await resp.json());
       },

@@ -24,6 +24,8 @@ export interface DomainFacetDeps {
     total?: number;
   }>;
   now?: () => number;
+  /** #5056 — a read through the model door (`/v1/<domain>/<collection>...`), for rows another domain owns */
+  owl?: (path: string) => Promise<unknown>;
 }
 
 // --- tests: tests-domain projection (quality-summary.ts) ---
@@ -453,6 +455,54 @@ function foldInfraBindings(bindings: InfraBinding[]): InfraEnv[] {
   return Array.from(map.values());
 }
 
+// #5056 — where a domain's services run, from the model. The fold read only the legacy
+// urn:borg:instances environments, which no domain made since holds, so principles showed 0
+// while its API ran under launchd on Library (and a hand-written note on the row said so).
+// The rows are the ones the Services fold shows: the services the Domain row hosts, the units
+// the services crawl found running them, and the machine each unit is on. Nothing is listed here.
+type DoorRow = Record<string, unknown> & { links?: Record<string, unknown> };
+const doorRows = (body: unknown): DoorRow[] => {
+  const data = (body as { data?: unknown } | null)?.data;
+  return Array.isArray(data) ? (data as DoorRow[]) : [];
+};
+/** A door field as text: a string as is, anything else (absent, a list, an object) as ''. */
+const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+/** A link or field as local names: `chorus:service-x`, a full IRI, or a bare name, one or many. */
+const localNames = (v: unknown): string[] =>
+  (Array.isArray(v) ? v : [v]).map((x) => text(x).split(/[:#/]/).pop() ?? '').filter(Boolean);
+
+/** #5056, gate-code run 16 (domain-no-side-door, 128 → 133): the rows come through the owning
+ *  domains' doors, never their graphs — the Domain row's `hosts`, the services door's instances
+ *  of each hosted service, and the infrastructure door's machines for their labels. One row per
+ *  unit, with the state the crawl last saw (a stopped unit reads "stopped", not as where the
+ *  service runs). The machine is its label, or its own name when it carries none; a unit the
+ *  crawl placed on no machine keeps host null (never a guess). */
+async function readRunningUnits(owl: (path: string) => Promise<unknown>, sdId: string): Promise<InfraEnv[]> {
+  const domain = (await owl(`/v1/domains/domains/${encodeURIComponent(sdId)}`)) as DoorRow | null;
+  const services = localNames(domain?.links?.hosts);
+  if (services.length === 0) return [];
+  const [machines, ...instances] = await Promise.all([
+    owl('/v1/infrastructure/machines?limit=500'),
+    ...services.map(async (service) => ({ service, body: await owl(`/v1/services/instances?runsService=${encodeURIComponent(service)}&limit=500`) })),
+  ]) as [unknown, ...Array<{ service: string; body: unknown }>];
+  const labels = new Map(doorRows(machines).map((m) => [text(m.name), text(m.label)]));
+  const seen = new Set<string>();
+  const out: InfraEnv[] = [];
+  for (const { service, body } of instances) {
+    // the filter is checked here too, so a door that ignored it could not widen the fold
+    for (const u of doorRows(body).filter((r) => localNames(r.runsService).includes(service))) {
+      const name = text(u.launchdLabel);
+      const machine = localNames(u.onMachine)[0] || '';
+      const host = labels.get(machine) || machine || null;
+      const key = `${name}|${host ?? ''}`;
+      if (!name || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ name, port: null, health: text(u.runState) || null, host, engine: 'launchd', dependsOn: [] });
+    }
+  }
+  return out;
+}
+
 export async function fetchDomainInfra(
   deps: DomainFacetDeps,
   domainName: string,
@@ -460,9 +510,18 @@ export async function fetchDomainInfra(
   const now = deps.now ?? Date.now;
   const start = now();
   try {
+    // #5056 — a name that is not a domain name reaches no query (it is put inside an IRI)
+    if (!isDomainName(domainName)) return { status: 400, body: { error: 'domain must be a domain name, e.g. principles' } };
     const sdId = domainName.toLowerCase();
-    const result = await deps.sparql(buildInfraQuery(sdId));
-    const environments = foldInfraBindings(result.results.bindings as InfraBinding[]);
+    // gate-arch, runs 12 and 14: one source per domain, never both added together (a service in
+    // both would show twice), and the old source is not even read when the model answers. The
+    // model's units go first; the old borg:instances rows are read only for a domain the units
+    // crawl has no unit for yet (11 domains today, none of them principles). A units read that
+    // fails counts as no units, so it never hides the old environments.
+    const fromUnits = deps.owl ? await readRunningUnits(deps.owl, sdId).catch((): InfraEnv[] => []) : [];
+    const environments = fromUnits.length > 0
+      ? fromUnits
+      : foldInfraBindings((await deps.sparql(buildInfraQuery(sdId))).results.bindings as InfraBinding[]);
     return {
       status: 200,
       body: deps.envelope('domain-infra', { domain: domainName, environments }, now() - start, { count: environments.length }),
@@ -499,7 +558,11 @@ export async function fetchDomainDecisions(
   const identity = resolveDomainIdentity(domainName);
   const names = [identity.primary, ...identity.aliases];
   const targets = names.flatMap((n) => [`<https://jeffbridwell.com/chorus#${n}>`, `<https://jeffbridwell.com/chorus#${n}-domain>`]).join(', ');
-  const query = `PREFIX chorus: <https://jeffbridwell.com/chorus#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> PREFIX dcterms: <http://purl.org/dc/terms/> SELECT ?s ?t (SAMPLE(?ti) AS ?title) (MIN(?d) AS ?date) (SAMPLE(?st) AS ?status) WHERE { GRAPH <urn:chorus:domains:decisions> { VALUES ?t { chorus:ADR chorus:Approval } ?s a ?t ; chorus:hasDomain ?dom . FILTER(?dom IN (${targets})) OPTIONAL { ?s rdfs:label ?ti } OPTIONAL { ?s chorus:status ?st } OPTIONAL { ?s dcterms:created ?d } } } GROUP BY ?s ?t ORDER BY ?t ?s`;
+  // #5056 — and the Decision rows (BusinessDecision, ArchitectureDecision; decisions-5056.ttl):
+  // a decision's date is the day it was made (decidedOn), which the row carries; ADR and
+  // Approval rows carry none, so theirs stays the day the row was created. The number (DEC-N,
+  // ADR-N) is what the team cites, so the fold shows it.
+  const query = `PREFIX chorus: <https://jeffbridwell.com/chorus#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> PREFIX dcterms: <http://purl.org/dc/terms/> SELECT ?s ?t (SAMPLE(?ti) AS ?title) (MIN(?d) AS ?date) (SAMPLE(?st) AS ?status) (SAMPLE(?nu) AS ?number) WHERE { GRAPH <urn:chorus:domains:decisions> { VALUES ?t { chorus:ADR chorus:Approval chorus:BusinessDecision chorus:ArchitectureDecision } ?s a ?t ; chorus:hasDomain ?dom . FILTER(?dom IN (${targets})) OPTIONAL { ?s rdfs:label ?ti } OPTIONAL { ?s chorus:status ?st } OPTIONAL { ?s chorus:decisionNumber ?nu } OPTIONAL { ?s chorus:decidedOn ?on } OPTIONAL { ?s dcterms:created ?cr } BIND(COALESCE(?on, ?cr) AS ?d) } } GROUP BY ?s ?t ORDER BY ?date ?s`;
   let result;
   try {
     result = await deps.sparql(query);
@@ -513,6 +576,7 @@ export async function fetchDomainDecisions(
     date: b.date?.value || '',
     status: b.status?.value || '',
     type: tail(b.t?.value || ''),
+    number: b.number?.value || '',
   }));
   return {
     status: 200,

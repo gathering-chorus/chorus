@@ -1,0 +1,167 @@
+[
+ {
+  "name": "dec-3749",
+  "label": "Only the 14 permaculture principles remain",
+  "decisionNumber": "DEC-3749",
+  "decidedOn": "2026-08-04",
+  "status": "accepted",
+  "context": "The principles store held the 14 Hemenway permaculture principles beside operational restatements and two stray rows minted by an old API, so nobody could say which set the team worked by.",
+  "decision": "The principles are the 14 Hemenway permaculture principles and nothing else. The 13 operational restatements and the two stray rows are retired; the derivation table is kept on card #3749. Decided by Jeff.",
+  "rationale": "One short set a person can hold in mind is a set the team can be held to. Restatements drift from their source and compete with it.",
+  "source": "roles/wren/ontology/principles-instances-3749.ttl",
+  "hasDomain": [
+   "principles"
+  ],
+  "holdsFor": "the principles domain"
+ },
+ {
+  "name": "dec-3752",
+  "label": "Principles live in one graph, written by the model tool only",
+  "decisionNumber": "DEC-3752",
+  "decidedOn": "2026-08-05",
+  "status": "accepted",
+  "context": "The principle class and its 14 rows were hand-authored in the shared model file and were claimed but never served: readers and writers used different graphs.",
+  "decision": "The 14 principles live in the principles domain graph, declared on the shape. The shape is minted by the model tool and never hand-edited, so the graph that is read is the graph that is written. Decided by Wren, Kade and Silas.",
+  "rationale": "A row that is written in one place and read from another cannot be trusted. One declared home ends the split by construction.",
+  "source": "roles/wren/ontology/principles-3749.ttl",
+  "hasDomain": [
+   "principles"
+  ],
+  "holdsFor": "the principles domain"
+ },
+ {
+  "name": "dec-3732",
+  "label": "No second copy of a principle in another graph",
+  "decisionNumber": "DEC-3732",
+  "decidedOn": "2026-08-05",
+  "status": "accepted",
+  "context": "After the principles moved to their own graph, stale copies of the 14 rows were left behind in the old graph.",
+  "decision": "The stale copies are retired. A principle row has exactly one home, the principles domain graph. Decided by Silas.",
+  "rationale": "With the same row in two graphs nobody can decide which one is being served, and the two drift apart silently.",
+  "source": "designing/schemas/model-retirements.jsonl",
+  "hasDomain": [
+   "principles"
+  ],
+  "holdsFor": "the principles domain"
+ },
+ {
+  "name": "dec-4006",
+  "label": "Each value maps to one permaculture principle",
+  "decisionNumber": "DEC-4006",
+  "decidedOn": "2026-08-25",
+  "status": "accepted",
+  "context": "The five team values came from Extreme Programming and pointed only at XP principles, so they read as an engineering lineage and not as how this team designs.",
+  "decision": "Each of the five values is expressed by exactly one permaculture principle: communication by connect, simplicity by least change, feedback by observe, courage by turn problems into solutions, respect by functions supported by multiple elements. Decided by Jeff.",
+  "rationale": "A value that cannot name a design principle it serves is an engineering value wearing a team's name. The mapping ties what the team cares about to how it works.",
+  "source": "roles/wren/ontology/values-4006.ttl",
+  "hasDomain": [
+   "principles"
+  ],
+  "holdsFor": "the principles domain"
+ },
+ {
+  "name": "dec-4130",
+  "label": "The principles keep Hemenway's order, declared in their source",
+  "decisionNumber": "DEC-4130",
+  "decidedOn": "2026-09-03",
+  "status": "accepted",
+  "context": "The order of the 14 principles was set by a one-time migration that was never applied to the live store, so every principle was served with no order.",
+  "decision": "Each principle carries its number in Hemenway's list, 1 to 14 (Gaia's Garden pp. 5-7), declared in the principles' own source so a reload keeps it. Decided by Jeff.",
+  "rationale": "The book's order is how the principles are taught and cited. A value that only a migration sets is lost the next time the store is rebuilt.",
+  "source": "roles/wren/ontology/principles-instances-3749.ttl",
+  "hasDomain": [
+   "principles"
+  ],
+  "holdsFor": "the principles domain"
+ },
+ {
+  "name": "dec-4102",
+  "label": "Principles are Wren's",
+  "decisionNumber": "DEC-4102",
+  "decidedOn": "2026-09-04",
+  "status": "accepted",
+  "context": "Principle rows carried no owner, so they could not be written through the API at all and were loaded around it.",
+  "decision": "Every principle row carries its owner, and that owner is Wren. Cards and practices are Wren's as well. Decided by Jeff.",
+  "rationale": "A row with no owner has nobody who answers for it and no way to be changed through the front door.",
+  "source": "roles/wren/ontology/principles-instances-3749.ttl",
+  "hasDomain": [
+   "principles"
+  ],
+  "holdsFor": "the principles domain"
+ },
+ {
+  "name": "dec-4183",
+  "label": "A principle's owner is set by the API from who is signed in",
+  "decisionNumber": "DEC-4183",
+  "decidedOn": "2026-09-16",
+  "status": "accepted",
+  "context": "A row's owner was typed into the row by whoever wrote it, so an owner could be claimed and not proven.",
+  "decision": "The owner of a row is a principal. The API stamps it from the caller's verified identity and never takes it from the request. A principle has exactly one owner. Decided by Jeff.",
+  "rationale": "Ownership that can be typed can be forged. Ownership the API stamps is the same fact as who signed in.",
+  "source": "roles/wren/ontology/principles-3749.ttl",
+  "hasDomain": [
+   "principles"
+  ],
+  "holdsFor": "the principles domain"
+ },
+ {
+  "name": "dec-4358",
+  "label": "XP principles leave; XP lives in the practices",
+  "decisionNumber": "DEC-4358",
+  "decidedOn": "2026-10-07",
+  "status": "accepted",
+  "context": "The principles domain held two families, 14 permaculture and 14 XP principles, linked as twins, with fields that existed only to tell them apart.",
+  "decision": "The principles are only the permaculture set. XP is carried by the practices that express a principle. The 14 XP rows, the twin link and the fields that told the families apart are removed. Decided by Jeff.",
+  "rationale": "Jeff: \"i want the principles to be only pc and mapped to xp practices\". Two parallel sets at the same level made each principle ambiguous; XP is what the team does, so it belongs with practices.",
+  "source": "roles/wren/ontology/principles-3749.ttl",
+  "hasDomain": [
+   "principles"
+  ],
+  "holdsFor": "the principles domain"
+ },
+ {
+  "name": "dec-5002",
+  "label": "A value has at most one owner",
+  "decisionNumber": "DEC-5002",
+  "decidedOn": "2026-11-18",
+  "status": "accepted",
+  "context": "The value rows had no rule about ownership, and the walk that checks who may write each kind of row found them ownerless.",
+  "decision": "A value row has at most one owner, and the owner is a principal. Decided by Jeff.",
+  "rationale": "The same ownership rule holds for every kind of row: one owner, proven by sign-in. Values are part of the principles domain and follow it.",
+  "source": "roles/wren/ontology/values-shape-4006.ttl",
+  "hasDomain": [
+   "principles"
+  ],
+  "holdsFor": "the principles domain"
+ },
+ {
+  "name": "dec-5021",
+  "label": "The stray principles row is retired; the store holds only principles",
+  "decisionNumber": "DEC-5021",
+  "decidedOn": "2026-11-20",
+  "status": "accepted",
+  "context": "The principles store held a stray row named principles with 28 hand-added contains links, 14 of them pointing at XP principles that no longer exist.",
+  "decision": "The stray row is retired. The principles store holds only principle rows; what a domain contains is read from the domains graph. Decided by Wren.",
+  "rationale": "Hand-added links nobody maintains go stale and point at nothing. One place answers what a domain contains.",
+  "source": "designing/schemas/model-retirements.jsonl",
+  "hasDomain": [
+   "principles"
+  ],
+  "holdsFor": "the principles domain"
+ },
+ {
+  "name": "dec-5047",
+  "label": "Dead value links dropped and the values renamed so the API can find them",
+  "decisionNumber": "DEC-5047",
+  "decidedOn": "2026-11-30",
+  "status": "accepted",
+  "context": "Each of the five values still named three XP principles removed on 2026-10-07, so 15 of 20 links opened nothing, and the value rows were named in an older form the API could not find by name.",
+  "decision": "The 15 dead links are dropped; each value keeps its one permaculture principle. The five rows are renamed communication, courage, feedback, respect and simplicity in the form the API looks for. Decided by Jeff and Silas.",
+  "rationale": "A link to a principle that does not exist tells a reader nothing. One naming rule for every row, with no exception written into the API (Silas).",
+  "source": "designing/schemas/model-retirements.jsonl",
+  "hasDomain": [
+   "principles"
+  ],
+  "holdsFor": "the principles domain"
+ }
+]

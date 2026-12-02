@@ -41,6 +41,7 @@ function unansweredFolds(pattern) {
 }
 
 test.describe(`#5034 every fold on the ${DOMAIN} domain page is filled or says why`, () => {
+  test.beforeAll(async ({}, testInfo) => { testInfo.setTimeout(require('./lib/athena-page-5034.cjs').WARM_LIMIT_MS); await require('./lib/athena-page-5034.cjs').warmConformance(); });   // #5056 run 15: the check runs here, never inside a page wait
   // the conformance fold runs the whole domain lint on the server: 12 s alone, over 60 s
   // measured when four suites ran together (11-24 15:10). The wait below is the stated limit.
   test.setTimeout(240_000);
@@ -154,6 +155,7 @@ for (const [where, mount] of MOUNTS) {
     test.setTimeout(300_000);
     let door;
     test.beforeAll(async () => { door = await startDoor({ mount }); });
+      test.beforeAll(async ({}, testInfo) => { testInfo.setTimeout(require('./lib/athena-page-5034.cjs').WARM_LIMIT_MS); await require('./lib/athena-page-5034.cjs').warmConformance(); });   // #5056 run 15: the check runs here, never inside a page wait
     test.afterAll(() => door && door.stop());
 
     test('the ops view: every fold is filled or says a true reason, and nothing leaves or is refused by the door', async ({ browser }) => {
@@ -370,6 +372,7 @@ const policiesAnswer = (verdicts) => (route) => route.fulfill({ status: 200, con
 const isPoliciesRead = (url) => url.pathname === '/api/chorus/policies/counts';
 
 test.describe(`#5041 the folds of the ${DOMAIN} ops view come in the reader's order and start as they should`, () => {
+  test.beforeAll(async ({}, testInfo) => { testInfo.setTimeout(require('./lib/athena-page-5034.cjs').WARM_LIMIT_MS); await require('./lib/athena-page-5034.cjs').warmConformance(); });   // #5056 run 15: the check runs here, never inside a page wait
   test.setTimeout(300_000);
 
   test('the folds are drawn in the reader\'s order; Conformance is closed unless a policy is red; Code starts closed', async ({ page }) => {
@@ -613,8 +616,14 @@ const { test, expect } = require('@playwright/test');
 const { BASE, PHONE, openDomainPage, serveLintOnce, serveOwnRoutes, serveAthenaFilesAsOf } = require('./lib/athena-page-5034.cjs');
 
 const BEFORE_5045 = '053b45343dd35620691020bca43d17629c46aa54';
-const GAP = '5047';        // principles' walked gap: five value rows name removed principles
-const DONE = '5044';       // a card the board holds as Done
+// #5056 — the open gap was a number typed here ('5047', principles' walked gap). That card was
+// finished on 2026-11-30, the board holds it as Done, and the page then drew it closed, truly:
+// "Gaps (0)" where two tests stated "Gaps (1)". A typed number goes stale the day its card lands,
+// so the open card is asked of the board on each run (openGap, below): the first of these that
+// the board still holds as open.
+const OPEN_CANDIDATES = ['4464', '4289', '4876', '3312', '2958'];
+const CLOSED = ['Done', "Won't Do"];   // the standings the page draws as closed
+const DONE = '5044';       // a card the board holds as Done (the test that uses it asks the board first)
 const NO_CARD = '99999999'; // a number the board does not hold
 
 /** The Gaps fold as drawn: { state, summary, text, rows: [{ id, state, link, text }] }, or null. */
@@ -636,10 +645,27 @@ async function boardCard(page, n) {
   return c.title ? { title: c.title, owner: c.owner, status: c.status } : null;
 }
 
+/**
+ * #5056 — a card the board holds as open today: the first candidate that is on the board with a
+ * standing that is neither Done nor Won't Do. When none is, the test fails here and names what
+ * the board said of each, so it never goes on to state a closed card as an open gap.
+ */
+async function openGap(page) {
+  const seen = [];
+  for (const n of OPEN_CANDIDATES) {
+    const c = await boardCard(page, n);
+    if (c && c.status && !CLOSED.includes(c.status)) return n;
+    seen.push(`#${n}: ${c ? c.status || 'no standing' : 'not on the board'}`);
+  }
+  throw new Error(`the board holds none of the candidate cards as open (${seen.join(', ')}): pick another live card`);
+}
+
 test.describe('#5045 AC2 each gap is a link to the card that will close it', () => {
+  test.beforeAll(async ({}, testInfo) => { testInfo.setTimeout(require('./lib/athena-page-5034.cjs').WARM_LIMIT_MS); await require('./lib/athena-page-5034.cjs').warmConformance(); });   // #5056 run 15: the check runs here, never inside a page wait
   test.setTimeout(240_000);
 
   test("a gap shows its card's number as a link, with the board's own title, owner and standing", async ({ page }) => {
+    const GAP = await openGap(page);   // #5056: open on the board today, asked now
     const truth = await boardCard(page, GAP);
     expect(truth, `the board no longer holds #${GAP}: pick another live card`).not.toBeNull();
     await openDomainPage(page, { gaps: { principles: GAP } });
@@ -663,6 +689,7 @@ test.describe('#5045 AC2 each gap is a link to the card that will close it', () 
   test('NEGATIVE: a gap whose card is Done is shown as closed, not open, and is not counted as an open gap', async ({ page }) => {
     const done = await boardCard(page, DONE);
     expect(done && done.status, `#${DONE} is no longer Done on the board: pick another closed card`).toBe('Done');
+    const GAP = await openGap(page);   // #5056: the open one of the pair is open on the board today
     await openDomainPage(page, { gaps: { principles: `${DONE},${GAP}` } });
     const fold = await gapsDrawn(page);
     expect(fold.rows.map((r) => [r.id, r.state]), 'the open gap first, then the closed one').toEqual([[GAP, 'open'], [DONE, 'closed']]);
@@ -677,6 +704,7 @@ test.describe('#5045 AC2 each gap is a link to the card that will close it', () 
 
   test('NEGATIVE: a number the board does not hold is said to be missing, and no title is made up', async ({ page }) => {
     expect(await boardCard(page, NO_CARD), 'the board holds the number this proof needs to be absent').toBeNull();
+    const GAP = await openGap(page);   // #5056
     await openDomainPage(page, { gaps: { principles: `${GAP},${NO_CARD}` } });
     const fold = await gapsDrawn(page);
     const missing = fold.rows.find((r) => r.id === NO_CARD);
@@ -686,6 +714,7 @@ test.describe('#5045 AC2 each gap is a link to the card that will close it', () 
   });
 
   test('NEGATIVE: a domain whose row names no card says so; it does not borrow another domain\'s gap', async ({ page }) => {
+    const GAP = await openGap(page);   // #5056: the gap it must not borrow is a real open one
     await openDomainPage(page, { domain: 'board', gaps: { board: '', principles: GAP } });
     const fold = await gapsDrawn(page);
     expect(fold.state).toBe('none');
@@ -704,6 +733,7 @@ test.describe('#5045 AC2 each gap is a link to the card that will close it', () 
   test('NEGATIVE: the page as it was before this card shows the typed sentence and no card link', async ({ page }) => {
     await page.setViewportSize(PHONE);
     await serveLintOnce(page);
+    const GAP = await openGap(page);   // #5056
     await serveOwnRoutes(page, { gaps: { principles: GAP } });
     await serveAthenaFilesAsOf(page, BASE, BEFORE_5045);
     await page.goto(`${BASE}/athena/domain.html?d=principles`, { waitUntil: 'domcontentloaded' });
@@ -777,6 +807,7 @@ async function withDesignDoc(page, domain, value) {
 }
 
 test.describe('#5045 AC4 the Design doc fold shows only a document that belongs to the domain', () => {
+  test.beforeAll(async ({}, testInfo) => { testInfo.setTimeout(require('./lib/athena-page-5034.cjs').WARM_LIMIT_MS); await require('./lib/athena-page-5034.cjs').warmConformance(); });   // #5056 run 15: the check runs here, never inside a page wait
   test.setTimeout(240_000);
 
   test('a domain whose document names it is offered that document, by its title', async ({ page }) => {

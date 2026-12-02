@@ -9,6 +9,7 @@
  *   - a class with rows shows one card per row, the same names, and never "Not served";
  *   - "Not served" appears only for a class no door lists;
  *   - the ops view's Vocabulary row links to the collection that holds those rows.
+ * #5056 AC4 — conformance, infrastructure and the version are shown as they are (bottom of this file).
  *
  * Page code this suite reads the drawn answer of, named so a change to any of it runs this suite:
  *   platform/api/public/athena/model-fold.js (served / not served, one card per row),
@@ -665,4 +666,176 @@ test.describe('#5045 AC1 the tile shows the API version in production, never a t
       } finally { await context.close(); }
     });
   });
+}
+
+// =============================================================================================
+// #5056 AC4 — conformance, infrastructure and the version are shown as they are.
+// In this file, in its own block, and not a file of its own: the layout rule counts every file
+// under proving/flows (arch-domain-directory-layout). The block has its own names; nothing above
+// is changed by it. The afterEach at the top of this file lets this block's routes go too.
+// =============================================================================================
+{
+/**
+ * #5056 AC4 — Jeff, 2026-11-30 10:23, looking at the principles page on his phone: the version
+ * tile read "version not reported" while the principles API stated its version on every read, and
+ * the Infrastructure fold read 0.
+ *
+ * The rows that fill the folds are written at the land (platform/scripts/land-5056-rows), so the
+ * page's reads of them are answered with what the land leaves (serveRows, the same stand-in the
+ * AC5 block of proving/flows/athena-domain-folds-5034.spec.cjs uses); everything else is read live.
+ * Read from the page as drawn, from this tree's page code:
+ *   - Infrastructure names the unit that runs the principles API, where, and its state;
+ *   - the tile shows the version the API itself states, read from the class's own collection;
+ *   - an API that states none reads "version not reported";
+ *   - a conformance reading past ten minutes is labelled old, with the time it was measured;
+ *   - a check still running is read again every 15 s up to the 24th read, then the fold says to reload.
+ *
+ * Page code this block opens and reads, named so a change to any of it runs this file:
+ *   platform/api/public/athena/domain.html (version tile, Vocabulary fold, renderConformance),
+ *   platform/api/public/athena/facets.js (the Infrastructure fold).
+ *
+ * RUN: ATHENA_URL=http://localhost:3340 npx playwright test proving/flows/athena-domain-true-5034.spec.cjs -g "#5056 AC4"
+ */
+const { test, expect } = require('@playwright/test');
+const fs = require('fs');
+const path = require('path');
+const { BASE, ROOT, openDomainPage, rewriteLive } = require('./lib/athena-page-5034.cjs');
+
+const PLAN = JSON.parse(fs.readFileSync(path.join(ROOT, 'designing/domains/decisions/decisions-5056.json'), 'utf8'));
+const DOC = { name: 'domain-design-principles', label: 'domain-design-principles', docTitle: 'Principles — Domain Design',
+  docHref: '/loom/principles-domain-design.html', docState: 'current', hasDomain: 'principles', ownedBy: 'principal-wren' };
+const at = (re) => (url) => url.origin === new URL(BASE).origin && re.test(url.pathname);
+const json = (body) => (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+const isCountsRead = (url) => /\/api\/chorus\/policies\/counts$/.test(url.pathname);
+const OWN_COLLECTION = /\/owl(\/v1)?\/principles\/principles$/;
+
+/** Answer the page's reads of the rows this card's land writes: `landed` as the land leaves them, or as they stand today. */
+const serveRows = async (page, landed) => {
+  // the Decisions fold's read, in the handler's own answer shape (domain-facets.ts fetchDomainDecisions)
+  const decisions = !landed ? [] : PLAN.map((r) => ({ id: `business-decision-${r.name}`, title: r.label, date: r.decidedOn, status: r.status, type: 'BusinessDecision', number: r.decisionNumber }));
+  await page.route(at(/\/api\/chorus\/domain\/principles\/decisions$/), json({ _meta: { count: decisions.length }, data: { domain: 'principles', decisions } }));
+  // Infrastructure: the unit the services crawl found running the principles API (fetchDomainInfra)
+  const environments = !landed ? [] : [{ name: 'com.chorus.principles-api', port: null, health: 'running', host: 'Library', engine: 'launchd', dependsOn: [] }];
+  await page.route(at(/\/api\/chorus\/domain\/principles\/infra$/), json({ _meta: { count: environments.length }, data: { domain: 'principles', environments } }));
+  // Dependencies: the live answer, with roles as a reader once the model edge is deployed
+  await page.route(at(/\/api\/chorus\/domain\/principles\/dependencies$/), rewriteLive((body) => {
+    const dir = (body.data && body.data.direct) || {};
+    const readers = (dir.consumedBy || []).filter((x) => String(x.id || x) !== 'roles');
+    dir.consumedBy = landed ? [...readers, { id: 'roles', label: 'roles', kind: 'domain' }] : readers;
+  }));
+  // the principles Domain row: its own design doc, and no hand-written fold notes
+  const row = (r) => { if (r && r.name === 'principles') { if (landed) { r.hasDesignDoc = `document-${DOC.name}`; delete r.foldNote; } else { r.hasDesignDoc = 'document-loom-subproduct-design'; delete r.foldNote; } } return r; };
+  await page.route(at(/\/owl\/domains$/), rewriteLive((body) => { body.data = (body.data || []).map(row); }));
+  await page.route(at(/\/owl\/domains\/principles$/), rewriteLive((body) => { if (body.data) { delete body.data.foldNote; delete body.data.hasDesignDoc; } }));
+  await page.route(at(/\/owl\/knowledge\/documents$/), rewriteLive((body) => {
+    body.data = (body.data || []).filter((d) => d.name !== DOC.name);
+    if (landed) body.data.push(DOC);
+  }));
+};
+
+/** Run in the page: every fold as drawn, { title, count, text }. */
+const folds = () => {
+  const clean = (n) => (n?.textContent || '').replace(/\s+/g, ' ').trim();
+  return [...document.querySelectorAll('#main details.fold')].map((f) => {
+    const summary = clean(f.querySelector('summary'));
+    const m = /^([A-Za-z ]+?)\s*\(([^)]*)\)/.exec(summary);
+    return { title: (m ? m[1] : summary.split(/\s{2,}| chorus:| rdfs:| \(/)[0]).trim(), count: m ? m[2] : null, text: clean(f.querySelector('.body')) };
+  });
+};
+
+/** The version tile as drawn: { state, value }, or null. */
+const tile = (page) => page.evaluate(() => {
+  const t = document.querySelector('#main .stats .stat[data-api]');
+  return t ? { state: t.getAttribute('data-api'), value: t.querySelector('.v').textContent.trim() } : null;
+});
+
+/** The Vocabulary fold's row for a class, as drawn: its second cell's text, or null. */
+const vocabRow = (page, kind) => page.evaluate((k) => {
+  const clean = (n) => (n?.textContent || '').replace(/\s+/g, ' ').trim();
+  const fold = [...document.querySelectorAll('#main details.fold')].find((f) => /^\s*Vocabulary/.test(f.querySelector('summary')?.textContent || ''));
+  const tr = fold ? [...fold.querySelectorAll('tr')].find((r) => r.querySelector('td') && clean(r.cells[0]) === k) : null;
+  return tr ? clean(tr.cells[1]) : null;
+}, kind);
+
+/**
+ * Open the page, then plant `answer` as the policies read: a route added later is the one that
+ * answers, so the read the test then asks the fold to make is answered at once. The read the page
+ * made on opening is not waited for: before the land it is this tree's check, which runs the whole
+ * domain lint (minutes), and each test reads the fold as soon as its own read has drawn.
+ */
+const openThenPlantCounts = async (page, answer) => {
+  await openDomainPage(page, { domain: 'principles' });
+  await page.route(isCountsRead, json(answer));
+};
+const STILL_CHECKING = { domain: 'principles', measuredAt: null, policies: [], stale: false, checking: true };
+const confText = (page) => page.evaluate(() => document.getElementById('conf-slot').textContent.replace(/\s+/g, ' ').trim());
+
+test.describe('#5056 AC4 conformance, infrastructure and the version are shown as they are', () => {
+  test.setTimeout(240_000);
+
+  test('Infrastructure says where the principles API runs, and the tile shows the version the API states', async ({ page }) => {
+    await serveRows(page, true);
+    await openDomainPage(page, { domain: 'principles' });
+    const infra = (await page.evaluate(folds)).find((f) => f.title === 'Infrastructure');
+    expect(infra.count).toBe('1');
+    expect(infra.text).toContain('com.chorus.principles-api');
+    expect(infra.text).toContain('Library');
+    expect(infra.text, 'the unit\'s state, in the health column').toContain('running');
+    // the truth is asked of the API directly, never through the page's lookup
+    const r = await page.request.get(`${BASE}/owl/v1/principles/principles?limit=1`);
+    expect(r.ok(), `the principles API: HTTP ${r.status()}`).toBe(true);
+    const stated = (await r.json()).productVersion;
+    expect(stated, 'the principles API states no productVersion: this case has nothing to hold the page to').toBeTruthy();
+    expect(await tile(page)).toEqual({ state: 'live', value: String(stated).slice(0, 8) });
+  });
+
+  test('the version shown is the one stated by the class\'s own collection', async ({ page }) => {
+    await serveRows(page, true);
+    await page.route(at(OWN_COLLECTION), rewriteLive((body) => { body.productVersion = '9.9.9-test'; }));
+    await openDomainPage(page, { domain: 'principles' });
+    expect(await tile(page)).toEqual({ state: 'live', value: '9.9.9-te' });
+    expect(await vocabRow(page, 'Principle'), 'the Vocabulary fold\'s Principle row').toContain('version 9.9.9-te');
+  });
+
+  test('NEGATIVE: an API that states no version reads "version not reported", never a version', async ({ page }) => {
+    await serveRows(page, true);
+    await page.route(at(OWN_COLLECTION), rewriteLive((body) => { delete body.productVersion; }));
+    await openDomainPage(page, { domain: 'principles' });
+    expect(await tile(page)).toEqual({ state: 'unreported', value: 'version not reported' });
+  });
+
+  test('NEGATIVE: a conformance reading past ten minutes is labelled old with the time it was measured, never shown as current', async ({ page }) => {
+    await serveRows(page, true);
+    const measuredAt = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+    // planted after the page opened so it is the one that answers; then the fold is read again
+    await openThenPlantCounts(page, { domain: 'principles', measuredAt, stale: true, checking: false,
+      policies: [{ name: 'p-one', label: 'one', verdict: 'pass', count: 0, baseline: 0, scope: 'global' }] });
+    await page.evaluate(() => renderConformance('principles'));
+    const when = page.locator('#conf-slot [data-conf]');
+    await expect(when).toHaveAttribute('data-conf', 'stale');
+    await expect(when).toHaveAttribute('data-measured', measuredAt);
+    await expect(when).toContainText('old');
+    await expect(page.locator('#conf-slot summary')).toContainText(', old');
+  });
+
+  // domain.html renderConformance(d, tries): while the read says a check is running it reads again
+  // every 15 s, up to the 24th read; there it stops and tells the reader to reload. Each test asks
+  // for ONE read at a stated count and reads the fold when that read has drawn; the 15 s timer the
+  // 23rd read sets is not waited for.
+  test('a check still running is read again until the 24th read', async ({ page }) => {
+    await serveRows(page, true);
+    await openThenPlantCounts(page, STILL_CHECKING);
+    await page.evaluate(() => renderConformance('principles', 23));
+    expect(await confText(page)).toContain('this fold reads it when it is done');
+  });
+
+  test('NEGATIVE: at the 24th read it stops and says so, never a silent wait', async ({ page }) => {
+    await serveRows(page, true);
+    await openThenPlantCounts(page, STILL_CHECKING);
+    await page.evaluate(() => renderConformance('principles', 24));
+    const said = await confText(page);
+    expect(said).toContain('reload the page to read it');
+    expect(said).not.toContain('this fold reads it when it is done');
+  });
+});
 }

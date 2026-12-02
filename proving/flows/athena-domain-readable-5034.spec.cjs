@@ -459,13 +459,26 @@ test.describe('#5045 AC5 the four parts read on a phone, through the sign-in doo
         expect(partFaults(d), `${domain} at ${PHONE.width}px through the door:\n${partFaults(d).join('\n')}`).toEqual([]);
         expect(refused, `the door refused, or the page left the door:\n${refused.join('\n')}`).toEqual([]);
         // which case the domain is, from the door's own discovery (asked directly): no served class,
-        // a served class that reports no version (principles, until #5046), or a version in production
+        // a served class that reports no version, or a version in production.
+        // #5056 — a class's version is (a) the shapeVersion its discovery entry reports, unless that
+        // is the word 'unversioned'; otherwise (b) the productVersion its own collection states on a
+        // read; otherwise none. Only (a) counted here before, so principles (one class, served by its
+        // own generated API, no shapeVersion in discovery) was held to "version not reported" while
+        // its collection answered 1.0.0 on every read. Both are asked of the door directly.
         const get = async (p) => (await context.request.get(`${door.origin}${door.mount}${p}`, { timeout: 30_000 })).json();
         const disc = await get('/owl/');
         const row = ((await get('/owl/domains/domains?limit=200')).data || []).find((r) => r.name === domain);
         const served = [].concat(row.definesVocabulary || []).map((k) => (disc.primitives || []).find((p) => p.kind === k)).filter(Boolean);
-        const versioned = served.filter((p) => p.shapeVersion && p.shapeVersion !== 'unversioned');
-        expect(d.tile.state, `the tile says which case ${domain} is (${served.length} served, ${versioned.length} with a version)`).toBe(!served.length ? 'none' : versioned.length ? 'live' : 'unreported');
+        const versionOf = async (p) => {
+          if (p.shapeVersion && p.shapeVersion !== 'unversioned') return String(p.shapeVersion);
+          const one = await get(`/owl${p.collection}?limit=1`).catch(() => null);   // a collection that does not answer states no version
+          return one && one.productVersion ? String(one.productVersion) : null;
+        };
+        const versions = (await Promise.all(served.map(versionOf))).filter(Boolean);
+        expect(d.tile.state, `the tile says which case ${domain} is (${served.length} served, ${versions.length} with a version: ${versions.join(', ') || 'none'})`).toBe(!served.length ? 'none' : versions.length ? 'live' : 'unreported');
+        // #5056 — and one served class shows that version itself (its first 8 characters), so a
+        // tile that is 'live' with the wrong version, or with none, is red
+        if (served.length === 1 && versions.length === 1) expect(d.tile.text, `the tile shows the version ${domain}'s one class reports`).toContain(versions[0].slice(0, 8));
         if (domain === 'logs') expect(d.gaps.text, 'the stated gap is drawn as its card').toContain(`#${GAP}`);
       } finally { await context.close(); }
     });

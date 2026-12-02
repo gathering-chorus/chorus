@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""#5056: the decisions about principles, and principles' own design doc, as rows.
+DRY RUN unless --apply.
+# @domain: decisions
+
+Jeff, 2026-11-30 16:11: "only decisions about principles"; 16:15 the list of 11 "looks corect";
+16:17 give them DEC numbers as business decisions; 16:26 the twelve fields are right. Each row is
+a BusinessDecision (roles/wren/ontology/decisions-5056.ttl, which this land's model deploy loads
+first) linked to the principles domain by hasDomain, so the principles page lists it.
+The plan is designing/domains/decisions/decisions-5056.json, which ships in this land, so the
+store and the repo cannot differ. A row is named dec-<n>; the door mints
+chorus:business-decision-dec-<n> (Silas, 16:25: the prefix keeps ADR-12 and DEC-12 apart).
+The design doc (Jeff, 16:46: "for now lets do as a document"; a structured domain design is
+separate work) is platform/api/public/loom/principles-domain-design.html (served at
+/loom/principles-domain-design.html), registered as a Document row and
+then named by the principles Domain row's hasDesignDoc, replacing the link to Loom's design.
+The document is written before the link so the link resolves; if its add is refused the link
+is still attempted, and the read-back below then fails the land on the unread document. The same write removes the row's
+three hand-written fold notes, which explained zeros this land fills from the model.
+Written by the card's role (wren holds Append on the decisions graph, Write on knowledge, and
+owns the principles Domain row).
+The door, the runner, the compare, the 403 wait and the exit codes are land-4960-rows' own
+(one implementation): this script only names a collection and a plan.
+After --apply every written row is read back by name; --read-back does that read alone.
+Exit 0 = plan printed (or applied and read back); 1 = a write was refused, or a written row could
+not be read back by name; 2 = the door or the plan could not be read.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_loader = importlib.machinery.SourceFileLoader("land4960", os.path.join(HERE, "land-4960-rows"))
+_spec = importlib.util.spec_from_loader("land4960", _loader)
+land = importlib.util.module_from_spec(_spec)
+_loader.exec_module(land)
+
+land.DOOR_CLASS = {
+    "businessdecisions": ("/v1/decisions/businessdecisions", "decisions", "businessdecisions"),
+    "documents": ("/v1/knowledge/documents", "knowledge", "documents"),
+    "domains": ("/v1/domains/domains", "domains", "domains"),
+}
+# the door serves an edge with its kind prefix (document-<name>); the plan holds the bare name
+land.EDGE_PREFIXES = (*land.EDGE_PREFIXES, "document-")
+DOC = "domain-design-principles"
+# the document is a page the API serves from disk beside the principles reading page
+DOC_FILE = "platform/api/public/loom/principles-domain-design.html"
+DOC_HREF = "/loom/principles-domain-design.html"
+DESIGN_DOC = [
+    ("documents", DOC, {
+        "label": DOC,
+        "docTitle": "Principles — Domain Design",
+        "docHref": DOC_HREF,
+        "docState": "current",
+        "comment": "The principles domain as it stands and what comes next (#5056): the 14 permaculture "
+                   "principles, the values above them, the practices below, the rules it keeps and the "
+                   "decisions behind them. A written document until domains have a structured design.",
+        "hasDomain": "principles"}),
+    ("domains", "principles", {"hasDesignDoc": DOC}),
+]
+# LAND_5056_PLAN names another plan file: the tests hand the script a broken one
+PLAN = os.environ.get("LAND_5056_PLAN") or os.path.join(land.ROOT, "designing/domains/decisions/decisions-5056.json")
+FIELDS = ("label", "decisionNumber", "decidedOn", "status", "context", "decision", "rationale",
+          "source", "holdsFor", "hasDomain")
+
+
+def plan(_live):
+    rows = json.load(open(PLAN))
+    names = [r["name"] for r in rows]
+    if len(set(names)) != len(names):
+        raise RuntimeError("two planned decisions share a name")
+    for r in rows:
+        # a business decision is numbered DEC-N (the model declares the field once, on Decision,
+        # so the narrower rule for this kind is held here)
+        if not re.fullmatch(r"DEC-[0-9]+", r["decisionNumber"]):
+            raise RuntimeError(f"{r['name']}: a business decision is numbered DEC-N, not {r['decisionNumber']}")
+        if r["name"] != r["decisionNumber"].lower():
+            raise RuntimeError(f"{r['name']}: a row is named after its number ({r['decisionNumber'].lower()})")
+        if not os.path.isfile(os.path.join(land.ROOT, r["source"])):
+            raise RuntimeError(f"{r['name']}: its source file {r['source']} is not in the repo")
+    if not os.path.isfile(os.path.join(land.ROOT, DOC_FILE)):
+        raise RuntimeError(f"the design doc {DOC_FILE} is not in the repo")
+    out = [("businessdecisions", r["name"], {k: r[k] for k in FIELDS}) for r in rows] + list(DESIGN_DOC)
+    # the three hand-written fold notes on the principles row explained zeros that are now filled
+    # from the model (Decisions, Infrastructure) or were already wrong (Services has shown its
+    # unit since #5041): they leave the row. A patch removes a field with null; a row that
+    # carries none is not written for it.
+    if _live["domains"].get("principles", {}).get("foldNote") not in (None, "", []):
+        out[-1] = ("domains", "principles", {**out[-1][2], "foldNote": None})
+    return out
+
+
+land.plan = plan
+land.policy_rows = lambda: []  # --ttl: no policy rows in this plan
+
+# #5056 (Silas, 2026-11-30 20:36) — a write the door accepts is not yet a row a reader can open:
+# #5047's five Value rows were stored under a name the door could not find, and every read by
+# name answered 404. The runner reaches only the production door, so this cannot be rehearsed
+# on staging. So after --apply each written row is read back BY NAME from the same door, and one
+# that does not answer 200 fails the land, named. LAND_5056_READ_BACK names a JSON file
+# {"<collection>/<name>": <status>} that stands in for the door in the tests (absent = 404).
+READ_BACK = os.environ.get("LAND_5056_READ_BACK")
+
+
+def status_of(coll, name):
+    if READ_BACK:
+        return json.load(open(READ_BACK)).get(f"{coll}/{name}", 404)
+    try:
+        with urllib.request.urlopen(f"{land.DOOR}{land.DOOR_CLASS[coll][0]}/{name}", timeout=15) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception as e:  # the door did not answer at all: that is not a 200 either
+        return f"no answer ({e})"
+
+
+def read_back():
+    rows = [("businessdecisions", r["name"]) for r in json.load(open(PLAN))] + [(c, n) for c, n, _ in DESIGN_DOC]
+    unread = [(c, n, s) for c, n in rows for s in [status_of(c, n)] if s != 200]
+    for c, n, s in unread:
+        print(f"UNREAD {c}/{n}: read by name answered {s}")
+    print(f"read back by name: {len(rows) - len(unread)} of {len(rows)}")
+    return 1 if unread else 0
+
+
+if __name__ == "__main__":
+    argv = sys.argv[1:]
+    if argv == ["--read-back"]:
+        sys.exit(read_back())
+    rc = land.main(argv)
+    sys.exit(read_back() if rc == 0 and "--apply" in argv else rc)

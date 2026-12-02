@@ -74,13 +74,20 @@ var s=document.createElement('script');s.src=window.basePath('/js/base-path.js')
     const disc = vocab.length ? await fetchJSON('/').catch(() => null) : null;
     const collOf = v => ((disc && disc.primitives) || []).find(p => p.kind === v);
     // #5045 — the fingerprint a served class reports, or null ("unversioned" is the API's own word for none)
-    const apiVersion = p => p && p.shapeVersion && p.shapeVersion !== 'unversioned' ? String(p.shapeVersion) : null;
+    // #5056 — a generated API (athena-gen) is not in the model door's discovery with a shape
+    // fingerprint; it states its own version on every read (productVersion). The page read
+    // "version not reported" for principles while its API answered 1.0.0 on each request. The
+    // stated version is kept from the read the row count already makes: no second request.
+    const stated = {};
+    const apiVersion = p => p && p.shapeVersion && p.shapeVersion !== 'unversioned' ? String(p.shapeVersion)
+      : p && stated[p.collection] ? stated[p.collection] : null;
     // #5041 — this row is the ONE route to the class's rows (Jeff, 2026-11-25 10:40: "we dont want
     // 2-3 links to same data"), and its label says how many there are, read live from the class's
     // own collection. A count that cannot be read is left out: "rows of Principle", never a guess.
     const rowCount = async coll => {
       try {
         const one = await fetchJSON(coll + '?limit=1');
+        if (one && one.productVersion) stated[coll] = String(one.productVersion);
         if (typeof one.count === 'number') return one.count;          // a generated API states its total
         if (!(one.links && one.links.next)) return Array.isArray(one.data) ? one.data.length : null;
         const env = await fetchJSON(coll + '?limit=1000');            // the read rows.html itself makes
@@ -104,6 +111,7 @@ var s=document.createElement('script');s.src=window.basePath('/js/base-path.js')
     // A domain serves one API per class, so one class shows its version and several show how many
     // report one; each class's own version is beside it in the Vocabulary fold. Open cards never
     // change this tile. Not reported and not served are said in words, never as "in production".
+    // (read after the Vocabulary rows above: their reads are what fill `stated`)
     const served = vocab.map(collOf).filter(Boolean);
     const versions = served.map(apiVersion).filter(Boolean);
     const api = vocab.length && !disc ? { state: 'unread', v: 'could not read', l: 'API version' }
@@ -230,7 +238,10 @@ async function renderGaps(d) {
 // 27 s, behind a door that gives up at 30). The fold says when the result was measured and how
 // long ago; one past ten minutes is marked old, and the fresh check running behind it is named.
 // With nothing kept yet it says "not measured yet", never "cannot reach". While a check runs the
-// fold reads again, every 15 s, at most 8 times, so it fills in without a reload.
+// fold reads again, every 15 s, so it fills in without a reload.
+// #5056 — at most 24 times (6 minutes). It was 8 (2 minutes), and the principles lint takes 95 s
+// alone and over 3 minutes beside another run (measured 2026-11-30 17:00; its limit is 5), so the
+// fold gave up and stayed "old" until a reload while the check finished behind it.
 async function renderConformance(d, tries) {
   tries = tries || 0;
   const el = document.getElementById('conf-slot');
@@ -243,7 +254,7 @@ async function renderConformance(d, tries) {
     const r = await fetch(window.basePath(`/api/chorus/policies/counts?domain=${encodeURIComponent(d)}`));   // #5040: through the mount
     const b = await r.json();
     if (!r.ok) { draw('', `<p class="empty"><strong>Cannot measure</strong> &mdash; ${esc(b.error || ('HTTP ' + r.status))}</p>`, true); return; }
-    const again = b.checking && tries < 8;
+    const again = b.checking && tries < 24;
     if (again) setTimeout(() => renderConformance(d, tries + 1), 15000);
     const running = b.checking ? (again ? ' A check is running now; this fold reads it when it is done.' : ' A check is still running; reload the page to read it.') : '';
     const failed = b.lastCheckFailed ? `<p class="bad" data-conf="failed">The last check gave no result: ${esc(b.lastCheckFailed)}</p>` : '';

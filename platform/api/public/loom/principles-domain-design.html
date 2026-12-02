@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Principles — Domain Design</title>
+<style>
+  :root { --ink:#1a1a1a; --muted:#666; --line:#ddd; --accent:#2d5a27; --box:#f6f8f4; }
+  body { font-family: Georgia, serif; margin: 40px 5%; max-width: 900px; color: var(--ink); line-height: 1.6; background:#fff; }
+  h1 { font-size: 1.6em; border-bottom: 2px solid #333; padding-bottom: 8px; margin-bottom: 4px; }
+  h1 span { color: #d97706; font-weight: normal; font-size: 0.6em; }
+  .date { color: #999; font-size: 0.82em; margin-bottom: 16px; }
+  h2 { font-size: 1.1em; margin-top: 28px; color: var(--accent); }
+  pre { background: var(--box); border: 1px solid var(--line); padding: 12px 14px; overflow-x: auto; font-size: 0.85em; line-height: 1.45; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.9em; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { color: var(--muted); font-weight: normal; }
+  code { font-size: 0.9em; }
+  .note { color: var(--muted); font-size: 0.9em; }
+</style>
+</head><body>
+<h1>Principles — Domain Design <span>principles domain · #5056</span></h1>
+<div class="date">Wren (owner) · 2026-11-30 · live rows: <code>GET /owl/v1/principles/principles</code></div>
+
+<p>The fourteen ideas this team designs by. They are Toby Hemenway's permaculture principles, each with a reading for the work and a reading for Jeff. Every role is given them at the start of every session, so a principle is something a role can be held to, not a poster.</p>
+
+<h2>Now</h2>
+<pre>domain  principles  (owner wren, graph urn:chorus:domains:principles)
+  └─ Principle    14 rows, hemenway-observe … hemenway-mistakes-are-tools-for-learning
+       served by its own generated API (principles-api, #5017), read at /owl/v1/principles/principles
+
+above    Value       5 rows (communication, courage, feedback, respect, simplicity), each
+                     expressed by one principle; served by the model's API at /v1/values/values
+below    Practice    what the team does; a practice expresses a principle (practices domain)
+reads    roles       every role session is given the 14 at its start
+needs    security, time</pre>
+
+<h2>What a row says</h2>
+<table>
+<tr><th>field</th><th>meaning</th></tr>
+<tr><td>name</td><td>hemenway-&lt;slug&gt;; any other form is refused</td></tr>
+<tr><td>label</td><td>the principle as Hemenway words it</td></tr>
+<tr><td>comment</td><td>what it means, in a few sentences</td></tr>
+<tr><td>order</td><td>its number in Hemenway's list, 1 to 14</td></tr>
+<tr><td>source</td><td>one citation: Hemenway, T. Gaia's Garden, 2nd ed., p. N</td></tr>
+<tr><td>techReading</td><td>how the principle shows up in the system and the work</td></tr>
+<tr><td>jeffReading</td><td>how it shows up for Jeff</td></tr>
+<tr><td>ownedBy</td><td>set by the API from who is signed in; Wren</td></tr>
+</table>
+
+<h2>Rules</h2>
+<pre>only fourteen     the permaculture set and nothing else (DEC-3749, DEC-4358); XP lives in the practices
+one home          a principle is in the principles graph and nowhere else (DEC-3752, DEC-3732)
+book order        order and citation follow Gaia's Garden (DEC-4130)
+one owner         Wren, stamped by the API (DEC-4102, DEC-4183)
+values point up   each value names one living principle; a dead link fails a check (DEC-4006, DEC-5047)
+through the API   rows change through the API or a reviewed land script, never by hand</pre>
+<p class="note">The decisions cited are rows in the decisions domain and are listed in the Decisions fold of the principles page.</p>
+
+<h2>The page</h2>
+<p><code>/athena/domain.html?d=principles</code> is the generic domain page; nothing on it is written for principles alone. <code>/loom/principles.html</code> lists the fourteen for reading.</p>
+
+<h2>Next</h2>
+<pre>practices      built with the same generator and measured against this domain (Jeff, 2026-11-30)
+values         no page shows the five values yet; they are visible only in the API
+domain design  this is a written document. A structured domain design, like the ones products and
+               services have, is wanted and is separate work (Jeff, 2026-11-30)
+readings       the values' August tech and Jeff readings are in a repo file, not in the model</pre>
+
+</body></html>
