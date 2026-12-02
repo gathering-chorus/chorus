@@ -14,7 +14,7 @@ setup() { command -v arq >/dev/null || skip "arq not installed — UNMEASURED he
 
 @test "negative proof: a werk step in value-streams with no implementer is counted, and only it" {
   policy_as step-implemented 0
-  POLICY_DATA="$ROOT/platform/tests/fixtures/5059/step-implemented-value-streams.trig" run "$PV"
+  POLICY_DATA="$ROOT/platform/tests/fixtures/4960/step-implemented.trig" run "$PV"
   [ "$status" -eq 1 ] || { echo "$output"; return 1; }
   [[ "$output" == *"FAIL step-implemented 1 > 0"* ]] || { echo "$output"; return 1; }
 }

@@ -15,7 +15,7 @@ setup() { command -v arq >/dev/null || skip "arq not installed — UNMEASURED he
 
 @test "negative proof: a machine typed in infrastructure and ontology, instances empty, is counted" {
   policy_as one-home-per-subject 0
-  POLICY_DATA="$ROOT/platform/tests/fixtures/5059/one-home-any-two-graphs.trig" run "$PV"
+  POLICY_DATA="$ROOT/platform/tests/fixtures/4960/one-home-per-subject.trig" run "$PV"
   [ "$status" -eq 1 ] || { echo "$output"; return 1; }
   [[ "$output" == *"FAIL one-home-per-subject 1 > 0"* ]] || { echo "$output"; return 1; }
 }
@@ -24,7 +24,7 @@ setup() { command -v arq >/dev/null || skip "arq not installed — UNMEASURED he
   cat > "$BATS_TEST_TMPDIR/old.rq" <<'RQ'
 SELECT DISTINCT ?s WHERE { GRAPH <urn:chorus:ontology> { ?s a ?t1 } GRAPH <urn:chorus:instances> { ?s a ?t2 } }
 RQ
-  n=$(arq --results csv --query "$BATS_TEST_TMPDIR/old.rq" --data "$ROOT/platform/tests/fixtures/5059/one-home-any-two-graphs.trig" | tail -n +2 | grep -c . || true)
+  n=$(arq --results csv --query "$BATS_TEST_TMPDIR/old.rq" --data "$ROOT/platform/tests/fixtures/4960/one-home-per-subject.trig" | tail -n +2 | grep -c . || true)
   [ "$n" -eq 0 ]
 }
 
