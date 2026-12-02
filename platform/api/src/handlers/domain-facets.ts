@@ -24,6 +24,8 @@ export interface DomainFacetDeps {
     total?: number;
   }>;
   now?: () => number;
+  /** #5056 — a read through the model door (`/v1/<domain>/<collection>...`), for rows another domain owns */
+  owl?: (path: string) => Promise<unknown>;
 }
 
 // --- tests: tests-domain projection (quality-summary.ts) ---
@@ -458,37 +460,45 @@ function foldInfraBindings(bindings: InfraBinding[]): InfraEnv[] {
 // while its API ran under launchd on Library (and a hand-written note on the row said so).
 // The rows are the ones the Services fold shows: the services the Domain row hosts, the units
 // the services crawl found running them, and the machine each unit is on. Nothing is listed here.
-type UnitBinding = { name?: { value: string }; machine?: { value: string }; host?: { value: string }; state?: { value: string } };
+type DoorRow = Record<string, unknown> & { links?: Record<string, unknown> };
+const doorRows = (body: unknown): DoorRow[] => {
+  const data = (body as { data?: unknown } | null)?.data;
+  return Array.isArray(data) ? (data as DoorRow[]) : [];
+};
+/** A door field as text: a string as is, anything else (absent, a list, an object) as ''. */
+const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+/** A link or field as local names: `chorus:service-x`, a full IRI, or a bare name, one or many. */
+const localNames = (v: unknown): string[] =>
+  (Array.isArray(v) ? v : [v]).map((x) => text(x).split(/[:#/]/).pop() ?? '').filter(Boolean);
 
-function buildRunningUnitsQuery(sdId: string): string {
-  return `PREFIX chorus: <https://jeffbridwell.com/chorus#>
-PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-SELECT ?name ?machine ?host ?state WHERE {
-  GRAPH <urn:chorus:domains:domains> { <https://jeffbridwell.com/chorus#${sdId}> chorus:hosts ?svc }
-  GRAPH <urn:chorus:domains:services> { ?u chorus:runsService ?svc ; chorus:launchdLabel ?name }
-  OPTIONAL { GRAPH <urn:chorus:domains:services> { ?u chorus:runState ?state } }
-  # the machine's label is asked only once the unit names a machine: an OPTIONAL on an unbound
-  # ?machine would match every labelled row in the infrastructure graph (code review, 20:49)
-  OPTIONAL {
-    GRAPH <urn:chorus:domains:services> { ?u chorus:onMachine ?machine }
-    OPTIONAL { GRAPH <urn:chorus:domains:infrastructure> { ?machine rdfs:label ?host } }
-  }
-} ORDER BY ?host ?name`;
-}
-
-/** One row per unit, with the state the crawl last saw (shown in the fold: a stopped unit reads
- *  "stopped", not as where the service runs). The machine is its label, or its own name when it
- *  carries none; a unit the crawl placed on no machine keeps host null (never a guess). */
-function unitEnvs(bindings: UnitBinding[]): InfraEnv[] {
+/** #5056, gate-code run 16 (domain-no-side-door, 128 → 133): the rows come through the owning
+ *  domains' doors, never their graphs — the Domain row's `hosts`, the services door's instances
+ *  of each hosted service, and the infrastructure door's machines for their labels. One row per
+ *  unit, with the state the crawl last saw (a stopped unit reads "stopped", not as where the
+ *  service runs). The machine is its label, or its own name when it carries none; a unit the
+ *  crawl placed on no machine keeps host null (never a guess). */
+async function readRunningUnits(owl: (path: string) => Promise<unknown>, sdId: string): Promise<InfraEnv[]> {
+  const domain = (await owl(`/v1/domains/domains/${encodeURIComponent(sdId)}`)) as DoorRow | null;
+  const services = localNames(domain?.links?.hosts);
+  if (services.length === 0) return [];
+  const [machines, ...instances] = await Promise.all([
+    owl('/v1/infrastructure/machines?limit=500'),
+    ...services.map(async (service) => ({ service, body: await owl(`/v1/services/instances?runsService=${encodeURIComponent(service)}&limit=500`) })),
+  ]) as [unknown, ...Array<{ service: string; body: unknown }>];
+  const labels = new Map(doorRows(machines).map((m) => [text(m.name), text(m.label)]));
   const seen = new Set<string>();
   const out: InfraEnv[] = [];
-  for (const b of bindings) {
-    const name = b.name?.value || '';
-    const host = b.host?.value || (b.machine?.value || '').split('#').pop() || null;
-    const key = `${name}|${host ?? ''}`;
-    if (!name || seen.has(key)) continue;
-    seen.add(key);
-    out.push({ name, port: null, health: b.state?.value || null, host, engine: 'launchd', dependsOn: [] });
+  for (const { service, body } of instances) {
+    // the filter is checked here too, so a door that ignored it could not widen the fold
+    for (const u of doorRows(body).filter((r) => localNames(r.runsService).includes(service))) {
+      const name = text(u.launchdLabel);
+      const machine = localNames(u.onMachine)[0] || '';
+      const host = labels.get(machine) || machine || null;
+      const key = `${name}|${host ?? ''}`;
+      if (!name || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ name, port: null, health: text(u.runState) || null, host, engine: 'launchd', dependsOn: [] });
+    }
   }
   return out;
 }
@@ -508,8 +518,7 @@ export async function fetchDomainInfra(
     // model's units go first; the old borg:instances rows are read only for a domain the units
     // crawl has no unit for yet (11 domains today, none of them principles). A units read that
     // fails counts as no units, so it never hides the old environments.
-    const units = await deps.sparql(buildRunningUnitsQuery(sdId)).catch(() => ({ results: { bindings: [] } } as SparqlResult));
-    const fromUnits = unitEnvs(units.results.bindings as UnitBinding[]);
+    const fromUnits = deps.owl ? await readRunningUnits(deps.owl, sdId).catch((): InfraEnv[] => []) : [];
     const environments = fromUnits.length > 0
       ? fromUnits
       : foldInfraBindings((await deps.sparql(buildInfraQuery(sdId))).results.bindings as InfraBinding[]);
