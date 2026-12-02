@@ -8,6 +8,7 @@
 # named only ontology and instances, and instances holds nothing now, so it passed whatever the
 # store held (113 two-home subjects on 2026-12-02, uncounted).
 
+# Shared setup, named so a change to it runs this suite: platform/tests/5059-helpers.bash
 load 5059-helpers
 
 setup() { command -v arq >/dev/null || skip "arq not installed — UNMEASURED here, not green"; }

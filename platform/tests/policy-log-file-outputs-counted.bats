@@ -8,6 +8,7 @@
 # log file. It listed only committed *.log files, which .gitignore already hides; 236 plist
 # outputs to .log files went uncounted (2026-12-02).
 
+# Shared setup, named so a change to it runs this suite: platform/tests/5059-helpers.bash
 load 5059-helpers
 
 tree() { d="$BATS_TEST_TMPDIR/$1"; mkdir -p "$d"; (cd "$d" && git init -q .); echo "$d"; }

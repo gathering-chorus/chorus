@@ -7,6 +7,7 @@
 # #5059 AC4 — each of the three rewritten checks carries the count measured on 2026-12-02 as its
 # baseline, and its row says so, so the first nonzero count is the baseline and not a red sensor.
 
+# Shared setup, named so a change to it runs this suite: platform/tests/5059-helpers.bash
 load 5059-helpers
 LAND="$ROOT/platform/scripts/land-5059-rows"
 

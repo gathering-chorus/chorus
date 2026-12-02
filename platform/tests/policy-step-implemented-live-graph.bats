@@ -7,6 +7,7 @@
 # #5059 AC2 — step-implemented reads the steps where they are stored. It read
 # urn:chorus:instances; the steps moved to urn:chorus:domains:value-streams, so it read nothing.
 
+# Shared setup, named so a change to it runs this suite: platform/tests/5059-helpers.bash
 load 5059-helpers
 
 setup() { command -v arq >/dev/null || skip "arq not installed — UNMEASURED here, not green"; }
