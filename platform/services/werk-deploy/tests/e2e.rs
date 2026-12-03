@@ -523,3 +523,76 @@ fn e2e_scheduled_job_deploys_without_a_kickstart_and_ignores_its_exit_code() {
     assert!(r.is_ok(), "a scheduled job's own exit code is not a deploy verdict: {:?}\nlaunchctl: {}", r, calls);
     assert!(!calls.contains("kickstart"), "a deploy must not kickstart a scheduled job:\n{}", calls);
 }
+
+/// #5060 AC4 — a land that ships a TS daemon (chorus-api) places the bundle's dist,
+/// promoted by sha256, and npm never builds it. NEGATIVE PROOF: a bundle whose dist no
+/// longer has its manifest's sha is refused, canonical's dist is left as it was, and npm
+/// still never builds. (The daemon restart/smoke after the placement is #4895's, shimmed
+/// to fail fast here: this test is about what was placed, not the restart.)
+#[cfg(target_os = "macos")]
+#[test]
+fn e2e_land_promotes_ts_dist_by_sha_and_never_npm_builds() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    for tamper in [false, true] {
+        let bin = tmp("ts5060bin");
+        let npm_log = tmp("ts5060log").join("npm");
+        write_exec(&bin.join("npm"), &format!("#!/bin/sh\necho \"$@\" >> {npm_log:?}\nexit 0\n"));
+        write_exec(&bin.join("launchctl"), "#!/bin/sh\nexit 0\n");
+        write_exec(&bin.join("gh"), "#!/bin/sh\nexit 0\n");
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        std::env::set_var("CHORUS_NPM", bin.join("npm").to_str().unwrap());
+        std::env::set_var("CHORUS_MCP_SMOKE_TIMEOUT_S", "1");
+        std::env::set_var("CHORUS_API_HEALTH_URL", "http://127.0.0.1:9/none");
+        std::env::remove_var("CHORUS_TRACE_ID");
+
+        let origin = tmp("ts5060origin");
+        git(&origin, &["init", "-q", "-b", "main", "."]);
+        fs::create_dir_all(origin.join("platform/api/src")).unwrap();
+        fs::write(origin.join("platform/api/package.json"), "{\n  \"name\": \"chorus-api\"\n}\n").unwrap();
+        fs::write(origin.join("platform/api/src/x.ts"), "export const v = 0;\n").unwrap();
+        fs::write(origin.join(".gitignore"), "dist/\ntarget/\nnode_modules/\n").unwrap();
+        git(&origin, &["add", "."]);
+        git(&origin, &["commit", "-q", "-m", "init"]);
+        let home = tmp("ts5060home");
+        assert!(Command::new("git").args(["clone", "-q", origin.to_str().unwrap(), home.to_str().unwrap()]).status().unwrap().success());
+        fs::create_dir_all(home.join("platform/api/dist")).unwrap();
+        fs::write(home.join("platform/api/dist/index.js"), "OLD\n").unwrap();
+        std::env::set_var("CHORUS_HOME", home.to_str().unwrap());
+        let werk_base = tmp("ts5060werk");
+        let werk = werk_base.join("silas-7060");
+        git(&home, &["worktree", "add", "-q", "-b", "silas/7060", werk.to_str().unwrap(), "origin/main"]);
+        fs::write(werk.join("platform/api/src/x.ts"), "export const v = 1;\n").unwrap();
+        git(&werk, &["add", "."]);
+        git(&werk, &["commit", "-q", "-m", "chorus-api change"]);
+        // the land: squash onto main, canonical fast-forwarded
+        git(&origin, &["fetch", "-q", werk.to_str().unwrap(), "HEAD"]);
+        git(&origin, &["merge", "-q", "--squash", "FETCH_HEAD"]);
+        git(&origin, &["commit", "-q", "-m", "#7060 (silas) (#2) — landed"]);
+        git(&home, &["pull", "-q", "--ff-only", "origin", "main"]);
+        // the cicd build step's bundle: chorus-api's dist with its sha
+        let head = String::from_utf8(Command::new("git").args(["-C", werk.to_str().unwrap(), "rev-parse", "HEAD"]).output().unwrap().stdout).unwrap();
+        let dir = werk.join("target/bundles").join(head.trim());
+        fs::create_dir_all(dir.join("ts/chorus-api/dist")).unwrap();
+        fs::write(dir.join("ts/chorus-api/dist/index.js"), "NEW\n").unwrap();
+        let sha = werk_deploy::tree_sha(dir.join("ts/chorus-api/dist").to_str().unwrap()).unwrap();
+        fs::write(dir.join("manifest.tsv"), format!("# commit\t{}\nts\tchorus-api\t{}\tts/chorus-api/dist\n", head.trim(), sha)).unwrap();
+        if tamper {
+            fs::write(dir.join("ts/chorus-api/dist/index.js"), "TAMPERED\n").unwrap();
+        }
+
+        let r = deploy(7060, "silas", "canonical", &home, &werk_base);
+        let npm = read(&npm_log);
+        assert!(!npm.contains("run build"), "the land never npm-builds a dist: {}", npm);
+        let placed = read(&home.join("platform/api/dist/index.js"));
+        if tamper {
+            let e = r.expect_err("a bundle dist that is not its manifest's sha is refused");
+            assert!(e.contains("does not match"), "names the mismatch: {}", e);
+            assert_eq!(placed, "OLD\n", "canonical's dist is left as it was");
+        } else {
+            assert_eq!(placed, "NEW\n", "the bundle's dist is what canonical now serves");
+            assert!(read(&home.join("ops/logs/werk-deploy.jsonl")).contains(&format!("\"sha256\":\"{}\"", sha)), "promoted by sha");
+            let _ = r; // the restart/smoke outcome is shimmed, not under test
+        }
+        for v in ["CHORUS_HOME", "CHORUS_NPM", "CHORUS_MCP_SMOKE_TIMEOUT_S", "CHORUS_API_HEALTH_URL"] { std::env::remove_var(v); }
+    }
+}

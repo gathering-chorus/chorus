@@ -1025,6 +1025,38 @@ pub fn deploy_with_landed(card: u64, role: &str, target: &str, home: &Path, werk
 // kickstart/smoke for canonical deploys is native Rust, driven by structural
 // discovery (crate_binaries_in / target_class_in) — no KNOWN_CRATES allowlist.
 
+/// #5060 AC4 — the bundle's dist folder and sha256 for TS package `pkg`, if it holds it.
+pub fn bundle_dist(bundle: &(String, Vec<BundleEntry>), pkg: &str) -> Option<(String, String)> {
+    bundle.1.iter().find(|e| e.kind == "ts" && e.name == pkg)
+        .map(|e| (format!("{}/{}", bundle.0, e.rel), e.hash.clone()))
+}
+
+/// The `"name"` in a package dir's package.json ("" when unreadable).
+pub fn package_name_at(dir: &Path) -> String {
+    let text = fs::read_to_string(dir.join("package.json")).unwrap_or_default();
+    text.lines().find_map(|l| {
+        let t = l.trim();
+        t.strip_prefix("\"name\"").and_then(|r| r.split('"').nth(1)).map(String::from)
+    }).unwrap_or_default()
+}
+
+/// #5060 AC4 — place the bundle's dist at `dst` (an APFS clone) and refuse unless the
+/// placed tree's sha256 is the bundle's. `dst` must not exist (the caller set the old
+/// dist aside). On refusal the copy is removed.
+pub fn promote_dist(src: &str, dst: &str, sha: &str) -> Result<(), String> {
+    let o = std::process::Command::new("cp").args(["-c", "-R", src, dst]).output()
+        .map_err(|e| format!("cp: {}", e))?;
+    if !o.status.success() {
+        return Err(format!("copy {} -> {}: {}", src, dst, String::from_utf8_lossy(&o.stderr).trim()));
+    }
+    let now = tree_sha(dst)?;
+    if now != sha {
+        let _ = fs::remove_dir_all(dst);
+        return Err(format!("dist at {} hashes {}, the bundle's is {}: refused, not shipped", dst, now, sha));
+    }
+    Ok(())
+}
+
 /// #5060 — the bundle's file for binary `bin`, if the bundle holds it.
 pub fn bundle_file(bundle: &(String, Vec<BundleEntry>), bin: &str) -> Option<String> {
     let rel = format!("rust/{}", bin);
@@ -1536,6 +1568,7 @@ fn npm_bin() -> String {
 /// fail. `rollback=true` restores dist.prev + kickstart + smoke instead.
 fn deploy_ts_daemon_canonical(
     home: &Path, role: &str, card: u64, trace: &str, name: &str, rollback_mode: bool,
+    from_bundle: Option<&(String, String)>,
 ) -> R<String> {
     let (dir_rel, svc, smoke_url) =
         ts_daemon(name).ok_or_else(|| format!("{} is not a TS daemon", name))?;
@@ -1578,14 +1611,27 @@ fn deploy_ts_daemon_canonical(
         emit_spine(home, "deploy.failed", role, card, trace, &[("crate", name), ("reason", "npm-ci-fail"), ("failureClass", failure_class("npm-ci-fail"))]);
         return Err(died(home, role, card, trace, "npm-ci-fail", e));
     }
-    if let Err(e) = run_env(Some(&dir), &[], "npm", &["run", "build"]) {
+    // #5060 AC4 — at the land the dist is the bundle's, promoted by sha256, never rebuilt
+    // by npm: the dist the tests ran and the demo served. A copy whose sha is not the
+    // bundle's is refused and the prior dist put back. (A hand deploy, no bundle, still
+    // builds here.)
+    let placed = match from_bundle {
+        Some((src, sha)) => promote_dist(src, &dist, sha).map_err(|e| ("dist-sha-mismatch", e)),
+        None => run_env(Some(&dir), &[], "npm", &["run", "build"]).map(|_| ())
+            .map_err(|e| ("npm-build-fail", format!("npm run build failed for {}: {}", name, e))),
+    };
+    if let Err((reason, e)) = placed {
         // restore disk to match the still-running prior code.
+        let _ = fs::remove_dir_all(&dist);
         if Path::new(&prev).is_dir() {
-            let _ = fs::remove_dir_all(&dist);
             let _ = fs::rename(&prev, &dist);
         }
-        emit_spine(home, "deploy.failed", role, card, trace, &[("crate", name), ("reason", "npm-build-fail"), ("failureClass", failure_class("npm-build-fail"))]);
-        return Err(died(home, role, card, trace, "npm-build-fail", format!("npm run build failed for {}: {}", name, e)));
+        emit_spine(home, "deploy.failed", role, card, trace, &[("crate", name), ("reason", reason), ("failureClass", failure_class(reason))]);
+        return Err(died(home, role, card, trace, reason, e));
+    }
+    if let Some((_, sha)) = from_bundle {
+        jsonl(home, role, card, trace, "deploy.promoted",
+            &format!(",\"target\":\"canonical\",\"crate\":\"{}\",\"sha256\":\"{}\"", name, sha));
     }
     // #4895 — the smoke alone cannot tell new code from old: the running process answers
     // healthy either way. #4889's land reported pulse deploy.completed while pid 91234
@@ -1620,12 +1666,13 @@ fn deploy_ts_daemon_canonical(
 /// path; Rust crates → the same install/verify/kickstart path the werk slot uses
 /// (deploy_rust_service / deploy_cli_verb), rooted at CANONICAL (where werk-build
 /// --target canonical just built). Emits the #3270 deploy.completed envelope.
-fn deploy_crate_canonical(home: &Path, role: &str, card: u64, trace: &str, name: &str) -> R<String> {
+fn deploy_crate_canonical(home: &Path, role: &str, card: u64, trace: &str, name: &str,
+    ts_from: Option<&(String, String)>) -> R<String> {
     let start = Instant::now();
     let root = canonical_root_path(home);
     let artifact_class;
     if ts_daemon(name).is_some() {
-        deploy_ts_daemon_canonical(home, role, card, trace, name, false)?;
+        deploy_ts_daemon_canonical(home, role, card, trace, name, false, ts_from)?;
         artifact_class = "ts-daemon";
     } else {
         let class = target_class_in(name, Path::new(&root))?;
@@ -1712,7 +1759,7 @@ fn run_crate_mode(args: &[String]) -> R<String> {
     }
     if rollback_mode {
         if ts_daemon(&name).is_some() {
-            return deploy_ts_daemon_canonical(&home, &role, card, &trace, &name, true);
+            return deploy_ts_daemon_canonical(&home, &role, card, &trace, &name, true, None);
         }
         // Rust crate: restore each binary via chorus-bin-install --rollback, then
         // kickstart + liveness when it's a service.
@@ -1741,7 +1788,7 @@ fn run_crate_mode(args: &[String]) -> R<String> {
         return Ok(format!("{} rolled back target=canonical", name));
     }
     jsonl(&home, &role, card, &trace, "deploy.started", &format!(",\"target\":\"canonical\",\"mode\":\"crate\",\"crate\":\"{}\"", name));
-    deploy_crate_canonical(&home, &role, card, &trace, &name)?;
+    deploy_crate_canonical(&home, &role, card, &trace, &name, None)?;
     // #4773 AC3: record deployment manifest to door for binary crate in crate-mode
     if let Ok(TargetClass::RustService { bin, .. }) | Ok(TargetClass::CliVerb { bin }) = target_class_in(&name, Path::new(&root)) {
         let machine = env::var("CHORUS_MACHINE").unwrap_or_else(|_| "library".to_string());
@@ -2468,6 +2515,18 @@ fn deploy_canonical(home: &Path, werk_s: &str, role: &str, card: u64, trace: &st
         }
         prod_hashes.extend(promoted);
     }
+    // #5060 AC4 — each TS daemon this land ships comes from the bundle: its dist and sha.
+    let mut ts_dists: Vec<(String, (String, String))> = Vec::new();
+    if !ts.is_empty() {
+        let bundle = head_bundle(werk_s).map_err(|e| died(home, role, card, trace, "no-bundle",
+            format!("{} — deploy-prod promotes the tested dist and never builds; nothing installed", e)))?;
+        for c in &ts {
+            let pkg = ts_daemon(c).map(|(rel, _, _)| package_name_at(&canon.join(rel))).unwrap_or_default();
+            let from = bundle_dist(&bundle, &pkg).ok_or_else(|| died(home, role, card, trace, "not-in-bundle",
+                format!("{} (package {:?}) is not in this commit's bundle — deploy-prod never builds it", c, pkg)))?;
+            ts_dists.push((c.clone(), from));
+        }
+    }
 
     // #3316 — "what you demo is what ships". A promoted crate was already checked against
     // the demo's cdhash before anything was copied (#5018: match or stop). A crate rebuilt
@@ -2525,7 +2584,7 @@ fn deploy_canonical(home: &Path, werk_s: &str, role: &str, card: u64, trace: &st
         Ok(())
     };
     for c in &deploy_order(&crates, &[]) {
-        deploy_crate_canonical(home, role, card, trace, c)
+        deploy_crate_canonical(home, role, card, trace, c, None)
             .map_err(|e| died(home, role, card, trace, "canonical-deploy-fail",
                 format!("canonical deploy of {} failed: {}", c, e)))?;
         labels.push(c.clone());
@@ -2534,7 +2593,8 @@ fn deploy_canonical(home: &Path, werk_s: &str, role: &str, card: u64, trace: &st
     }
     if !door_up { restart_door(&mut labels)?; }
     for c in &ts {
-        deploy_crate_canonical(home, role, card, trace, c)
+        let from = ts_dists.iter().find(|(n, _)| n == c).map(|(_, f)| f);
+        deploy_crate_canonical(home, role, card, trace, c, from)
             .map_err(|e| died(home, role, card, trace, "canonical-deploy-fail",
                 format!("canonical deploy of {} failed: {}", c, e)))?;
         labels.push(c.clone());

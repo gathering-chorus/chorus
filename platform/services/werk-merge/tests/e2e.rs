@@ -627,7 +627,12 @@ fn bundle_widget(werk: &Path) {
     let out = Command::new("codesign").args(["-dvvv", bin.to_str().unwrap()]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stderr).to_string();
     let cd = text.lines().find_map(|l| l.strip_prefix("CDHash=")).expect("true has a cdhash").trim().to_string();
-    fs::write(dir.join("manifest.tsv"), format!("# commit\t{}\nrust\twidget\t{}\trust/widget\n", head.trim(), cd)).unwrap();
+    fs::create_dir_all(dir.join("ts/chorus-api/dist")).unwrap();
+    fs::write(dir.join("ts/chorus-api/dist/index.js"), "x\n").unwrap();
+    let sha = String::from_utf8(Command::new("sh").arg("-c")
+        .arg(format!("cd '{}' && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1", dir.join("ts/chorus-api/dist").display()))
+        .output().unwrap().stdout).unwrap();
+    fs::write(dir.join("manifest.tsv"), format!("# commit\t{}\nrust\twidget\t{}\trust/widget\nts\tchorus-api\t{}\tts/chorus-api/dist\n", head.trim(), cd, sha.trim())).unwrap();
 }
 
 /// #5060 AC3 — at the land, main moved under a shipped crate: the land is refused before
@@ -649,6 +654,7 @@ fn land_refuses_when_main_moved_under_a_shipped_crate() {
 
     for (card, peer_file, lands) in [(9501u64, "platform/services/widget/src/main.rs", false),
                                      (9502, "platform/services/shared/x.rs", false),
+                                     (9505, "platform/api/src/x.ts", false),
                                      (9503, "README", true)] {
         let (origin, home, werk_base, werk) = scenario("kade", card);
         // main holds the crate before the card forks
@@ -657,6 +663,9 @@ fn land_refuses_when_main_moved_under_a_shipped_crate() {
         fs::write(origin.join("platform/services/widget/Cargo.toml"), "[package]\nname=\"widget\"\n").unwrap();
         fs::write(origin.join("platform/services/widget/src/main.rs"), "fn main(){}\n").unwrap();
         fs::write(origin.join("platform/services/shared/x.rs"), "// v0\n").unwrap();
+        fs::create_dir_all(origin.join("platform/api/src")).unwrap();
+        fs::write(origin.join("platform/api/package.json"), "{\n  \"name\": \"chorus-api\"\n}\n").unwrap();
+        fs::write(origin.join("platform/api/src/x.ts"), "export const v = 0;\n").unwrap();
         git(&origin, &["add", "."]);
         git(&origin, &["commit", "-q", "-m", "widget on main"]);
         git(&werk, &["pull", "-q", "--ff-only", "origin", "main"]);
@@ -678,7 +687,7 @@ fn land_refuses_when_main_moved_under_a_shipped_crate() {
             assert!(origin_main_has(&origin, "platform/services/widget/src/lib.rs"), "the card's work is on main");
         } else {
             let e = r.expect_err("main moved under the crate: the land is refused");
-            assert!(e.contains("main-moved") && e.contains("widget") && e.contains(peer_file), "names the unit and the file: {}", e);
+            assert!(e.contains("main-moved") && e.contains(peer_file), "names the moved file: {}", e);
             assert!(e.contains("re-run"), "says to re-run, not rebuild: {}", e);
             assert_eq!(main_before, main_after, "the moved-main fixture lands nothing");
         }

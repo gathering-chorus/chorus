@@ -1054,7 +1054,11 @@ pub fn bundled_service(svc: &EnvService, werk_root: &str, account: &str, in_run:
     };
     let (e, used) = match &svc.program_args_template {
         ProgramArgsTemplate::Node { .. } => (
-            entries.into_iter().find(|e| e.kind == "ts" && e.name == svc.name)?,
+            {
+                // the bundle names a TS unit by its package name (pulse's is chorus-messaging)
+                let pkg = crate::package_name_at(&Path::new(werk_root).join(&svc.source_dir_rel));
+                entries.into_iter().find(|e| e.kind == "ts" && (e.name == pkg || e.name == svc.name))?
+            },
             format!("{}/{}/dist", werk_root, svc.source_dir_rel),
         ),
         ProgramArgsTemplate::Rust { binary } => (

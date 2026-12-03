@@ -419,8 +419,8 @@ pub fn units_from_files(files: &str) -> String {
 /// back to $DEPLOY_ROLE) + env, then run the verb. The accepter (who authorized) comes
 /// from $ACCEPTER — the land sets it; `--atomic` operators set it explicitly.
 /// #5060 AC3 — may this werk's commit land? Its bundle must exist and check, and main
-/// must not have changed any shipped Rust crate's build inputs since the werk forked.
-/// Err((reason, detail)): `no-bundle` or `main-moved`. TS units are AC4's (dist by sha).
+/// must not have changed any shipped unit's build inputs since the werk forked.
+/// Err((reason, detail)): `no-bundle` or `main-moved`. A TS unit's input is its package dir.
 pub fn land_bundle_gate(werk_s: &str) -> Result<(), (&'static str, String)> {
     let (_, entries) = head_bundle(werk_s).map_err(|e| ("no-bundle", e))?;
     let git = |args: &[&str]| run_in(werk_s, "git", args).map(|s| s.trim().to_string());
@@ -436,6 +436,22 @@ pub fn land_bundle_gate(werk_s: &str) -> Result<(), (&'static str, String)> {
         let rel = crate_rel_dir(Path::new(werk_s), &e.name);
         let toml = fs::read_to_string(Path::new(werk_s).join(&rel).join("Cargo.toml")).unwrap_or_default();
         let hits = moved_under(&changed, &build_inputs(&rel, &toml));
+        if !hits.is_empty() {
+            moved.push(format!("{} ({})", e.name, hits.join(", ")));
+        }
+    }
+    // TS units: the package whose package.json names it, found by structure
+    let pkgs = git(&["ls-files", "*package.json"]).unwrap_or_default();
+    for e in entries.iter().filter(|e| e.kind == "ts") {
+        let dir = pkgs.lines().find(|pj| {
+            fs::read_to_string(Path::new(werk_s).join(pj)).unwrap_or_default().lines()
+                .find_map(|l| l.trim().strip_prefix("\"name\"").and_then(|r| r.split('"').nth(1)).map(String::from))
+                .as_deref() == Some(e.name.as_str())
+        }).map(|pj| pj.trim_end_matches("package.json").trim_end_matches('/').to_string());
+        let Some(dir) = dir else {
+            return Err(("main-moved", format!("bundle unit {} names no package in this werk", e.name)));
+        };
+        let hits = moved_under(&changed, &[dir]);
         if !hits.is_empty() {
             moved.push(format!("{} ({})", e.name, hits.join(", ")));
         }

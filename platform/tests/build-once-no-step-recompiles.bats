@@ -38,7 +38,7 @@ setup() {
   run grep -c '"werk-build",' "$ROOT/platform/services/werk-deploy/src/lib.rs"
   [ "$output" = "0" ] || { echo "werk-build calls in werk-deploy: $output"; return 1; }
   run grep -c 'head_bundle(werk_s)\|head_bundle(&werk_s)' "$ROOT/platform/services/werk-deploy/src/lib.rs"
-  [ "$output" = "2" ] || { echo "bundle reads in werk-deploy (demo + prod): $output"; return 1; }
+  [ "$output" = "3" ] || { echo "bundle reads in werk-deploy (demo, prod crates, prod TS): $output"; return 1; }
 }
 
 @test "AC2: env-up uses a bundled service as built, refuses a changed one, and refuses no bundle in a run" {
