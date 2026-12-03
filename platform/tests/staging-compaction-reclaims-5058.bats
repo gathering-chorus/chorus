@@ -11,7 +11,8 @@
 # store is compacted once, after the land.
 # Measured 2026-12-03 06:41 on Fuseki 6.0.0: one load 195 MB, ten loads 531 MB, compacted 195 MB.
 # NEGATIVE PROOF: the same ten loads without the compaction stay over the limit.
-# The server is started with a bounded life (alarm), so the test never has to stop it.
+# The server is started with a bounded life (alarm, 40 s; a test needs ~15 s), so the test
+# never has to stop it; bats waits for it, so the bound is also the suite's time.
 
 FUSEKI_HOME="${FUSEKI_HOME:-$(ls -d /opt/homebrew/Cellar/fuseki/*/libexec 2>/dev/null | tail -1)}"
 JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home}"
@@ -22,7 +23,7 @@ setup() {
   P=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
   URL="http://localhost:$P"
   (cd "$T" && JAVA_HOME="$JAVA_HOME" FUSEKI_BASE="$T/base" FUSEKI_HOME="$FUSEKI_HOME" \
-    perl -e 'alarm shift; exec @ARGV' 120 "$FUSEKI_HOME/fuseki-server" --port "$P" --update --tdb2 --loc "$T/db" /stg >"$T/log" 2>&1 &)
+    perl -e 'alarm shift; exec @ARGV' 40 "$FUSEKI_HOME/fuseki-server" --port "$P" --update --tdb2 --loc "$T/db" /stg >"$T/log" 2>&1 3>&- &)
   for _ in $(seq 60); do curl -sf -o /dev/null "$URL/\$/ping" && break; sleep 0.5; done
   curl -sf -o /dev/null "$URL/\$/ping" || { cat "$T/log"; return 1; }
   python3 -c 'for i in range(50000): print(f"<urn:s{i}> <urn:p> \"value {i} padding padding padding\" .")' > "$T/d.nt"
