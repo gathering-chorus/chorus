@@ -99,6 +99,9 @@ fn main() {
         let prod_api = std::env::var("STAGING_PROD_API").unwrap_or_else(|_| "http://localhost:3360".into());
         let r = match args.get(2).map(String::as_str) {
             Some("copy") => athena_deploy::staging::copy(&base, &prod, &stg, &manifest),
+            // #5058 — compaction alone: the one-time reclaim of the live store after the
+            // land, and the AC1 suite against a real Fuseki
+            Some("compact") => athena_deploy::staging::compact(&base, &prod, &stg),
             Some("publish") => athena_deploy::staging::publish(&base, &prod, &stg, &manifest),
             Some("rollback") => athena_deploy::staging::rollback(&base, &prod, &manifest),
             // #4578 — the end of an Athena run: staging back on the installed athena-make
@@ -107,7 +110,7 @@ fn main() {
                 let make = std::env::var("ATHENA_MAKE_BIN").unwrap_or_else(|_| format!("{}/.chorus/bin/athena-make", std::env::var("HOME").unwrap_or_default()));
                 athena_deploy::staging::audit(&base, &prod, &stg, &manifest, &prod_api, &make)
             }
-            _ => { eprintln!("usage: athena-deploy staging copy|audit|publish|rollback|release"); std::process::exit(2); }
+            _ => { eprintln!("usage: athena-deploy staging copy|compact|audit|publish|rollback|release"); std::process::exit(2); }
         };
         match r {
             Ok(s) => { println!("{s}"); std::process::exit(0); }

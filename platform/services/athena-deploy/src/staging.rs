@@ -215,6 +215,11 @@ pub fn copy(base: &str, prod: &str, staging: &str, manifest_path: &str) -> Resul
         lines.push(manifest_line(g, count, hash));
     }
     let _ = std::fs::remove_file(&tmp);
+    // #5058 — TDB2 never frees what a PUT replaced: every copy left a whole model behind
+    // (staging 384 GB on 2026-12-01, a few hundred MB of live rows). Compact before the
+    // manifest and the stamp are written, so a failed compaction never leaves a copy
+    // stamped as this run's (Wren 07:34, gate-code run 1).
+    let compacted = compact(base, prod, staging)?;
     std::fs::write(manifest_path, lines.join("\n") + "\n").map_err(|e| format!("{manifest_path}: {e}"))?;
     // #4536 — the copy names the run that made it, so that run's card deploy can
     // reuse it (never a second copy of a prod that moved meanwhile).
@@ -224,7 +229,98 @@ pub fn copy(base: &str, prod: &str, staging: &str, manifest_path: &str) -> Resul
         None => { let _ = std::fs::remove_file(&stamp); }
     }
     let total: usize = parse_manifest(&lines.join("\n")).iter().map(|(_, n, _)| n).sum();
-    Ok(format!("staging copy: {} graphs, {} triples, counts equal prod; manifest {}", lines.len(), total, manifest_path))
+    Ok(format!("staging copy: {} graphs, {} triples, counts equal prod; manifest {}; {}", lines.len(), total, manifest_path, compacted))
+}
+
+/// #5058 — Fuseki's compaction of one dataset, dropping the old generation
+/// (without `deleteOld` the old Data-NNNN stays on disk and nothing is freed).
+pub fn compact_url(base: &str, ds: &str) -> String {
+    format!("{base}/$/compact/{ds}?deleteOld=true")
+}
+
+/// #5058 — compaction is a write to the store: only staging, never prod. Pure.
+pub fn compact_guard(staging: &str, prod: &str) -> Result<(), String> {
+    if staging.trim().is_empty() || staging == prod {
+        return Err(format!("staging-is-prod: refusing to compact /{prod}"));
+    }
+    Ok(())
+}
+
+/// #5058 — the task id Fuseki answers a compaction with (`{"taskId": "7", ...}`). Pure.
+pub fn task_id(body: &str) -> Option<String> {
+    let at = body.find("\"taskId\"")?;
+    let rest = &body[at + 8..];
+    let rest = rest[rest.find(':')? + 1..].trim_start().trim_start_matches('"');
+    let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// #5058 — one poll of `/$/tasks/<id>`: None while it runs (no `finished`), else
+/// whether it succeeded. A task that finished without `"success": true` failed. Pure.
+pub fn task_outcome(body: &str) -> Option<bool> {
+    if !body.contains("\"finished\"") {
+        return None;
+    }
+    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    Some(compact.contains("\"success\":true"))
+}
+
+/// #5058 — the compactions Fuseki is still running, from `GET /$/tasks` (a list of
+/// task objects; a running one has no `finished`). Pure.
+pub fn running_compactions(list: &str) -> Vec<String> {
+    list.split('{').skip(1)
+        .filter(|o| o.contains("\"Compact\"") && !o.contains("\"finished\""))
+        .filter_map(|o| task_id(&format!("{{{o}")))
+        .collect()
+}
+
+/// #5058 — compact staging and wait for Fuseki's task to finish. The athena pipeline
+/// runs on the `werk` queue (one run at a time), so no other run is using staging here.
+pub fn compact(base: &str, prod: &str, staging: &str) -> Result<String, String> {
+    let limit = std::time::Duration::from_secs(
+        std::env::var("STAGING_COMPACT_WAIT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(3600));
+    compact_polling(base, prod, staging, std::time::Duration::from_secs(5), limit)
+}
+
+/// #5058 — `compact` with its poll interval and limit named (the tests poll at once).
+pub fn compact_polling(base: &str, prod: &str, staging: &str, every: std::time::Duration,
+                       limit: std::time::Duration) -> Result<String, String> {
+    compact_guard(staging, prod)?;
+    let started = std::time::Instant::now();
+    // A compaction an earlier run timed out on still holds the store: wait for it to
+    // finish before asking for another, never stack a second one on top (gate-code run 1).
+    let (list, c) = curl(&[&format!("{base}/$/tasks")])?;
+    if c != "200" {
+        return Err(format!("compact-tasks-http-{c}"));
+    }
+    for id in running_compactions(&list) {
+        wait_task(base, &id, started, every, limit)?;
+    }
+    let (body, code) = curl(&["-X", "POST", &compact_url(base, staging)])?;
+    if code != "200" {
+        return Err(format!("compact-http-{code}"));
+    }
+    let id = task_id(&body).ok_or_else(|| format!("compact: no taskId in Fuseki's answer: {}", body.trim()))?;
+    wait_task(base, &id, started, every, limit)?;
+    Ok(format!("staging compacted in {}s (task {id})", started.elapsed().as_secs()))
+}
+
+/// #5058 — poll one compaction task until it finishes; Err if it failed or is still
+/// running at the limit.
+fn wait_task(base: &str, id: &str, started: std::time::Instant, every: std::time::Duration,
+             limit: std::time::Duration) -> Result<(), String> {
+    loop {
+        let (t, c) = curl(&[&format!("{base}/$/tasks/{id}")])?;
+        if c != "200" {
+            return Err(format!("compact-task-http-{c}"));
+        }
+        match task_outcome(&t) {
+            Some(true) => return Ok(()),
+            Some(false) => return Err(format!("compact task {id} failed: {}", t.trim())),
+            None if started.elapsed() > limit => return Err(format!("compact task {id} still running after {}s", limit.as_secs())),
+            None => std::thread::sleep(every),
+        }
+    }
 }
 
 
@@ -487,6 +583,145 @@ pub fn rollback(base: &str, prod: &str, manifest_path: &str) -> Result<String, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // #5058 AC1/AC2 — compaction after every copy
+    #[test]
+    fn compact_drops_the_old_generation() {
+        assert_eq!(compact_url("http://fuseki.test:9", "staging"), "http://fuseki.test:9/$/compact/staging?deleteOld=true");
+    }
+
+    #[test]
+    fn negative_proof_compact_refuses_prod() {
+        assert!(compact_guard("pods", "pods").unwrap_err().contains("staging-is-prod"));
+        assert!(compact_guard("", "pods").is_err());
+        assert!(compact_guard("staging", "pods").is_ok());
+    }
+
+    #[test]
+    fn reads_the_task_id_fuseki_answers() {
+        assert_eq!(task_id(r#"{ "taskId" : "7" , "requestId" : 12 }"#).as_deref(), Some("7"));
+        assert_eq!(task_id(r#"{"taskId":12}"#).as_deref(), Some("12"));
+        assert_eq!(task_id("<html>401</html>"), None);
+    }
+
+    #[test]
+    fn a_task_is_running_until_finished_and_failed_unless_success() {
+        assert_eq!(task_outcome(r#"{ "task" : "Compact" , "taskId" : "7" , "started" : "x" }"#), None);
+        assert_eq!(task_outcome(r#"{ "taskId" : "7" , "finished" : "y" , "success" : true }"#), Some(true));
+        // negative proof: finished without success is a failure, never a pass
+        assert_eq!(task_outcome(r#"{ "taskId" : "7" , "finished" : "y" , "success" : false }"#), Some(false));
+        assert_eq!(task_outcome(r#"{ "taskId" : "7" , "finished" : "y" }"#), Some(false));
+    }
+
+    /// A Fuseki stand-in on a local port: answers each request with the next of `replies`
+    /// and records the request lines it saw.
+    fn fuseki_stub(replies: Vec<&'static str>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for body in replies {
+                let (mut s, _) = l.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                let mut h = String::new();
+                while r.read_line(&mut h).unwrap() > 2 { h.clear(); }
+                tx.send(line.trim().to_string()).unwrap();
+                write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        (base, rx)
+    }
+
+    #[test]
+    fn compaction_posts_delete_old_and_waits_for_the_task() {
+        let (base, seen) = fuseki_stub(vec!["[ ]", r#"{ "taskId" : "7" }"#, r#"{ "taskId" : "7" , "started" : "a" }"#,
+                                            r#"{ "taskId" : "7" , "finished" : "b" , "success" : true }"#]);
+        let out = compact_polling(&base, "pods", "staging", std::time::Duration::ZERO, std::time::Duration::from_secs(30)).unwrap();
+        assert!(out.contains("staging compacted"), "{out}");
+        let lines: Vec<String> = seen.try_iter().collect();
+        assert_eq!(lines, vec!["GET /$/tasks HTTP/1.1", "POST /$/compact/staging?deleteOld=true HTTP/1.1", "GET /$/tasks/7 HTTP/1.1", "GET /$/tasks/7 HTTP/1.1"]);
+    }
+
+    #[test]
+    fn a_staging_copy_ends_by_compacting_staging() {
+        let nt = "<https://x/a> <https://x/p> \"1\" .\n";
+        let (base, seen) = fuseki_stub(vec![
+            "{}",                                    // staging exists
+            "g\nurn:chorus:domains:x\n",              // prod's graphs
+            "g\n",                                   // staging's graphs (none stale)
+            nt, "", nt,                              // export, load, read back
+            "[ ]",                                   // no compaction left running
+            r#"{ "taskId" : "3" }"#,                  // the compaction
+            r#"{ "taskId" : "3" , "finished" : "b" , "success" : true }"#,
+        ]);
+        let dir = std::env::temp_dir().join(format!("stg-5058-{}", std::process::id()));
+        let out = copy(&base, "pods", "staging", dir.join("manifest.tsv").to_str().unwrap()).unwrap();
+        assert!(out.contains("staging compacted"), "{out}");
+        let lines: Vec<String> = seen.try_iter().collect();
+        assert_eq!(lines[7], "POST /$/compact/staging?deleteOld=true HTTP/1.1", "{lines:?}");
+        assert_eq!(lines.len(), 9, "{lines:?}");
+        assert!(dir.join("manifest.tsv").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn negative_proof_a_failed_compaction_leaves_no_manifest_and_no_stamp() {
+        let nt = "<https://x/a> <https://x/p> \"1\" .\n";
+        let (base, _seen) = fuseki_stub(vec![
+            "{}", "g\nurn:chorus:domains:x\n", "g\n", nt, "", nt,
+            "[ ]", r#"{ "taskId" : "4" }"#,
+            r#"{ "taskId" : "4" , "finished" : "b" , "success" : false }"#,
+        ]);
+        let dir = std::env::temp_dir().join(format!("stg-5058-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join("manifest.tsv");
+        let e = copy(&base, "pods", "staging", manifest.to_str().unwrap()).unwrap_err();
+        assert!(e.contains("compact task 4 failed"), "{e}");
+        assert!(!manifest.exists(), "a failed compaction must not leave a manifest");
+        assert!(!std::path::Path::new(&trace_path(manifest.to_str().unwrap())).exists(), "nor a trace stamp");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_compaction_left_running_is_waited_for_never_stacked() {
+        let (base, seen) = fuseki_stub(vec![
+            r#"[ { "task" : "Compact" , "taskId" : "5" , "started" : "a" } , { "task" : "Backup" , "taskId" : "6" , "started" : "a" } ]"#,
+            r#"{ "task" : "Compact" , "taskId" : "5" , "started" : "a" , "finished" : "b" , "success" : true }"#,
+            r#"{ "taskId" : "7" }"#,
+            r#"{ "taskId" : "7" , "finished" : "c" , "success" : true }"#,
+        ]);
+        compact_polling(&base, "pods", "staging", std::time::Duration::ZERO, std::time::Duration::from_secs(30)).unwrap();
+        let lines: Vec<String> = seen.try_iter().collect();
+        assert_eq!(lines, vec!["GET /$/tasks HTTP/1.1", "GET /$/tasks/5 HTTP/1.1",
+            "POST /$/compact/staging?deleteOld=true HTTP/1.1", "GET /$/tasks/7 HTTP/1.1"],
+            "the POST waits for the running compaction");
+    }
+
+    #[test]
+    fn running_compactions_reads_only_unfinished_compact_tasks() {
+        let list = r#"[ { "task" : "Compact" , "taskId" : "1" , "started" : "a" , "finished" : "b" , "success" : true } ,
+                        { "task" : "Compact" , "taskId" : "2" , "started" : "a" } , { "task" : "Backup" , "taskId" : "3" , "started" : "a" } ]"#;
+        assert_eq!(running_compactions(list), vec!["2"]);
+        assert!(running_compactions("[ ]").is_empty());
+    }
+
+    #[test]
+    fn negative_proof_a_failed_compaction_fails_the_copy_step() {
+        let (base, _seen) = fuseki_stub(vec!["[ ]", r#"{ "taskId" : "8" }"#, r#"{ "taskId" : "8" , "finished" : "b" , "success" : false }"#]);
+        let e = compact_polling(&base, "pods", "staging", std::time::Duration::ZERO, std::time::Duration::from_secs(30)).unwrap_err();
+        assert!(e.contains("compact task 8 failed"), "{e}");
+    }
+
+    #[test]
+    fn a_compaction_still_running_at_the_limit_fails_the_step() {
+        let (base, seen) = fuseki_stub(vec!["[ ]", r#"{ "taskId" : "9" }"#, r#"{ "taskId" : "9" , "started" : "a" }"#]);
+        let e = compact_polling(&base, "pods", "staging", std::time::Duration::ZERO, std::time::Duration::ZERO).unwrap_err();
+        assert!(e.contains("compact task 9 still running after 0s"), "{e}");
+        assert_eq!(seen.try_iter().count(), 3, "the task list, one POST, one poll, then the limit");
+    }
 
 
     fn h(v: &[(&str, &str)]) -> Vec<(String, String)> { v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
