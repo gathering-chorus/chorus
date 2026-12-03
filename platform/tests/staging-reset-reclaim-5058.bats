@@ -10,7 +10,7 @@
 # (df 172 GiB free). NEGATIVE PROOF: today's store fails both checks (one generation, but
 # hundreds of GB), so this test is red until a compaction has run.
 
-STAGING="${STAGING_DB_DIR:-$HOME/.gathering/data/databases/staging}"
+STAGING="${STAGING_DB_DIR:-${CHORUS_OWNER_HOME:-$HOME}/.gathering/data/databases/staging}"   # the nightly runs as the owner
 LIMIT_GB="${STAGING_LIMIT_GB:-20}"
 
 @test "AC1: staging holds one generation, under the limit" {

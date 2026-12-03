@@ -618,6 +618,25 @@ mod tests {
     }
 
     #[test]
+    fn a_staging_copy_ends_by_compacting_staging() {
+        let nt = "<https://x/a> <https://x/p> \"1\" .\n";
+        let (base, seen) = fuseki_stub(vec![
+            "{}",                                    // staging exists
+            "g\nurn:chorus:domains:x\n",              // prod's graphs
+            "g\n",                                   // staging's graphs (none stale)
+            nt, "", nt,                              // export, load, read back
+            r#"{ "taskId" : "3" }"#,                  // the compaction
+            r#"{ "taskId" : "3" , "finished" : "b" , "success" : true }"#,
+        ]);
+        let dir = std::env::temp_dir().join(format!("stg-5058-{}", std::process::id()));
+        let out = copy(&base, "pods", "staging", dir.join("manifest.tsv").to_str().unwrap()).unwrap();
+        assert!(out.contains("staging compacted"), "{out}");
+        let lines: Vec<String> = seen.try_iter().collect();
+        assert_eq!(lines[6], "POST /$/compact/staging?deleteOld=true HTTP/1.1", "{lines:?}");
+        assert_eq!(lines.len(), 8, "{lines:?}");
+    }
+
+    #[test]
     fn negative_proof_a_failed_compaction_fails_the_copy_step() {
         let (base, _seen) = fuseki_stub(vec![r#"{ "taskId" : "8" }"#, r#"{ "taskId" : "8" , "finished" : "b" , "success" : false }"#]);
         let e = compact_polling(&base, "pods", "staging", std::time::Duration::ZERO, std::time::Duration::from_secs(30)).unwrap_err();
