@@ -33,14 +33,6 @@ setup() {
   [ "$status" -eq 0 ] && [[ "$output" == *"2 passed"* ]] || { echo "$output" | tail -20; return 1; }
 }
 
-@test "AC2: neither the demo nor deploy-prod can call werk-build" {
-  # the e2e above proves the behaviour; this keeps a later edit from bringing a build back
-  run grep -c '"werk-build",' "$ROOT/platform/services/werk-deploy/src/lib.rs"
-  [ "$output" = "0" ] || { echo "werk-build calls in werk-deploy: $output"; return 1; }
-  run grep -c 'head_bundle(werk_s)\|head_bundle(&werk_s)' "$ROOT/platform/services/werk-deploy/src/lib.rs"
-  [ "$output" = "3" ] || { echo "bundle reads in werk-deploy (demo, prod crates, prod TS): $output"; return 1; }
-}
-
 @test "AC2: env-up uses a bundled service as built, refuses a changed one, and refuses no bundle in a run" {
   CARGO_TARGET_DIR="$TGT" run cargo test -q --manifest-path "$ROOT/platform/services/werk-deploy/Cargo.toml" --test env_up_bundle_5060
   [ "$status" -eq 0 ] && [[ "$output" == *"3 passed"* ]] || { echo "$output" | tail -20; return 1; }

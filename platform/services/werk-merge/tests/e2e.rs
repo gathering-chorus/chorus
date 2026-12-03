@@ -655,6 +655,7 @@ fn land_refuses_when_main_moved_under_a_shipped_crate() {
     for (card, peer_file, lands) in [(9501u64, "platform/services/widget/src/main.rs", false),
                                      (9502, "platform/services/shared/x.rs", false),
                                      (9505, "platform/api/src/x.ts", false),
+                                     (9506, "platform/chorus-sdk/src/x.ts", false),
                                      (9503, "README", true)] {
         let (origin, home, werk_base, werk) = scenario("kade", card);
         // main holds the crate before the card forks
@@ -664,7 +665,12 @@ fn land_refuses_when_main_moved_under_a_shipped_crate() {
         fs::write(origin.join("platform/services/widget/src/main.rs"), "fn main(){}\n").unwrap();
         fs::write(origin.join("platform/services/shared/x.rs"), "// v0\n").unwrap();
         fs::create_dir_all(origin.join("platform/api/src")).unwrap();
-        fs::write(origin.join("platform/api/package.json"), "{\n  \"name\": \"chorus-api\"\n}\n").unwrap();
+        // chorus-api links the shared TS lib chorus-sdk by a file: dependency
+        fs::write(origin.join("platform/api/package.json"),
+            "{\n  \"name\": \"chorus-api\",\n  \"dependencies\": { \"chorus-sdk\": \"file:../chorus-sdk\" }\n}\n").unwrap();
+        fs::create_dir_all(origin.join("platform/chorus-sdk/src")).unwrap();
+        fs::write(origin.join("platform/chorus-sdk/package.json"), "{\n  \"name\": \"chorus-sdk\"\n}\n").unwrap();
+        fs::write(origin.join("platform/chorus-sdk/src/x.ts"), "export const s = 0;\n").unwrap();
         fs::write(origin.join("platform/api/src/x.ts"), "export const v = 0;\n").unwrap();
         git(&origin, &["add", "."]);
         git(&origin, &["commit", "-q", "-m", "widget on main"]);

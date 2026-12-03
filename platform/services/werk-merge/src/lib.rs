@@ -37,6 +37,7 @@ include!("../../shared/deploy_credential.rs"); // #4771 AC4
 include!("../../shared/build_bundle.rs"); // #5060 AC3 head_bundle, moved_under
 include!("../../shared/crate_dirs.rs"); // #5060 AC3 crate_rel_dir
 include!("../../shared/crate_bins.rs"); // #5060 AC3 build_inputs
+include!("../../shared/pkg_json.rs"); // #5060 AC3 ts_build_inputs
 
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
@@ -443,15 +444,16 @@ pub fn land_bundle_gate(werk_s: &str) -> Result<(), (&'static str, String)> {
     // TS units: the package whose package.json names it, found by structure
     let pkgs = git(&["ls-files", "*package.json"]).unwrap_or_default();
     for e in entries.iter().filter(|e| e.kind == "ts") {
-        let dir = pkgs.lines().find(|pj| {
-            fs::read_to_string(Path::new(werk_s).join(pj)).unwrap_or_default().lines()
-                .find_map(|l| l.trim().strip_prefix("\"name\"").and_then(|r| r.split('"').nth(1)).map(String::from))
-                .as_deref() == Some(e.name.as_str())
-        }).map(|pj| pj.trim_end_matches("package.json").trim_end_matches('/').to_string());
-        let Some(dir) = dir else {
+        let found = pkgs.lines().find_map(|pj| {
+            let text = fs::read_to_string(Path::new(werk_s).join(pj)).ok()?;
+            (pkg_name(&text).as_deref() == Some(e.name.as_str()))
+                .then(|| (pj.trim_end_matches("package.json").trim_end_matches('/').to_string(), text))
+        });
+        let Some((dir, text)) = found else {
             return Err(("main-moved", format!("bundle unit {} names no package in this werk", e.name)));
         };
-        let hits = moved_under(&changed, &[dir]);
+        // its own dir and every file: dep (a shared TS lib such as chorus-sdk)
+        let hits = moved_under(&changed, &ts_build_inputs(&dir, &text));
         if !hits.is_empty() {
             moved.push(format!("{} ({})", e.name, hits.join(", ")));
         }
@@ -925,5 +927,13 @@ mod moved_under_5060 {
         assert_eq!(moved_under(&v(&["platform/services/shared/x.rs"]), &inputs).len(), 1);
         // NEGATIVE: a sibling whose name only starts the same, and an unrelated file
         assert!(moved_under(&v(&["platform/services/widget-two/src/main.rs", "README"]), &inputs).is_empty());
+    }
+
+    #[test]
+    fn a_ts_packages_inputs_are_its_dir_and_its_file_deps() {
+        let pj = r#"{ "name": "chorus-api", "dependencies": { "chorus-sdk": "file:../chorus-sdk", "zod": "^4" } }"#;
+        assert_eq!(super::ts_build_inputs("platform/api", pj), v(&["platform/api", "platform/chorus-sdk"]));
+        // NEGATIVE: a registry dep is not a repo input
+        assert!(!super::ts_build_inputs("platform/api", pj).iter().any(|p| p.contains("zod")));
     }
 }

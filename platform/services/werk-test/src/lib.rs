@@ -1274,12 +1274,15 @@ pub fn bin_build_plan(name: &str, workspace_bins: &[String], outside_crate: Opti
 /// #5060 AC2 — the bundle unit a suite's build target is, if the commit's bundle
 /// holds it. A target the bundle holds is never rebuilt by the test step: the suite
 /// runs the bundled build. Rust by binary file (`rust/<bin>`) or crate name; a TS
-/// package by its service name, which is the package dir or its last part.
-pub fn bundle_unit_for<'a>(t: &BuildTarget, entries: &'a [BundleEntry]) -> Option<&'a BundleEntry> {
+/// package by its package.json name (`pkg_name_of(dir)`), which is what the bundle
+/// names it by: platform/api is chorus-api, platform/pulse is chorus-messaging.
+pub fn bundle_unit_for<'a>(t: &BuildTarget, entries: &'a [BundleEntry], pkg_name_of: &dyn Fn(&str) -> String)
+    -> Option<&'a BundleEntry> {
+    let pkg = match t { BuildTarget::Package(p) => pkg_name_of(p), _ => String::new() };
     entries.iter().find(|e| match (t, e.kind.as_str()) {
         (BuildTarget::Bin(b), "rust") => e.rel == format!("rust/{}", b),
         (BuildTarget::Crate(c), "rust") => &e.name == c,
-        (BuildTarget::Package(p), "ts") => p == &e.name || p.ends_with(&format!("/{}", e.name)),
+        (BuildTarget::Package(_), "ts") => !pkg.is_empty() && e.name == pkg,
         _ => false,
     })
 }
@@ -2338,6 +2341,7 @@ include!("../../shared/crate_dirs.rs");
 include!("suite_header.rs");
 include!("../../shared/target_seed.rs");
 include!("../../shared/build_bundle.rs"); // #5060
+include!("../../shared/pkg_json.rs"); // #5060 a TS unit's package name
 
 /// #3821 — the diff-scoped TEST plan. Some(units) = scoped (possibly empty:
 /// an asset-only diff runs nothing); None = FULL fallback (unmapped file,

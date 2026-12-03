@@ -34,6 +34,7 @@ include!("../../shared/crate_dirs.rs");
 include!("../../shared/target_seed.rs"); // #4555 built_binary, current_account
 include!("../../shared/build_bundle.rs"); // #5060 head_bundle
 include!("../../shared/crate_bins.rs"); // #5060 crate_binaries_in
+include!("../../shared/pkg_json.rs"); // #5060 package.json reader
 
 // #3092 — per-role demo env lifecycle (env_start / env_deploy / env_stop).
 // Encapsulated in demo_env.rs so the per-service plist/marker logic has ONE
@@ -1031,14 +1032,6 @@ pub fn bundle_dist(bundle: &(String, Vec<BundleEntry>), pkg: &str) -> Option<(St
         .map(|e| (format!("{}/{}", bundle.0, e.rel), e.hash.clone()))
 }
 
-/// The `"name"` in a package dir's package.json ("" when unreadable).
-pub fn package_name_at(dir: &Path) -> String {
-    let text = fs::read_to_string(dir.join("package.json")).unwrap_or_default();
-    text.lines().find_map(|l| {
-        let t = l.trim();
-        t.strip_prefix("\"name\"").and_then(|r| r.split('"').nth(1)).map(String::from)
-    }).unwrap_or_default()
-}
 
 /// #5060 AC4 — place the bundle's dist at `dst` (an APFS clone) and refuse unless the
 /// placed tree's sha256 is the bundle's. `dst` must not exist (the caller set the old
@@ -3261,11 +3254,7 @@ fn deploy_ts_service(
     // #3092 — relative-path hash (werk-build/deploy must produce the SAME hash
     // for byte-identical content even though werk + canonical sit at different
     // absolute paths). Mirrors werk-build's `build_ts_service`.
-    let snapshot_cmd = format!(
-        "cd {} && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1",
-        canonical_dist
-    );
-    let installed_sha = run_env(None, &[], "sh", &["-c", &snapshot_cmd]).map(|o| o.trim().to_string()).unwrap_or_default();
+    let installed_sha = tree_sha(&canonical_dist).unwrap_or_default();
     if installed_sha != built_dist_sha {
         // Bytes don't match what werk-build hashed — cp corrupted something or
         // the source dist mutated mid-copy. Roll back BEFORE kickstart so the
@@ -3568,68 +3557,11 @@ pub fn refresh_stale_wrappers_report(chorus_bin: &str) -> (Vec<String>, Vec<(Str
 /// #3126 — relative-path sha256 of a dist tree (location-independent: werk dist and
 /// canonical dist hash equal for byte-identical content). Mirrors werk-build's dist_sha.
 fn dist_sha(dist_dir: &str) -> R<String> {
-    if !Path::new(dist_dir).is_dir() {
-        return Err(format!("dist not found at {}", dist_dir));
-    }
-    let cmd = format!(
-        "cd {} && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1",
-        dist_dir
-    );
-    let sha = run_env(None, &[], "sh", &["-c", &cmd]).map(|o| o.trim().to_string()).unwrap_or_default();
-    if sha.is_empty() || sha.len() < 32 {
-        return Err(format!("dist hash invalid ({:?}) for {}", sha, dist_dir));
-    }
-    Ok(sha)
+    tree_sha(dist_dir)
 }
 
-/// #3126 — std-only `(dep_name, file_target)` for every `"x":"file:<path>"` dep.
-/// Self-contained per ADR-032 §1 (verbs don't import each other); mirrors
-/// werk-build::extract_file_deps so consumer discovery is identical on both sides.
-fn extract_file_deps(pkg_json: &str) -> Vec<(String, String)> {
-    let tokens = quoted_tokens(pkg_json);
-    let mut out = Vec::new();
-    for i in 0..tokens.len() {
-        if let Some(target) = tokens[i].strip_prefix("file:") {
-            if i > 0 && !tokens[i - 1].is_empty() && !target.is_empty() {
-                out.push((tokens[i - 1].clone(), target.to_string()));
-            }
-        }
-    }
-    out
-}
 
-fn pkg_name(pkg_json: &str) -> Option<String> {
-    let tokens = quoted_tokens(pkg_json);
-    for i in 0..tokens.len() {
-        if tokens[i] == "name" {
-            if let Some(v) = tokens.get(i + 1) {
-                if !v.is_empty() {
-                    return Some(v.clone());
-                }
-            }
-        }
-    }
-    None
-}
 
-fn quoted_tokens(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let (mut in_str, mut cur, mut prev) = (false, String::new(), '\0');
-    for ch in s.chars() {
-        if ch == '"' && prev != '\\' {
-            if in_str {
-                out.push(std::mem::take(&mut cur));
-                in_str = false;
-            } else {
-                in_str = true;
-            }
-        } else if in_str {
-            cur.push(ch);
-        }
-        prev = ch;
-    }
-    out
-}
 
 /// #3126 — a graph-discovered consumer: package name + its dir relative to repo root.
 #[derive(Debug, Clone, PartialEq, Eq)]

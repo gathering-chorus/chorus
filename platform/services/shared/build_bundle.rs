@@ -85,21 +85,25 @@ pub fn signed_cdhash(path: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{} has no cdhash", path))
 }
 
-/// sha256 of a dist tree by relative paths (the scheme werk-build and werk-deploy
-/// already use, so a bundle's dist hash equals the one the build reported).
+/// sha256 of a dist tree by relative paths: one `./path` shasum line per file, sorted,
+/// hashed again. The one implementation (#5060 folded werk-build's two and werk-deploy's
+/// two into this), so a bundle's dist hash is the one the build and the land compute.
+/// Every stage of the pipe must succeed (pipefail): an unreadable file used to fail
+/// `shasum` while the outer hash still printed a digest of the partial list. Paths go
+/// NUL-separated, so a name with a space is hashed, not split.
 pub fn tree_sha(dir: &str) -> Result<String, String> {
     if !std::path::Path::new(dir).is_dir() {
         return Err(format!("dist not found at {}", dir));
     }
     let q = dir.replace('\'', "'\\''");
     let cmd = format!(
-        "cd '{}' && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1",
+        "set -o pipefail; cd '{}' && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1",
         q
     );
-    let o = bundle_sh("sh", &["-c", &cmd])?;
+    let o = bundle_sh("/bin/bash", &["-c", &cmd])?;
     let sha = String::from_utf8_lossy(&o.stdout).trim().to_string();
-    if !o.status.success() || sha.len() < 32 {
-        return Err(format!("dist hash failed for {}", dir));
+    if !o.status.success() || sha.len() != 64 {
+        return Err(format!("dist hash failed for {}: {}", dir, String::from_utf8_lossy(&o.stderr).trim()));
     }
     Ok(sha)
 }

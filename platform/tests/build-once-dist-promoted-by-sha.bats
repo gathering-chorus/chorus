@@ -21,9 +21,9 @@ setup() {
   [ "$status" -eq 0 ] && [[ "$output" == *"1 passed"* ]] || { echo "$output" | tail -20; return 1; }
 }
 
-@test "AC4: a dist is placed only when its sha is the bundle's" {
+@test "AC4: a dist is placed only when its sha is the bundle's, and its hash fails on an unreadable file" {
   CARGO_TARGET_DIR="$TGT" run cargo test -q --manifest-path "$M" --test dist_by_sha_5060
-  [ "$status" -eq 0 ] && [[ "$output" == *"2 passed"* ]] || { echo "$output" | tail -20; return 1; }
+  [ "$status" -eq 0 ] && [[ "$output" == *"4 passed"* ]] || { echo "$output" | tail -20; return 1; }
 }
 
 @test "AC4: main moving under a shipped TS package refuses the land before the merge" {

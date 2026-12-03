@@ -26,7 +26,7 @@ setup() {
   [ "$status" -eq 0 ] && [[ "$output" == *"1 passed"* ]] || { echo "$output" | tail -20; return 1; }
 }
 
-@test "AC3: a change on main counts only under a unit's own inputs" {
+@test "AC3: a change on main counts only under a unit's own inputs, a TS package's file: deps included" {
   CARGO_TARGET_DIR="$TGT" run cargo test -q --manifest-path "$ROOT/platform/services/werk-merge/Cargo.toml" --lib moved_under
-  [ "$status" -eq 0 ] && [[ "$output" == *"1 passed"* ]] || { echo "$output" | tail -20; return 1; }
+  [ "$status" -eq 0 ] && [[ "$output" == *"2 passed"* ]] || { echo "$output" | tail -20; return 1; }
 }

@@ -2288,7 +2288,8 @@ fn from_bundle_or_build(werk: &str, t: &werk_test::BuildTarget,
     bundle: Option<&Result<(String, Vec<werk_test::BundleEntry>), String>>, in_run: bool) -> Result<(), String> {
     match bundle {
         Some(Ok((_, entries))) => {
-            if let Some(e) = werk_test::bundle_unit_for(t, entries) {
+            let pkg_name_of = |p: &str| werk_test::package_name_at(&Path::new(werk).join(p));
+            if let Some(e) = werk_test::bundle_unit_for(t, entries, &pkg_name_of) {
                 let used = match e.kind.as_str() {
                     "rust" => werk_test::built_binary(werk, &werk_test::current_account(), e.rel.trim_start_matches("rust/")),
                     _ => match t { werk_test::BuildTarget::Package(p) => format!("{}/{}/dist", werk, p), _ => String::new() },

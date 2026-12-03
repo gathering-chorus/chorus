@@ -31,3 +31,21 @@ fn negative_a_dist_whose_sha_differs_is_refused_and_removed() {
     assert!(e.contains("refused"), "{e}");
     assert!(!dst.exists(), "the unverified copy is not left in place");
 }
+
+#[test]
+fn negative_an_unreadable_file_fails_the_hash_instead_of_hashing_a_partial_list() {
+    let (d, _) = src("unreadable");
+    let f = d.join("src/sub/b.js");
+    std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    let r = tree_sha(d.join("src").to_str().unwrap());
+    std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    assert!(r.is_err(), "an unreadable dist file must fail the hash, got {:?}", r);
+}
+
+#[test]
+fn a_name_with_a_space_is_hashed_not_split() {
+    let (d, sha) = src("space");
+    std::fs::write(d.join("src/a b.js"), "c\n").unwrap();
+    let with = tree_sha(d.join("src").to_str().unwrap()).expect("hashes");
+    assert_ne!(with, sha, "the spaced file counts");
+}
