@@ -127,13 +127,16 @@ pub fn install_werk_bin(shared: &str, werk: &str, account: &str, bin: &str) -> R
 }
 
 /// #5058 AC4 — run one werk's build and the copy of its binaries under the account's
-/// lock on the shared folder (`<shared>/.werk-build.lock`), so two werks building at
-/// once both succeed and neither copies the other's binary. Returns the result and
-/// the seconds spent waiting for the lock. The lock is released when the job ends,
-/// failed or not.
+/// lock on the shared folder (`<shared>.lock`, beside it: the folder itself must not
+/// exist before the seed, which runs inside the lock), so two werks building at once
+/// both succeed, only one seeds, and neither copies the other's binary. Returns the
+/// result and the seconds spent waiting. The lock is released when the job ends.
 pub fn with_build_lock<T, F: FnOnce() -> Result<T, String>>(shared: &str, job: F) -> Result<(T, f64), String> {
-    std::fs::create_dir_all(shared).map_err(|e| format!("{shared}: {e}"))?;
-    let path = format!("{shared}/.werk-build.lock");
+    let shared = shared.trim_end_matches('/');
+    if let Some(parent) = std::path::Path::new(shared).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let path = format!("{shared}.lock");
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)
         .map_err(|e| format!("{path}: {e}"))?;
     let started = std::time::Instant::now();

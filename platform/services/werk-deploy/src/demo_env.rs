@@ -1016,17 +1016,12 @@ fn wait_for_smoke(url: &str, kind: &SmokeKind, timeout: Duration) -> R<()> {
 // No separate "start vs deploy" boundary needed — re-running env_up is the
 // refresh path. env_down is the destroy path. Two verbs, one lifecycle.
 
-/// #4915 — the folder env_up's Rust build writes to: the one `built_binary` (and so the
-/// plist) reads, the account's own folder in this werk.
-pub fn rust_build_target_dir(werk_root: &str, account: &str) -> String {
-    crate::account_target_dir(werk_root.trim_end_matches('/'), account)
-}
-
-/// #4915 — the cargo call env_up makes for a Rust service: its environment and arguments.
-/// CARGO_TARGET_DIR is the folder the plist reads (see `rust_build_target_dir`).
-pub fn rust_build_command(werk_root: &str, account: &str) -> (Vec<(String, String)>, Vec<String>) {
+/// #4915, #5058 — the cargo call env_up makes for a Rust service: its environment and
+/// arguments. CARGO_TARGET_DIR is the account's shared build folder (`target`); the binary
+/// is then copied into the werk, where `built_binary` (and so the plist) reads it.
+pub fn rust_build_command(target: &str) -> (Vec<(String, String)>, Vec<String>) {
     (
-        vec![("CARGO_TARGET_DIR".to_string(), rust_build_target_dir(werk_root, account))],
+        vec![("CARGO_TARGET_DIR".to_string(), target.to_string())],
         ["build", "--release", "--quiet"].iter().map(|s| s.to_string()).collect(),
     )
 }
@@ -1054,16 +1049,21 @@ pub fn build_service_dist_with(svc: &EnvService, werk_root: &str, role: &str, ac
                 .map(|_| ())
                 .map_err(|e| format!("env_up: npm run build in {} failed: {}", svc_dir, e))
         }
-        ProgramArgsTemplate::Rust { binary: _ } => {
-            // #4915 — build where the plist reads (built_binary): the account's folder in the
-            // werk. Without CARGO_TARGET_DIR the workspace build landed in target/release while
-            // the plist ran target/<account>/release, so a fresh werk's hooks never started.
-            let (envs, args) = rust_build_command(werk_root, account);
+        ProgramArgsTemplate::Rust { ref binary } => {
+            // #4915 — the plist runs built_binary (the account's folder in the werk). #5058 —
+            // cargo builds into the account's shared folder and the binary is copied into the
+            // werk under the folder's lock, so two werks never swap binaries.
+            let target = crate::current_shared_target();
+            let (envs, args) = rust_build_command(&target);
             let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            run(Some(&svc_dir), &envs, "cargo", &args)
-                .map(|_| ())
-                .map_err(|e| format!("env_up: cargo build in {} failed: {}", svc_dir, e))
+            let werk = werk_root.trim_end_matches('/');
+            crate::with_build_lock(&target, || {
+                run(Some(&svc_dir), &envs, "cargo", &args)
+                    .map_err(|e| format!("env_up: cargo build in {} failed: {}", svc_dir, e))?;
+                crate::install_werk_bin(&target, werk, account, binary).map_err(|e| format!("env_up: {e}"))
+            })
+            .map(|(_, waited)| println!("build-lock: env_up {binary} waited {waited:.1}s for {target}"))
         }
         ProgramArgsTemplate::WerkBinBare { ref binary }
         | ProgramArgsTemplate::WerkBin { ref binary, .. } => {
