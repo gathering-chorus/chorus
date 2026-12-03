@@ -146,3 +146,37 @@ pub fn with_build_lock<T, F: FnOnce() -> Result<T, String>>(shared: &str, job: F
     let _ = f.unlock();
     out.map(|v| (v, waited))
 }
+
+/// #5058 — the CARGO_TARGET_DIR for a build in `checkout`: canonical keeps its own
+/// per-account folder (prod's builds, and the seed every werk starts from); every werk
+/// builds into the account's shared folder. `canonical` is CHORUS_HOME. Pure.
+pub fn build_target_for(checkout: &str, canonical: &str, account: &str, shared: &str) -> String {
+    let same = std::path::Path::new(checkout.trim_end_matches('/')) == std::path::Path::new(canonical.trim_end_matches('/'));
+    if same { account_target_dir(canonical.trim_end_matches('/'), account) } else { shared.to_string() }
+}
+
+/// `build_target_for` with this process's account, CHORUS_HOME and shared folder.
+pub fn current_build_target(checkout: &str) -> String {
+    let canonical = std::env::var("CHORUS_HOME")
+        .unwrap_or_else(|_| format!("{}/CascadeProjects/chorus", std::env::var("HOME").unwrap_or_default()));
+    build_target_for(checkout, &canonical, &current_account(), &current_shared_target())
+}
+
+/// #5058 — the binaries a crate builds: each `[[bin]] name`, else the package name when
+/// the crate has a src/main.rs (`has_main`); a lib-only crate builds none. Pure.
+pub fn crate_bin_names(cargo_toml: &str, has_main: bool) -> Vec<String> {
+    let value = |l: &str| l.split_once('=').map(|(_, v)| v.trim().trim_matches('"').to_string());
+    let (mut bins, mut package, mut section) = (Vec::new(), None, String::new());
+    for l in cargo_toml.lines().map(str::trim) {
+        if l.starts_with('[') { section = l.to_string(); continue; }
+        if l.starts_with("name") && l[4..].trim_start().starts_with('=') {
+            match section.as_str() {
+                "[[bin]]" => bins.extend(value(l)),
+                "[package]" => package = value(l),
+                _ => {}
+            }
+        }
+    }
+    if bins.is_empty() && has_main { bins.extend(package); }
+    bins
+}

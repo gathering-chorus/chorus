@@ -1053,7 +1053,7 @@ pub fn build_service_dist_with(svc: &EnvService, werk_root: &str, role: &str, ac
             // #4915 — the plist runs built_binary (the account's folder in the werk). #5058 —
             // cargo builds into the account's shared folder and the binary is copied into the
             // werk under the folder's lock, so two werks never swap binaries.
-            let target = crate::current_shared_target();
+            let target = crate::current_build_target(werk_root);
             let (envs, args) = rust_build_command(&target);
             let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             let args: Vec<&str> = args.iter().map(String::as_str).collect();

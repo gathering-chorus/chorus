@@ -44,3 +44,21 @@ fn negative_proof_a_werk_never_keeps_another_werks_binary() {
     assert!(e.contains("werk-test"), "{e}");
     assert!(!PathBuf::from(&stale).exists(), "the stale binary is removed, never run");
 }
+
+#[test]
+fn canonical_keeps_its_own_folder_and_every_werk_uses_the_shared_one() {
+    use werk_build::build_target_for;
+    assert_eq!(build_target_for("/c", "/c/", "acct", "/s"), "/c/target/acct", "prod builds and the seed stay put");
+    assert_eq!(build_target_for("/w/silas-1", "/c", "acct", "/s"), "/s");
+}
+
+#[test]
+fn a_crates_binaries_come_from_its_manifest() {
+    use werk_build::crate_bin_names;
+    assert_eq!(crate_bin_names("[package]\nname = \"widget\"\n", true), vec!["widget"]);
+    assert_eq!(crate_bin_names("[package]\nname=\"p\"\n[[bin]]\nname = \"a\"\npath=\"x\"\n[[bin]]\nname = \"b\"\n", false), vec!["a", "b"]);
+    assert!(crate_bin_names("[workspace]\nmembers=[]\n", true).is_empty());
+    // negative proof (navigator, 20:51): a lib-only crate (werk-teardown, chorus-oidc) builds no
+    // binary, so none is copied and the build is not failed for a missing one
+    assert!(crate_bin_names("[package]\nname = \"werk-teardown\"\n", false).is_empty());
+}

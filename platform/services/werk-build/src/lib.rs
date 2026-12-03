@@ -507,7 +507,7 @@ fn build_crate(werk_s: &str, crate_name: &str) -> R<String> {
     let account = current_account();
     // #5058 — every werk builds into the account's one shared folder; the binary is then
     // copied into the werk, where built_binary() and the pipeline's PATH slot read it
-    let target = current_shared_target();
+    let target = current_build_target(werk_s);
     let build_signed = format!("{}/platform/scripts/build-signed.sh", werk_s);
     let (cdhash, waited) = with_build_lock(&target, || {
         // #4494 — start from prod's build cache when the shared folder has none; inside
