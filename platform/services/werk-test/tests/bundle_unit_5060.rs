@@ -1,3 +1,6 @@
+// @test-type: unit — the pure bundle lookup; no files, no cargo
+// @domain: builds
+// @card: #5060 · owner: silas
 //! #5060 AC2 — the test step uses the commit's bundled build for a target the bundle
 //! holds, and only for that target. NEGATIVE PROOF: a target the bundle does not hold
 //! (another binary, another crate, a TS unit asked for as rust) is not matched, so it
