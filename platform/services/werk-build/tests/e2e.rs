@@ -162,6 +162,28 @@ fn e2e_build_in_werk() {
         .expect("a docs-only commit still has its bundle");
     assert!(empty.is_empty(), "nothing to ship: {:?}", empty);
 
+    // --- #5060 (demo-gate-code, run 2) — an --only build of a werk is part of the commit:
+    // it writes no bundle. NEGATIVE PROOF: before, an --only that matched nothing pinned an
+    // empty bundle for the commit, the whole build then kept it (one commit, one bundle),
+    // and the demo would ship nothing for a commit that changed a crate.
+    let werk4 = werk_base.join("silas-8004");
+    git(&home, &["worktree", "add", "-q", "-b", "silas/8004", werk4.to_str().unwrap(), "origin/main"]);
+    fs::create_dir_all(werk4.join("platform/services/widget/src")).unwrap();
+    fs::write(werk4.join("platform/services/widget/Cargo.toml"), "[package]\nname=\"widget\"\n").unwrap();
+    commit_file(&werk4, "platform/services/widget/src/main.rs", "fn main(){}\n");
+    let head4 = String::from_utf8(Command::new("git").args(["-C", werk4.to_str().unwrap(), "rev-parse", "HEAD"])
+        .output().unwrap().stdout).unwrap().trim().to_string();
+    let bdir4 = werk_build::bundle_dir(werk4.to_str().unwrap(), &head4);
+    assert_eq!(build(8004, "silas", &home, &werk_base, "werk", &["nomatch".to_string()]).expect("filtered no-op"), "");
+    assert!(!Path::new(&bdir4).exists(), "an --only build that matched nothing wrote a bundle");
+    build(8004, "silas", &home, &werk_base, "werk", &["widget".to_string()]).expect("filtered build");
+    assert!(!Path::new(&bdir4).exists(), "an --only build wrote a bundle");
+    build(8004, "silas", &home, &werk_base, "werk", &[]).expect("whole build");
+    let units4 = werk_build::verify_bundle(&bdir4, &head4).expect("the whole build's bundle");
+    assert_eq!(units4.len(), 1, "the whole build's bundle holds the crate: {:?}", units4);
+    assert!(werk_build::writes_bundle("werk", &[]) && !werk_build::writes_bundle("canonical", &[])
+        && !werk_build::writes_bundle("werk", &["widget".to_string()]));
+
     // --- wrong branch -> refuse ---
     let werk3 = werk_base.join("silas-8003");
     git(&home, &["worktree", "add", "-q", "-b", "wrong/branch", werk3.to_str().unwrap(), "origin/main"]);

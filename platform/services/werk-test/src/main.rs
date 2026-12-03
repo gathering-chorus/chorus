@@ -122,12 +122,10 @@ fn run(args: &[String]) -> Result<i32, String> {
         return r;
     }
     // #4540 — the nightly is the same steps with scope = all, plus notify
-    if let Some(step) = args.first().map(String::as_str) {
-        let all = args.iter().any(|a| a == "--scope=all");
-        if step == "notify" || (all && werk_test::run_dir::STEPS.contains(&step)) {
-            std::env::set_var(werk_test::LANE_ENV, werk_test::lane_name(true));
-            return all_scope::step_all(step, &args[1..], args, &pin_or_handoff);
-        }
+    if takes_all_scope(args) {
+        let step = args[0].as_str();
+        std::env::set_var(werk_test::LANE_ENV, werk_test::lane_name(true));
+        return all_scope::step_all(step, &args[1..], args, &pin_or_handoff);
     }
     // #4540 — the nightly's read-only answers, by name: `last-run`
     // (daily-review), `load-gate` (load-reclassify), `classify` (the row fold).
@@ -729,7 +727,8 @@ fn step_prepare(ctx: &Ctx) -> Result<i32, String> {
     let unbuilt: std::collections::BTreeMap<String, String> = if args.iter().any(|a| a == "--explain") {
         Default::default()
     } else {
-        let m = build_for_suites(&werk, &units);
+        let argv: Vec<String> = std::env::args().skip(1).collect();
+        let m = build_for_suites(&werk, &units, bundle_required(&argv, std::env::var("DAG_RUN_ID").ok().as_deref()));
         for (suite, why) in &m {
             println!("   build FAILED for {}: {} — the suite reports UNMEASURED", suite, why);
             emit_spine("test.build.failed", &role, &card, &trace, &[("message", &format!("{}: {}", suite, why))]);
@@ -2228,9 +2227,25 @@ fn werk_packages(werk: &str) -> Vec<String> {
     out
 }
 
+/// #4540 — a nightly invocation: `notify`, or a step with `--scope=all`. It runs through
+/// all_scope::step_all and never reaches step_prepare's build_for_suites.
+fn takes_all_scope(args: &[String]) -> bool {
+    let Some(step) = args.first().map(String::as_str) else { return false };
+    step == "notify" || (args.iter().any(|a| a == "--scope=all") && werk_test::run_dir::STEPS.contains(&step))
+}
+
+/// #5060 AC2 — whether the test step must find the commit's bundle: in a dagu run
+/// (`DAG_RUN_ID`) of a card's steps. dagu sets DAG_RUN_ID for the 03:00 nightly too, but
+/// the nightly is `--scope=all` (nightly.yaml → cicd-test SCOPE=all): it takes all_scope
+/// and builds as it always has, so it never needs a bundle. A role's local run has no
+/// DAG_RUN_ID and builds as before.
+fn bundle_required(args: &[String], dag_run_id: Option<&str>) -> bool {
+    dag_run_id.is_some_and(|v| !v.trim().is_empty()) && !takes_all_scope(args)
+}
+
 /// #4392 — build, once each, every crate and package the selected bats suites
 /// need, in the werk. Returns the suites whose build failed, with why.
-fn build_for_suites(werk: &str, units: &[werk_test::TestUnit]) -> std::collections::BTreeMap<String, String> {
+fn build_for_suites(werk: &str, units: &[werk_test::TestUnit], in_run: bool) -> std::collections::BTreeMap<String, String> {
     let packages = werk_packages(werk);
     let mut needs: Vec<(String, Vec<werk_test::BuildTarget>)> = Vec::new();
     for u in units {
@@ -2242,10 +2257,12 @@ fn build_for_suites(werk: &str, units: &[werk_test::TestUnit]) -> std::collectio
     }
     let mut built: std::collections::BTreeMap<werk_test::BuildTarget, Result<(), String>> = Default::default();
     let mut failed = std::collections::BTreeMap::new();
-    // #5060 AC2 — in a cicd run (dagu sets DAG_RUN_ID) the werk-build step has already
-    // built this commit into its bundle. A target the bundle holds is not rebuilt: the
-    // suite runs that build, checked to be the bundled file. No bundle in a run fails.
-    let in_run = std::env::var("DAG_RUN_ID").is_ok_and(|v| !v.is_empty());
+    // #5060 AC2 — `in_run` is bundle_required: a card's cicd run, whose werk-build step
+    // has already built this commit into its bundle. A target the bundle holds is not
+    // rebuilt: the suite runs that build, checked to be the bundled file. No bundle in a
+    // card's run fails. Only scope=diff reaches here; the nightly (dagu, scope=all) takes
+    // all_scope in run() and never calls this, so a missing bundle cannot fail it
+    // (proven in mod nightly_no_bundle_5060).
     let bundle = if in_run || needs.iter().any(|(_, t)| !t.is_empty()) { Some(werk_test::head_bundle(werk)) } else { None };
     for (suite, targets) in needs {
         for t in targets {
@@ -4847,5 +4864,57 @@ mod silent_passes_4537 {
         assert!(run_clippy_ratchet(ws));
         assert!(run_doc_coherence(ws));
         assert!(werk_test::take_lane_unmeasured().is_empty());
+    }
+}
+
+/// #5060 (demo-gate-code, run 2) — the 03:00 nightly runs under dagu, so DAG_RUN_ID is
+/// set, and it has no werk-build step, so there is no bundle. It must still pass: it is
+/// `--scope=all` (nightly.yaml → cicd-test SCOPE=all), which takes all_scope and builds as
+/// it always has. Only a card's run (scope=diff under dagu) requires the bundle.
+#[cfg(test)]
+mod nightly_no_bundle_5060 {
+    use super::*;
+
+    fn a(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+
+    /// a werk with no git and no bundle, and one suite that runs a binary from target/
+    fn werk_without_a_bundle(tag: &str) -> (String, Vec<TestUnit>) {
+        let d = std::env::temp_dir().join(format!("wt-5060-nobundle-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("platform/tests")).unwrap();
+        std::fs::write(d.join("platform/tests/x.bats"), "@test \"x\" { run \"$ROOT/target/release/wt5060stub\"; }\n").unwrap();
+        (d.to_string_lossy().into_owned(), vec![TestUnit::BatsSuite("platform/tests/x.bats".into())])
+    }
+
+    #[test]
+    fn the_nightly_steps_under_dagu_never_need_a_bundle() {
+        for step in ["scope", "prepare", "run", "report", "verdict"] {
+            let argv = a(&[step, "--scope=all"]);
+            assert!(takes_all_scope(&argv), "{step} --scope=all is the nightly");
+            assert!(!bundle_required(&argv, Some("0358nightly")), "{step} --scope=all must not need a bundle");
+        }
+        assert!(!bundle_required(&a(&["notify"]), Some("0358nightly")));
+    }
+
+    #[test]
+    fn with_no_bundle_a_run_that_does_not_require_one_builds_and_passes() {
+        let (w, units) = werk_without_a_bundle("pass");
+        let failed = build_for_suites(&w, &units, false);
+        assert!(failed.is_empty(), "no bundle, not required: builds as before: {failed:?}");
+    }
+
+    /// NEGATIVE PROOF: a card's run under dagu does require it, and the same werk with no
+    /// bundle then fails its suite instead of building
+    #[test]
+    fn negative_proof_a_card_run_under_dagu_needs_the_bundle_and_fails_without_one() {
+        let card = a(&["prepare", "5060", "silas", "--scope=diff"]);
+        assert!(!takes_all_scope(&card));
+        assert!(bundle_required(&card, Some("0358card")));
+        assert!(!bundle_required(&card, None), "a role's local run builds");
+        assert!(!bundle_required(&card, Some(" ")));
+        let (w, units) = werk_without_a_bundle("fail");
+        let failed = build_for_suites(&w, &units, true);
+        let why = failed.get("platform/tests/x.bats").expect("the suite fails with no bundle");
+        assert!(why.contains("the test step never builds"), "{why}");
     }
 }

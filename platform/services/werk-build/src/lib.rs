@@ -1061,9 +1061,14 @@ pub fn build(card: u64, role: &str, home: &Path, werk_base: &Path, target: &str,
         let reason = if only.is_empty() { "no-build-units" } else { "no-filter-match" };
         jsonl(home, role, card, &trace, "build.skipped", &format!(",\"reason\":\"{}\"", reason));
         // #5060 — a commit with nothing to build still has its (empty) bundle, so the
-        // steps after it find one and know there is nothing to ship.
-        if target == "werk" {
-            let dir = write_commit_bundle(&build_root_s, &[], &[])?;
+        // steps after it find one and know there is nothing to ship. Only a whole build
+        // of the commit writes it: an --only build that matched nothing says nothing
+        // about the commit, and an empty bundle from it would be kept for the commit.
+        if writes_bundle(target, only) {
+            let dir = write_commit_bundle(&build_root_s, &[], &[]).map_err(|e| {
+                jsonl(home, role, card, &trace, "build.refused", &fail_extra("bundle-unwritable"));
+                format!("bundle: {}", e)
+            })?;
             jsonl(home, role, card, &trace, "bundle.written", &format!(",\"dir\":\"{}\",\"units\":0", dir));
         }
         jsonl(home, role, card, &trace, "build.completed", ",\"built\":\"\"");
@@ -1118,8 +1123,9 @@ pub fn build(card: u64, role: &str, home: &Path, werk_base: &Path, target: &str,
     }
 
     // #5060 AC1 — the werk's build is written once as a bundle keyed by its commit;
-    // the steps after it read the bundle and compile nothing.
-    if target == "werk" {
+    // the steps after it read the bundle and compile nothing. An --only build is part
+    // of the commit, so it writes none (a bundle is kept once written for a commit).
+    if writes_bundle(target, only) {
         let dir = write_commit_bundle(&build_root_s, &units, &summary).map_err(|e| {
             jsonl(home, role, card, &trace, "build.refused", &fail_extra("bundle-unwritable"));
             format!("bundle: {}", e)
@@ -1133,6 +1139,13 @@ pub fn build(card: u64, role: &str, home: &Path, werk_base: &Path, target: &str,
         ",\"built\":\"{}\",\"duration_ms\":{},\"units\":{}",
         joined, build_started.elapsed().as_millis(), units.len()));
     Ok(joined)
+}
+
+/// #5060 — only a whole build of the werk writes the commit's bundle. A canonical build
+/// is prod's, and an `--only` build covers part of the commit: a bundle from it would be
+/// kept for the commit (write_bundle keeps the first) and ship too little.
+pub fn writes_bundle(target: &str, only: &[String]) -> bool {
+    target == "werk" && only.is_empty()
 }
 
 /// #5060 AC1 — the shipped units this build produced (Rust binaries, TS dists),
