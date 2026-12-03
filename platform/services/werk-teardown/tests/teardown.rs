@@ -284,3 +284,49 @@ fn non_generated_dirty_parses_porcelain() {
     assert!(non_generated_dirty("").is_empty());
     assert!(GENERATED_FILES.is_empty(), "the excuse list stays empty; ignore at the source instead");
 }
+
+// #5058 AC4 — the land clears the werk's build folder. target/ is gitignored, so it never
+// dirties a werk, and the worktree remove takes it with the werk: a landed card leaves no
+// build output behind. NEGATIVE PROOF: a refused teardown (real dirt) leaves target/ in
+// place, and the same check sees it.
+fn werk_with_build_output(home: &Path, base: &Path, card: u64) -> PathBuf {
+    fs::write(home.join(".gitignore"), "target/\n").unwrap();
+    git(home, &["add", "-A"]);
+    git(home, &["commit", "-m", "ignore target"]);
+    git(home, &["push", "origin", "main"]);
+    let werk = add_werk(home, base, "silas", card);
+    let deps = werk.join("target/acct/release/deps");
+    fs::create_dir_all(&deps).unwrap();
+    fs::write(deps.join("libbig.rlib"), vec![7u8; 1 << 20]).unwrap();
+    werk
+}
+
+#[test]
+fn land_clears_the_werks_build_folder() {
+    let (_origin, home) = scenario();
+    let base = tmp("base");
+    let werk = werk_with_build_output(&home, &base, 5058);
+    fs::write(home.join("squash.txt"), "sq").unwrap();
+    git(&home, &["add", "-A"]);
+    git(&home, &["commit", "-m", "#5058 (silas) (#1)"]);
+    git(&home, &["push", "origin", "main"]);
+
+    let mut events = Vec::new();
+    let res = teardown_werk(&home, &base, "silas", 5058, &mut collect_emit(&mut events));
+    assert_eq!(res, Ok(Teardown::Removed));
+    assert!(!werk.join("target").exists(), "the landed werk's build folder must be gone");
+}
+
+#[test]
+fn negative_proof_a_refused_teardown_leaves_the_build_folder() {
+    let (_origin, home) = scenario();
+    let base = tmp("base");
+    let werk = werk_with_build_output(&home, &base, 5059);
+    fs::write(werk.join("uncommitted.txt"), "precious").unwrap();
+
+    let mut events = Vec::new();
+    let res = teardown_werk(&home, &base, "silas", 5059, &mut collect_emit(&mut events));
+    assert!(matches!(res, Err(TeardownError::Dirty(_))), "got {:?}", res);
+    assert!(werk.join("target/acct/release/deps/libbig.rlib").exists(),
+        "the check must see a build folder that was not cleared");
+}

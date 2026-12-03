@@ -204,8 +204,6 @@ fn run_in_path(base: &Path, card: &str, registry_rows: &[String], patch_status: 
     let door = format!("http://127.0.0.1:{}", port);
     let mut cmd = Command::new(bin.unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_werk-test"))));
     cmd.env_remove("WERK_TEST_STALE_SLOT_SKIPPED"); // the outer run's hand-off flag must not leak in (#4592 run 1)
-    // #5058 — the account's shared build folder, here the fixture's own (never the real HOME's)
-    cmd.env("CHORUS_CARGO_TARGET", base.join("shared-target"));
     for (k, v) in extra {
         cmd.env(k, v);
     }
@@ -421,9 +419,10 @@ fn row_lock_a_build_lock_held_past_the_cap_is_unmeasured_and_names_the_holder() 
     let holder = std::sync::Mutex::new(None::<std::process::Child>);
     let r = run_fixture_full("rl", "91014", &crate_files(FX_LIB), &[crate_row()], &["cargo"],
         &[("WERK_TEST_LOCK_CAP", "2".to_string())], None, |werk| {
-            // #5058 — a werk builds in the account's shared folder (the fixture's, see run_in_path),
-            // so that is where cargo's lock is
-            let d = werk.parent().unwrap().join("shared-target").join("debug");
+            // #4772 — werk-test builds in this account's own folder, so that is where the lock is
+            let me = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout).unwrap();
+            // #4555 — one workspace: the werk's own folder for this account
+            let d = werk.join("target").join(me.trim()).join("debug");
             std::fs::create_dir_all(&d).unwrap();
             let child = Command::new("sh").arg("-c").arg("exec 9>>.cargo-lock; sleep 60").current_dir(&d).spawn().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(300));

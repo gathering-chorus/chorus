@@ -366,7 +366,7 @@ fn leg_coverage(ctx: &Ctx) -> Vec<SuiteRow> {
             let mut c = Command::new("cargo");
             // #4555 — coverage builds with other flags: its own folder, so it never
             // throws away the workspace's release and test builds
-            let cov = format!("{}-cov", werk_test::current_build_target(&ctx.root));
+            let cov = format!("{}-cov", werk_test::account_target_dir(&ctx.root, &werk_test::current_account()));
             c.args(["llvm-cov", "--summary-only", "--json"]).env("CARGO_TARGET_DIR", &cov).current_dir(&dir);
             let (rc, out) = run_capped(c, cap);
             let sj = format!("{}/llvm-cov-summary.json", dir);

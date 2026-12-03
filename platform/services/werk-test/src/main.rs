@@ -2276,11 +2276,6 @@ fn workspace_bins(werk: &str) -> Vec<String> {
     }).clone()
 }
 
-/// #5058 — is `target` the account's shared folder (a werk's build), not canonical's own?
-fn target_is_shared(werk: &str, target: &str) -> bool {
-    target != werk_test::account_target_dir(werk.trim_end_matches('/'), &werk_test::current_account())
-}
-
 fn build_one(werk: &str, t: &werk_test::BuildTarget) -> Result<(), String> {
     match t {
         werk_test::BuildTarget::Crate(c) => {
@@ -2290,24 +2285,14 @@ fn build_one(werk: &str, t: &werk_test::BuildTarget) -> Result<(), String> {
                 return Err(format!("no crate at {}", rel));
             }
             println!("   build: cargo build --release in {} (a selected suite runs it)", rel);
-            // #5058 — the account's shared folder; the crate's binaries are copied into the
-            // werk (built_binary), under the folder's lock
-            let target = werk_test::current_build_target(werk);
-            let bins = werk_test::crate_bin_names(&std::fs::read_to_string(format!("{}/Cargo.toml", dir)).unwrap_or_default(),
-                                                  Path::new(&format!("{}/src/main.rs", dir)).is_file());
-            werk_test::with_build_lock(&target, || {
-                let ok = Command::new("cargo").args(["build", "--release", "--quiet"]).env("CARGO_TARGET_DIR", &target).current_dir(&dir)
-                    .status().map(|s| s.success()).unwrap_or(false);
-                if !ok { return Err(format!("cargo build --release failed in {}", rel)); }
-                if target_is_shared(werk, &target) {
-                    for b in &bins { werk_test::install_werk_bin(&target, werk, &werk_test::current_account(), b)?; }
-                }
-                Ok(())
-            }).map(|_| ())
+            let target = werk_test::account_target_dir(werk, &werk_test::current_account());
+            let ok = Command::new("cargo").args(["build", "--release", "--quiet"]).env("CARGO_TARGET_DIR", &target).current_dir(&dir)
+                .status().map(|s| s.success()).unwrap_or(false);
+            if ok { Ok(()) } else { Err(format!("cargo build --release failed in {}", rel)) }
         }
         werk_test::BuildTarget::Bin(b) => {
-            // #4555, #5058 — the workspace builds the binary into the account's shared folder
-            let target = werk_test::current_build_target(werk);
+            // #4555 — the workspace builds the binary into this account's folder
+            let target = werk_test::account_target_dir(werk, &werk_test::current_account());
             let outside = format!("{}/platform/services/{}", werk, b);
             let outside = Path::new(&format!("{}/Cargo.toml", outside)).is_file().then_some(outside);
             let (dir, args): (String, Vec<&str>) = match werk_test::bin_build_plan(b, &workspace_bins(werk), outside) {
@@ -2319,16 +2304,10 @@ fn build_one(werk: &str, t: &werk_test::BuildTarget) -> Result<(), String> {
                 }
             };
             println!("   build: cargo {} in {} (a selected suite runs it)", args.join(" "), dir);
-            werk_test::with_build_lock(&target, || {
-                let ok = Command::new("cargo").args(&args)
-                    .env("CARGO_TARGET_DIR", &target).current_dir(&dir)
-                    .status().map(|s| s.success()).unwrap_or(false);
-                if !ok { return Err(format!("cargo {} failed in {}", args.join(" "), dir)); }
-                if target_is_shared(werk, &target) {
-                    werk_test::install_werk_bin(&target, werk, &werk_test::current_account(), b)?;
-                }
-                Ok(())
-            }).map(|_| ())
+            let ok = Command::new("cargo").args(&args)
+                .env("CARGO_TARGET_DIR", &target).current_dir(&dir)
+                .status().map(|s| s.success()).unwrap_or(false);
+            if ok { Ok(()) } else { Err(format!("cargo {} failed in {}", args.join(" "), dir)) }
         }
         werk_test::BuildTarget::Package(p) => {
             let dir = format!("{}/{}", werk, p);
@@ -2750,15 +2729,13 @@ fn run_cargo_sel(werk: &str, name: &str, quarantined: &[&str], exclude_bins: &[&
     // #4772 — this account's own build folder: the role's local cargo writes the
     // crate's target/, and a file another account owns cannot be rewritten (EPERM)
     let account = werk_test::current_account();
-    // #4555 — one workspace; #5058 — a werk's lanes build into the account's shared folder
-    let target_dir = werk_test::current_build_target(werk);
+    // #4555 — one workspace: the checkout's folder for this account, shared by every crate
+    let target_dir = werk_test::account_target_dir(werk, &account);
     if Path::new(werk) != Path::new(&canonical) {
         // #4555 — every lane shares this one folder, so seed it once per run: parallel
         // lanes cloning into the one <dst>.seeding side folder would race
         static SEEDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        // #5058 — under the shared folder's lock: another werk may be seeding it too
-        let seeded = SEEDED.get_or_init(|| werk_test::with_build_lock(&target_dir, || Ok(werk_test::seed_account_target(&target_dir, &canonical, &account, "workspace")))
-            .map(|(s, _)| s).unwrap_or_else(|e| format!("seed-failed workspace: {e}")));
+        let seeded = SEEDED.get_or_init(|| werk_test::seed_account_target(&target_dir, &canonical, &account, "workspace"));
         println!("build-cache: {}", seeded);
     }
     if let Err(reason) = nextest_gate(werk) {

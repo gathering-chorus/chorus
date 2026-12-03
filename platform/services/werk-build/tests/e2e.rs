@@ -65,15 +65,12 @@ fn e2e_build_in_werk() {
          [ \"$BUILD_SKIP_INSTALL\" = \"1\" ] || { echo 'build-signed: NOT build-only!' >&2; exit 9; }\n\
          echo \"build-signed: cargo build --release in $1\"\n\
          echo \"build-signed: cdhash=${BS_CDHASH:-DEADBEEF}\"\n\
-         mkdir -p \"$CARGO_TARGET_DIR/release\" && echo built > \"$CARGO_TARGET_DIR/release/$3\"\n\
          exit 0\n",
     );
     write_exec(&bin.join("gh"), "#!/bin/sh\nexit 0\n");
     std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
     let bs_log = tmp("bslog").join("calls");
     std::env::set_var("BS_LOG", bs_log.to_str().unwrap());
-    // #5058 — the account's shared build folder, here a temp one (never the real HOME's)
-    std::env::set_var("CHORUS_CARGO_TARGET", tmp("cargo-target").to_str().unwrap());
     std::env::remove_var("CHORUS_TRACE_ID");
 
     // --- real git: origin + home clone + werk base ---
@@ -93,7 +90,6 @@ fn e2e_build_in_werk() {
          [ \"$BUILD_SKIP_INSTALL\" = \"1\" ] || { echo 'build-signed: NOT build-only!' >&2; exit 9; }\n\
          echo \"build-signed: cargo build --release in $1\"\n\
          echo \"build-signed: cdhash=${BS_CDHASH:-DEADBEEF}\"\n\
-         mkdir -p \"$CARGO_TARGET_DIR/release\" && echo built > \"$CARGO_TARGET_DIR/release/$3\"\n\
          exit 0\n",
     );
     // Real canonical gitignores runtime dirs (ops/ witness jsonl, target/, node_modules);

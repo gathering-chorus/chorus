@@ -505,27 +505,18 @@ fn build_crate(werk_s: &str, crate_name: &str) -> R<String> {
     // #4555 — one workspace: every crate builds into the checkout's folder for this
     // account; werk-deploy reads built_binary() from the same place.
     let account = current_account();
-    // #5058 — every werk builds into the account's one shared folder; the binary is then
-    // copied into the werk, where built_binary() and the pipeline's PATH slot read it
-    let target = current_build_target(werk_s);
+    let target = account_target_dir(werk_s, &account);
+    // #4494 — start from prod's build cache when this werk has none
+    seed_from_canonical(werk_s, &target, &account);
     let build_signed = format!("{}/platform/scripts/build-signed.sh", werk_s);
-    let (cdhash, waited) = with_build_lock(&target, || {
-        // #4494 — start from prod's build cache when the shared folder has none; inside
-        // the lock, so two cold werks never clone into it at once
-        seed_from_canonical(werk_s, &target, &account);
-        let out = run_in_env(
-            werk_s,
-            &[("BUILD_SKIP_INSTALL", "1"), ("CARGO_TARGET_DIR", target.as_str())],
-            &build_signed,
-            &[&crate_dir, &identifier, &binary],
-        )?;
-        let cdhash = extract_cdhash(&out)
-            .ok_or_else(|| format!("build of {} produced no cdhash (build-signed.sh output had no 'cdhash=' line)", crate_name))?;
-        install_werk_bin(&target, werk_s, &account, &binary)?;
-        Ok(cdhash)
-    })?;
-    println!("build-lock: {crate_name} waited {waited:.1}s for {target}");
-    Ok(cdhash)
+    let out = run_in_env(
+        werk_s,
+        &[("BUILD_SKIP_INSTALL", "1"), ("CARGO_TARGET_DIR", target.as_str())],
+        &build_signed,
+        &[&crate_dir, &identifier, &binary],
+    )?;
+    extract_cdhash(&out)
+        .ok_or_else(|| format!("build of {} produced no cdhash (build-signed.sh output had no 'cdhash=' line)", crate_name))
 }
 
 /// #3132 — resolve a TS package's source dir inside the werk by STRUCTURE: find the
