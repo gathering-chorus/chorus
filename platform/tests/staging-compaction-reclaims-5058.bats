@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # @test-type: integration — a real Fuseki (TDB2) on a temp store and a local port; never the live stores.
-# @domain: builds
+# @domain: persistence
 # @card: #5058
 # @owner: silas
 #

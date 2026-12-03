@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # @test-type: unit — athena-deploy's own compaction tests (cargo, no store, no network).
-# @domain: athena
+# @domain: persistence
 # @card: #5058
 # @owner: silas
 #
