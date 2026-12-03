@@ -84,3 +84,62 @@ pub fn seed_account_target(dst: &str, canonical: &str, account: &str, label: &st
     }
     clone_target(&src, dst, label)
 }
+
+// #5058 AC3 — one build folder per account, outside every checkout: `$HOME/.chorus/cargo-target`
+// (or CHORUS_CARGO_TARGET). A card's werk no longer keeps its own copy of the workspace's
+// build output. Per account still (#4772: cargo cannot rewrite another account's files).
+
+/// The account's shared CARGO_TARGET_DIR. `home` is the account's HOME; `named` is
+/// CHORUS_CARGO_TARGET when set (blank counts as unset). Pure.
+pub fn shared_target_dir(home: &str, named: Option<&str>) -> String {
+    match named.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => n.to_string(),
+        None => format!("{home}/.chorus/cargo-target"),
+    }
+}
+
+/// The shared folder for the account this process runs as.
+pub fn current_shared_target() -> String {
+    shared_target_dir(&std::env::var("HOME").unwrap_or_default(),
+                      std::env::var("CHORUS_CARGO_TARGET").ok().as_deref())
+}
+
+/// #5058 — copy a binary this build made in the shared folder into the werk, where
+/// built_binary() and the pipeline's PATH slot look for it. Whatever the werk held
+/// before is removed first, so a build that made no such binary leaves none behind:
+/// a werk never runs a binary another werk (or an earlier build) put there.
+pub fn install_werk_bin(shared: &str, werk: &str, account: &str, bin: &str) -> Result<String, String> {
+    let to = built_binary(werk, account, bin);
+    let _ = std::fs::remove_file(&to);
+    let from = format!("{shared}/release/{bin}");
+    if !std::path::Path::new(&from).is_file() {
+        return Err(format!("{bin}: this build made no {from}"));
+    }
+    if let Some(dir) = std::path::Path::new(&to).parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    // an APFS clone where it can (no new blocks), a plain copy otherwise
+    let cloned = std::process::Command::new("cp").args(["-c", &from, &to]).status().map(|s| s.success()).unwrap_or(false);
+    if !cloned {
+        std::fs::copy(&from, &to).map_err(|e| format!("{bin}: copy to {to}: {e}"))?;
+    }
+    Ok(to)
+}
+
+/// #5058 AC4 — run one werk's build and the copy of its binaries under the account's
+/// lock on the shared folder (`<shared>/.werk-build.lock`), so two werks building at
+/// once both succeed and neither copies the other's binary. Returns the result and
+/// the seconds spent waiting for the lock. The lock is released when the job ends,
+/// failed or not.
+pub fn with_build_lock<T, F: FnOnce() -> Result<T, String>>(shared: &str, job: F) -> Result<(T, f64), String> {
+    std::fs::create_dir_all(shared).map_err(|e| format!("{shared}: {e}"))?;
+    let path = format!("{shared}/.werk-build.lock");
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)
+        .map_err(|e| format!("{path}: {e}"))?;
+    let started = std::time::Instant::now();
+    f.lock().map_err(|e| format!("{path}: lock: {e}"))?;
+    let waited = started.elapsed().as_secs_f64();
+    let out = job();
+    let _ = f.unlock();
+    out.map(|v| (v, waited))
+}
