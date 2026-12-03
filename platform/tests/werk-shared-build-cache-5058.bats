@@ -17,7 +17,7 @@ load 5058-helpers
 setup() { T="$BATS_TEST_TMPDIR"; command -v cargo >/dev/null || skip "no cargo — UNMEASURED here, not green"; }
 
 @test "AC3: the resolver, the werk copy and the stale-binary guard (werk-build's own tests)" {
-  run cargo test --manifest-path "$ROOT/platform/services/werk-build/Cargo.toml" --test shared_target_5058 --test concurrent_builds_5058
+  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/$(id -un)}" run cargo test --manifest-path "$ROOT/platform/services/werk-build/Cargo.toml" --test shared_target_5058 --test concurrent_builds_5058
   [ "$status" -eq 0 ] || { echo "$output" | tail -20; return 1; }
 }
 

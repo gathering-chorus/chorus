@@ -27,7 +27,7 @@ setup() { T="$BATS_TEST_TMPDIR"; command -v cargo >/dev/null || skip "no cargo â
 }
 
 @test "AC4: the folder lock orders builds and states the wait (werk-build's tests)" {
-  run cargo test --manifest-path "$ROOT/platform/services/werk-build/Cargo.toml" --test concurrent_builds_5058
+  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/$(id -un)}" run cargo test --manifest-path "$ROOT/platform/services/werk-build/Cargo.toml" --test concurrent_builds_5058
   [ "$status" -eq 0 ] || { echo "$output" | tail -20; return 1; }
   [[ "$output" == *"test result: ok. 3 passed"* ]] || return 1
 }
