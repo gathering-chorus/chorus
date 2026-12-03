@@ -34,6 +34,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // out of this crate's private #3495 copy so every verb classifies identically.
 include!("../../shared/failure_class.rs");
 include!("../../shared/deploy_credential.rs"); // #4771 AC4
+include!("../../shared/build_bundle.rs"); // #5060 AC3 head_bundle, moved_under
+include!("../../shared/crate_dirs.rs"); // #5060 AC3 crate_rel_dir
+include!("../../shared/crate_bins.rs"); // #5060 AC3 build_inputs
 
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
@@ -415,6 +418,33 @@ pub fn units_from_files(files: &str) -> String {
 /// Entry: parse the contract args (`werk-merge <card> <role> [--atomic]`, role falls
 /// back to $DEPLOY_ROLE) + env, then run the verb. The accepter (who authorized) comes
 /// from $ACCEPTER — the land sets it; `--atomic` operators set it explicitly.
+/// #5060 AC3 — may this werk's commit land? Its bundle must exist and check, and main
+/// must not have changed any shipped Rust crate's build inputs since the werk forked.
+/// Err((reason, detail)): `no-bundle` or `main-moved`. TS units are AC4's (dist by sha).
+pub fn land_bundle_gate(werk_s: &str) -> Result<(), (&'static str, String)> {
+    let (_, entries) = head_bundle(werk_s).map_err(|e| ("no-bundle", e))?;
+    let git = |args: &[&str]| run_in(werk_s, "git", args).map(|s| s.trim().to_string());
+    let fork = git(&["merge-base", "origin/main", "HEAD"]).map_err(|e| ("main-moved", format!("no fork point with origin/main: {}", e)))?;
+    let changed: Vec<String> = git(&["diff", "--name-only", &format!("{}..origin/main", fork)])
+        .map_err(|e| ("main-moved", format!("cannot diff main since the fork: {}", e)))?
+        .lines().map(String::from).filter(|l| !l.is_empty()).collect();
+    let mut moved = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for e in entries.iter().filter(|e| e.kind == "rust") {
+        if seen.contains(&e.name.as_str()) { continue; }
+        seen.push(&e.name);
+        let rel = crate_rel_dir(Path::new(werk_s), &e.name);
+        let toml = fs::read_to_string(Path::new(werk_s).join(&rel).join("Cargo.toml")).unwrap_or_default();
+        let hits = moved_under(&changed, &build_inputs(&rel, &toml));
+        if !hits.is_empty() {
+            moved.push(format!("{} ({})", e.name, hits.join(", ")));
+        }
+    }
+    if moved.is_empty() { Ok(()) } else {
+        Err(("main-moved", format!("main changed what the bundle built since this werk forked: {}", moved.join("; "))))
+    }
+}
+
 pub fn run_merge() -> R<String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let (card, role, atomic) = parse_merge_args(&args, env::var("DEPLOY_ROLE").ok())?;
@@ -533,6 +563,16 @@ fn merge_steps(card: u64, role: &str, home: &Path, werk_base: &Path, atomic: boo
             &format!(",\"reason\":\"content-on-main\",\"sha\":\"{}\"", main_sha));
         emit_landed_trigger(home, role, card, &trace, &werk_s, &main_sha); // #3517 — self-heal: content-on-main re-triggers deploy
         return Ok(main_sha);
+    }
+
+    // #5060 AC3 — build once, promote: the land ships this commit's bundle. Before the
+    // irreversible merge, refuse when there is no bundle, or when main changed a shipped
+    // unit's build inputs since the werk forked: the bundle is then not a build of what
+    // main holds, and the old answer (rebuild from main at deploy-prod, warn) shipped an
+    // untested binary. Refused here, nothing lands; the card re-runs on current main.
+    if let Err((reason, why)) = land_bundle_gate(&werk_s) {
+        jsonl(home, role, card, &trace, "merge.refused", &fail_extra(reason));
+        return Err(format!("{}: {} — nothing landed; rebase the werk on main and re-run the card (/cw {})", reason, why, card));
     }
 
     // #3476 — PUSH local HEAD to origin BEFORE the by-oid PR-resolve. The #3175
@@ -854,5 +894,20 @@ mod stale_mergeable_3926 {
         for r in ["merge-fail", "not-mergeable", "no-open-pr", "pr-create-fail"] {
             assert!(!should_retry_after_reported_conflict(r, &TreeVerdict::Clean), "{}", r);
         }
+    }
+}
+
+#[cfg(test)]
+mod moved_under_5060 {
+    use super::moved_under;
+    fn v(x: &[&str]) -> Vec<String> { x.iter().map(|s| s.to_string()).collect() }
+
+    #[test]
+    fn moved_under_counts_only_a_units_own_inputs() {
+        let inputs = v(&["platform/services/widget", "platform/services/shared"]);
+        assert_eq!(moved_under(&v(&["platform/services/widget/src/main.rs"]), &inputs), v(&["platform/services/widget/src/main.rs"]));
+        assert_eq!(moved_under(&v(&["platform/services/shared/x.rs"]), &inputs).len(), 1);
+        // NEGATIVE: a sibling whose name only starts the same, and an unrelated file
+        assert!(moved_under(&v(&["platform/services/widget-two/src/main.rs", "README"]), &inputs).is_empty());
     }
 }

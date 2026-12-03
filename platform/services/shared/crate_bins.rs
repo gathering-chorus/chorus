@@ -148,3 +148,30 @@ fn toml_name_value(line: &str) -> Option<String> {
     let end = rest.find('"')?;
     Some(rest[..end].to_string())
 }
+
+/// #4494 — the repo paths a crate's binary is built from: its own directory,
+/// the shared include files, and every `path = "…"` dependency in its
+/// Cargo.toml (resolved against the crate). Pure: the manifest text comes in.
+pub fn build_inputs(crate_rel: &str, cargo_toml: &str) -> Vec<String> {
+    let mut out = vec![crate_rel.to_string(), "platform/services/shared".to_string()];
+    for line in cargo_toml.lines() {
+        let Some(i) = line.find("path") else { continue };
+        let rest = line[i + 4..].trim_start();
+        let Some(rest) = rest.strip_prefix('=') else { continue };
+        let Some(q) = rest.trim_start().strip_prefix('"') else { continue };
+        let Some(end) = q.find('"') else { continue };
+        let mut parts: Vec<&str> = crate_rel.split('/').collect();
+        for seg in q[..end].split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => { parts.pop(); }
+                s => parts.push(s),
+            }
+        }
+        let p = parts.join("/");
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}

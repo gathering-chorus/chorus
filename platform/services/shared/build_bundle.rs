@@ -233,3 +233,17 @@ pub fn write_bundle(checkout: &str, commit: &str, units: &[BuiltUnit]) -> Result
     }
     Ok(dir)
 }
+
+/// #5060 AC3 — the files main changed under a unit's build inputs since the werk forked.
+/// `main_changed` is `git diff --name-only <fork>..origin/main`; `inputs` are repo paths
+/// (a file or a folder). Any hit means the bundle is not a build of what main now holds
+/// for that unit, so the land must not ship it. Pure.
+pub fn moved_under(main_changed: &[String], inputs: &[String]) -> Vec<String> {
+    main_changed.iter()
+        .filter(|f| inputs.iter().any(|i| {
+            let i = i.trim_end_matches('/');
+            f.as_str() == i || f.starts_with(&format!("{}/", i))
+        }))
+        .cloned()
+        .collect()
+}

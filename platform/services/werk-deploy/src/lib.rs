@@ -2097,33 +2097,6 @@ pub use model_scope::{changed_model_sources, is_model_source};
 /// derive which crates changed (merge-base diff — survives the squash-merge: the merge-base
 /// is the stable fork point even after origin/main moves ahead). NOTHING is built from the
 /// werk: prod binaries are structurally a build of main (the merged≠live fix).
-/// #4494 — the repo paths a crate's binary is built from: its own directory,
-/// the shared include files, and every `path = "…"` dependency in its
-/// Cargo.toml (resolved against the crate). Pure: the manifest text comes in.
-pub fn build_inputs(crate_rel: &str, cargo_toml: &str) -> Vec<String> {
-    let mut out = vec![crate_rel.to_string(), "platform/services/shared".to_string()];
-    for line in cargo_toml.lines() {
-        let Some(i) = line.find("path") else { continue };
-        let rest = line[i + 4..].trim_start();
-        let Some(rest) = rest.strip_prefix('=') else { continue };
-        let Some(q) = rest.trim_start().strip_prefix('"') else { continue };
-        let Some(end) = q.find('"') else { continue };
-        let mut parts: Vec<&str> = crate_rel.split('/').collect();
-        for seg in q[..end].split('/') {
-            match seg {
-                "" | "." => {}
-                ".." => { parts.pop(); }
-                s => parts.push(s),
-            }
-        }
-        let p = parts.join("/");
-        if !out.contains(&p) {
-            out.push(p);
-        }
-    }
-    out
-}
-
 /// #4494 — may prod ship the demo's binary? Only when every input has the same
 /// git tree in the card's werk (`werk`) and on main (`main`): then the demo
 /// built exactly what main holds. One differing input — another card moved the
