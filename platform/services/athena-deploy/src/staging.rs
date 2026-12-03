@@ -643,6 +643,14 @@ mod tests {
         assert!(e.contains("compact task 8 failed"), "{e}");
     }
 
+    #[test]
+    fn a_compaction_still_running_at_the_limit_fails_the_step() {
+        let (base, seen) = fuseki_stub(vec![r#"{ "taskId" : "9" }"#, r#"{ "taskId" : "9" , "started" : "a" }"#]);
+        let e = compact_polling(&base, "pods", "staging", std::time::Duration::ZERO, std::time::Duration::ZERO).unwrap_err();
+        assert!(e.contains("compact task 9 still running after 0s"), "{e}");
+        assert_eq!(seen.try_iter().count(), 2, "one POST, one poll, then the limit");
+    }
+
 
     fn h(v: &[(&str, &str)]) -> Vec<(String, String)> { v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
 

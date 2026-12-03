@@ -6,8 +6,8 @@
 #
 # #5058 AC1 — the reclaim. A TDB2 store keeps every replaced copy until it is compacted:
 # the live staging store held one generation of ~410 GB on 2026-12-02 20:20. Fuseki's
-# compaction with deleteOld=true (the request athena-deploy's `staging copy` now ends with,
-# proven by AC2) leaves one generation the size of one load. Jeff 2026-12-03 06:30: the live
+# compaction with deleteOld=true, run by athena-deploy's `staging compact` (the step
+# `staging copy` now ends with, AC2), leaves one generation the size of one load. Jeff 2026-12-03 06:30: the live
 # store is compacted once, after the land.
 # Measured 2026-12-03 06:41 on Fuseki 6.0.0 (Borg Queen 06:55, 5.1.0: same): one load 195 MB, ten loads 531 MB, compacted 195 MB.
 # NEGATIVE PROOF: the same ten loads without the compaction stay over the limit.
@@ -21,7 +21,7 @@ FUSEKI_HOME="${FUSEKI_HOME:-${CHORUS_OWNER_HOME:-$(eval echo ~"$(stat -f %Su "$C
 JAVA="${JAVA:-/opt/homebrew/opt/openjdk/bin/java}"
 
 setup() {
-  [ -f "$FUSEKI_HOME/fuseki-server.jar" ] || skip "no Fuseki at $FUSEKI_HOME — UNMEASURED, not green"
+  [ -f "$FUSEKI_HOME/fuseki-server.jar" ] && [ -x "$JAVA" ] || skip "no Fuseki at $FUSEKI_HOME or no java at $JAVA — UNMEASURED, not green"
   T="$BATS_TEST_TMPDIR"; mkdir -p "$T/db" "$T/base"
   P=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
   URL="http://localhost:$P"
@@ -36,20 +36,23 @@ setup() {
 load_copy() { curl -sf -o /dev/null -X PUT -H 'Content-Type: application/n-triples' --data-binary @"$T/d.nt" "$URL/stg/data?graph=urn:g"; }
 kb() { du -sk "$T/db" | cut -f1; }
 
+# athena-deploy's own `staging compact` (compact_polling), not a shell copy of it. The test
+# server has no password; a dummy one keeps the real credential file out of the request.
+setup_file() {
+  export ATHENA_TARGET="${CARGO_TARGET_DIR:-$ROOT/target/$(id -un)}"
+  CARGO_TARGET_DIR="$ATHENA_TARGET" cargo build -q --release --manifest-path "$ROOT/platform/services/athena-deploy/Cargo.toml"
+}
 compact() {
-  id=$(curl -sf -X POST "$URL/\$/compact/stg?deleteOld=true" | python3 -c 'import json,sys; print(json.load(sys.stdin)["taskId"])')
-  for _ in $(seq 120); do
-    out=$(curl -sf "$URL/\$/tasks/$id")
-    [[ "$out" == *finished* ]] && { [[ "$out" == *'"success" : true'* ]]; return; }
-    sleep 0.5
-  done
-  return 1
+  CHORUS_FUSEKI_BASE="$URL" STAGING_DATASET=stg STAGING_PROD_DATASET=pods STAGING_COMPACT_WAIT_SECS=30 \
+    FUSEKI_ADMIN_PASSWORD=unused-test-server "$ATHENA_TARGET/release/athena-deploy" staging compact
 }
 
 @test "AC1: a store grown by ten copies compacts to one generation the size of one load" {
   load_copy; one=$(kb)
   for _ in $(seq 9); do load_copy; done; grown=$(kb)
-  compact || { echo "compaction did not finish with success"; return 1; }
+  run compact
+  [ "$status" -eq 0 ] || { echo "athena-deploy staging compact: $output"; return 1; }
+  [[ "$output" == *"staging compacted"* ]] || { echo "$output"; return 1; }
   after=$(kb); gens=$(ls -d "$T"/db/Data-* | wc -l | tr -d ' ')
   echo "one load ${one} KB, ten loads ${grown} KB, compacted ${after} KB, ${gens} generation(s)" >&3
   [ "$gens" -eq 1 ] || return 1

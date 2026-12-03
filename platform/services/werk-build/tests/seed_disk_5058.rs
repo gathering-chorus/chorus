@@ -15,6 +15,14 @@ const MB: u64 = 1 << 20;
 const BUILD: u64 = 256 * MB; // the stand-in for canonical's build output
 const LIMIT: u64 = 64 * MB; // a clone must cost less than a quarter of it
 
+/// Removes its folders when dropped, so a failed assert never leaves ~512 MB behind.
+struct Cleanup(Vec<PathBuf>);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        for d in &self.0 { let _ = fs::remove_dir_all(d); }
+    }
+}
+
 fn tmp(tag: &str) -> PathBuf {
     let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let d = std::env::temp_dir().join(format!("wb-5058-{}-{}-{}", tag, std::process::id(), n));
@@ -55,11 +63,13 @@ fn cost<F: FnOnce()>(at: &Path, act: F) -> u64 {
 // running beside the seed would be counted against it (Borg Queen, 06:35).
 #[test]
 fn a_seeded_build_folder_costs_under_the_limit_and_a_byte_copy_does_not() {
-    let canon = canonical_with_build(&tmp("canon"));
+    let (c, w, w2) = (tmp("canon"), tmp("werk"), tmp("werk2"));
+    let _cleanup = Cleanup(vec![c.clone(), w.clone(), w2.clone()]);
+    let canon = canonical_with_build(&c);
     let src = account_target_dir(canon.to_str().unwrap(), "acct");
 
     // the seed: an APFS clone of canonical's folder (#4494)
-    let werk = tmp("werk");
+    let werk = w;
     let dst = account_target_dir(werk.to_str().unwrap(), "acct");
     let mut line = String::new();
     let used = cost(&werk, || line = seed_account_target(&dst, canon.to_str().unwrap(), "acct", "workspace"));
@@ -69,7 +79,7 @@ fn a_seeded_build_folder_costs_under_the_limit_and_a_byte_copy_does_not() {
     assert!(used < LIMIT, "seed used {} MB, limit {} MB", used / MB, LIMIT / MB);
 
     // NEGATIVE PROOF: a byte copy of the same folder fails the same check
-    let werk2 = tmp("werk2");
+    let werk2 = w2;
     let (from, to) = (Path::new(&src).join("release/deps"),
         Path::new(&account_target_dir(werk2.to_str().unwrap(), "acct")).join("release/deps"));
     fs::create_dir_all(&to).unwrap();
@@ -81,6 +91,4 @@ fn a_seeded_build_folder_costs_under_the_limit_and_a_byte_copy_does_not() {
     });
     eprintln!("plain copy: real disk used {} MB of a {} MB build", copied / MB, BUILD / MB);
     assert!(copied >= LIMIT, "a byte copy used only {} MB: the check cannot tell a copy from a clone", copied / MB);
-
-    for d in [&canon, &werk, &werk2] { let _ = fs::remove_dir_all(d); }
 }
