@@ -113,6 +113,33 @@ pub fn entry_hash(dir: &str, e: &BundleEntry) -> Result<String, String> {
     }
 }
 
+/// #5060 — the commit a bundle is keyed by: the werk's HEAD, with "-dirty" when the
+/// tree has uncommitted changes, so a bundle of uncommitted code is never found by a
+/// step looking for a commit.
+pub fn bundle_commit(checkout: &str) -> Result<String, String> {
+    let git = |args: &[&str]| -> Result<String, String> {
+        let o = std::process::Command::new("git").arg("-C").arg(checkout).args(args).output()
+            .map_err(|e| format!("git: {}", e))?;
+        if !o.status.success() {
+            return Err(format!("git {} in {}: {}", args.join(" "), checkout, String::from_utf8_lossy(&o.stderr).trim()));
+        }
+        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let head = git(&["rev-parse", "HEAD"])?;
+    let dirty = git(&["status", "--porcelain", "--untracked-files=no"])?;
+    Ok(if dirty.is_empty() { head } else { format!("{}-dirty", head) })
+}
+
+/// The bundle for the checkout's current commit, checked. The one read every step
+/// after the build makes: no bundle, or a bundle that fails its check, is an error,
+/// never a reason to build.
+pub fn head_bundle(checkout: &str) -> Result<(String, Vec<BundleEntry>), String> {
+    let commit = bundle_commit(checkout)?;
+    let dir = bundle_dir(checkout, &commit);
+    let entries = verify_bundle(&dir, &commit)?;
+    Ok((dir, entries))
+}
+
 /// Read and check the bundle for `commit`: the folder exists, its manifest names
 /// this commit, and every unit's file still has the manifest's hash. Any miss is
 /// an error naming the unit. The caller must fail on it, never build instead.

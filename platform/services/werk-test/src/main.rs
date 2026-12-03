@@ -2242,9 +2242,14 @@ fn build_for_suites(werk: &str, units: &[werk_test::TestUnit]) -> std::collectio
     }
     let mut built: std::collections::BTreeMap<werk_test::BuildTarget, Result<(), String>> = Default::default();
     let mut failed = std::collections::BTreeMap::new();
+    // #5060 AC2 — in a cicd run (dagu sets DAG_RUN_ID) the werk-build step has already
+    // built this commit into its bundle. A target the bundle holds is not rebuilt: the
+    // suite runs that build, checked to be the bundled file. No bundle in a run fails.
+    let in_run = std::env::var("DAG_RUN_ID").is_ok_and(|v| !v.is_empty());
+    let bundle = if in_run || needs.iter().any(|(_, t)| !t.is_empty()) { Some(werk_test::head_bundle(werk)) } else { None };
     for (suite, targets) in needs {
         for t in targets {
-            let r = built.entry(t.clone()).or_insert_with(|| build_one(werk, &t)).clone();
+            let r = built.entry(t.clone()).or_insert_with(|| from_bundle_or_build(werk, &t, bundle.as_ref(), in_run)).clone();
             if let Err(why) = r { failed.insert(suite.clone(), why); break; }
         }
     }
@@ -2274,6 +2279,32 @@ fn workspace_bins(werk: &str) -> Vec<String> {
         }
         bins
     }).clone()
+}
+
+/// #5060 AC2 — a target the commit's bundle holds is used, never rebuilt: the file the
+/// suite runs must be the bundled build (same cdhash / dist sha), or the suite fails.
+/// In a cicd run a missing bundle fails; outside one (a role's local run) it builds.
+fn from_bundle_or_build(werk: &str, t: &werk_test::BuildTarget,
+    bundle: Option<&Result<(String, Vec<werk_test::BundleEntry>), String>>, in_run: bool) -> Result<(), String> {
+    match bundle {
+        Some(Ok((_, entries))) => {
+            if let Some(e) = werk_test::bundle_unit_for(t, entries) {
+                let used = match e.kind.as_str() {
+                    "rust" => werk_test::built_binary(werk, &werk_test::current_account(), e.rel.trim_start_matches("rust/")),
+                    _ => match t { werk_test::BuildTarget::Package(p) => format!("{}/{}/dist", werk, p), _ => String::new() },
+                };
+                let now = if e.kind == "rust" { werk_test::signed_cdhash(&used) } else { werk_test::tree_sha(&used) }?;
+                if now != e.hash {
+                    return Err(format!("#5060: {} is not this commit's bundled build ({} here, {} in the bundle); the test step never rebuilds", used, now, e.hash));
+                }
+                println!("   build: {} is this commit's bundled build (#5060): not rebuilt", e.name);
+                return Ok(());
+            }
+            build_one(werk, t)
+        }
+        Some(Err(e)) if in_run => Err(format!("#5060: the test step never builds — {}", e)),
+        _ => build_one(werk, t),
+    }
 }
 
 fn build_one(werk: &str, t: &werk_test::BuildTarget) -> Result<(), String> {

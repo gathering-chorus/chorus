@@ -32,6 +32,7 @@ include!("../../shared/failure_class.rs");
 include!("../../shared/trace_carrier.rs"); // #4771
 include!("../../shared/crate_dirs.rs");
 include!("../../shared/target_seed.rs"); // #4555 built_binary, current_account
+include!("../../shared/build_bundle.rs"); // #5060 head_bundle
 
 // #3092 — per-role demo env lifecycle (env_start / env_deploy / env_stop).
 // Encapsulated in demo_env.rs so the per-service plist/marker logic has ONE
@@ -1020,17 +1021,22 @@ pub fn deploy_with_landed(card: u64, role: &str, target: &str, home: &Path, werk
         .map_err(|e| died(home, role, card, &trace, "lock-timeout", e))?;
     jsonl(home, role, card, &trace, "lock.acquired", "");
 
-    // AC2: GUARANTEE a rebuild — werk-build compiles+signs in the werk, emits fresh cdhash.
-    // CHORUS_TRACE_ID threads the chain into the child verb.
-    let build_out = run_env(
-        Some(&werk_s),
-        &[("CHORUS_TRACE_ID", &trace), ("DEPLOY_ROLE", role), ("CHORUS_ROLE", role)],
-        "werk-build",
-        &[&card.to_string(), role],
-    )
-    .map_err(|e| died(home, role, card, &trace, "build-subprocess-fail",
-        format!("rebuild failed (werk-build); nothing installed: {}", e)))?;
-    let built = parse_build_summary(&build_out);
+    // #5060 AC2 — build once, promote. The cicd run's werk-build step already built this
+    // commit and wrote its bundle; the demo installs those units and compiles nothing.
+    // No bundle for HEAD, or one whose files no longer match its manifest, fails the
+    // demo: it never builds instead. (Before #5060 this called werk-build a second time,
+    // so the demoed binary was a different build from the one werk-test ran.)
+    let built: Vec<(String, String)> = match head_bundle(&werk_s) {
+        Ok((dir, entries)) => {
+            jsonl(home, role, card, &trace, "deploy.bundle.read",
+                &format!(",\"dir\":\"{}\",\"units\":{}", dir, entries.len()));
+            demo_units_from_bundle(&entries)
+        }
+        Err(e) => {
+            return Err(died(home, role, card, &trace, "no-bundle",
+                format!("{} — run werk-build for this commit first; the demo never builds", e)));
+        }
+    };
     if built.is_empty() {
         // #3817 — two states, separable by the same classifiers the canonical
         // no-op (deploy_canonical, "no-service-crates") already trusts:
@@ -1158,6 +1164,13 @@ pub fn deploy_with_landed(card: u64, role: &str, target: &str, home: &Path, werk
 // The shell-out seam to platform/scripts/chorus-deploy is gone; install/verify/
 // kickstart/smoke for canonical deploys is native Rust, driven by structural
 // discovery (crate_binaries_in / target_class_in) — no KNOWN_CRATES allowlist.
+
+/// #5060 AC2 — the (unit, identity) pairs the demo installs, from a checked bundle.
+/// A TS unit's bundle file name is its service path with '/' as '_'; the manifest
+/// keeps the service name itself, so the pairs read exactly as werk-build's summary.
+pub fn demo_units_from_bundle(entries: &[BundleEntry]) -> Vec<(String, String)> {
+    entries.iter().map(|e| (e.name.clone(), e.hash.clone())).collect()
+}
 
 /// #4119 — how many times the werk environment is brought up in one deploy.
 ///

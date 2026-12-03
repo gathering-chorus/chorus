@@ -66,7 +66,7 @@ fn canon_running_proof_fixture() -> (PathBuf, PathBuf) {
     write_exec(&bin.join("werk-build"), &format!("#!/bin/sh\necho \"$@\" >> {bs:?}\necho 'chorus-inject=DEADBEEF'\n"));
     write_exec(&bin.join("chorus-bin-install"), &format!("#!/bin/sh\necho \"$@\" >> {inst:?}\ntouch \"$CS_MARKER\"\nexit 0\n"));
     write_exec(&bin.join("launchctl"), &format!("#!/bin/sh\necho \"$@\" >> {lc:?}\nif [ \"$1\" = print ]; then echo 'state = running'; echo 'pid = 123'; fi\nexit 0\n"));
-    write_exec(&bin.join("codesign"), &format!("#!/bin/sh\ncase \"$*\" in\n  */target/*/release/*) echo \"CDHash=${{CS_BUILT:-DEADBEEF}}\" ;;\n  *) if [ -f \"$CS_MARKER\" ]; then echo \"CDHash=${{CS_CDHASH:-DEADBEEF}}\"; else echo \"CDHash=${{CS_PRE:-OLD000}}\"; fi ;;\nesac\n"));
+    write_exec(&bin.join("codesign"), &format!("#!/bin/sh\ncase \"$*\" in\n  */target/*/release/*|*/target/bundles/*) echo \"CDHash=${{CS_BUILT:-DEADBEEF}}\" ;;\n  *) if [ -f \"$CS_MARKER\" ]; then echo \"CDHash=${{CS_CDHASH:-DEADBEEF}}\"; else echo \"CDHash=${{CS_PRE:-OLD000}}\"; fi ;;\nesac\n"));
     // ps shim: real `date` parses its lstart (the LC_ALL=C parse stays exercised). OLD→-1y→Stale,
     // EMPTY→none→Unknown, default→+1y→restarted→Ok.
     write_exec(&bin.join("ps"), "#!/bin/sh\ncase \"$*\" in\n  *lstart*)\n    case \"${CHORUS_TEST_LSTART:-FUTURE}\" in\n      OLD) date -v-1y '+%a %b %d %H:%M:%S %Y' ;;\n      EMPTY) : ;;\n      *) date -v+1y '+%a %b %d %H:%M:%S %Y' ;;\n    esac ;;\n  *) exit 0 ;;\nesac\n");
@@ -141,6 +141,23 @@ fn e2e_running_proof_unknown_pid_reds() {
 // `date` (the FUTURE-lstart shim → restarted), absent on the Linux CI runner. Pure verdict
 // logic is covered by lib.rs::running_verdict_tests; the platform-independent deploy guards
 // run in the other e2e tests.
+/// #5060 — the bundle werk-build's step writes for the werk's HEAD: one line per
+/// (kind, name, hash), each rust unit's file at rust/<name>. The demo reads this and
+/// builds nothing.
+fn bundle_fixture(werk: &Path, units: &[(&str, &str, &str)]) -> PathBuf {
+    let head = String::from_utf8(Command::new("git").args(["-C", werk.to_str().unwrap(), "rev-parse", "HEAD"])
+        .output().unwrap().stdout).unwrap().trim().to_string();
+    let dir = werk.join("target/bundles").join(&head);
+    fs::create_dir_all(dir.join("rust")).unwrap();
+    let mut m = format!("# commit\t{}\n", head);
+    for (kind, name, hash) in units {
+        fs::write(dir.join("rust").join(name), "bin").unwrap();
+        m.push_str(&format!("{}\t{}\t{}\trust/{}\n", kind, name, hash, name));
+    }
+    fs::write(dir.join("manifest.tsv"), m).unwrap();
+    dir
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn e2e_deploy_both_slots_and_guards() {
@@ -170,7 +187,7 @@ fn e2e_deploy_both_slots_and_guards() {
     // ($CS_CDHASH) vs pre-install/old ($CS_PRE). werk-deploy now verifies built==installed
     // per-file (not against the build summary's single per-crate hash), so the shim must
     // distinguish the two paths.
-    write_exec(&bin.join("codesign"), &format!("#!/bin/sh\necho \"$@\" >> {csl:?}\ncase \"$*\" in\n  */target/*/release/*) echo \"CDHash=${{CS_BUILT:-DEADBEEF}}\" ;;\n  *) if [ -f \"$CS_MARKER\" ]; then echo \"CDHash=${{CS_CDHASH:-DEADBEEF}}\"; else echo \"CDHash=${{CS_PRE:-OLD000}}\"; fi ;;\nesac\n"));
+    write_exec(&bin.join("codesign"), &format!("#!/bin/sh\necho \"$@\" >> {csl:?}\ncase \"$*\" in\n  */target/*/release/*|*/target/bundles/*) echo \"CDHash=${{CS_BUILT:-DEADBEEF}}\" ;;\n  *) if [ -f \"$CS_MARKER\" ]; then echo \"CDHash=${{CS_CDHASH:-DEADBEEF}}\"; else echo \"CDHash=${{CS_PRE:-OLD000}}\"; fi ;;\nesac\n"));
     write_exec(&bin.join("gh"), "#!/bin/sh\nexit 0\n");
     std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
     std::env::remove_var("CHORUS_TRACE_ID");
@@ -208,11 +225,18 @@ fn e2e_deploy_both_slots_and_guards() {
     fs::write(werk.join("platform/services/chorus-inject/src/lib.rs"), "// w\n").unwrap();
     git(&werk, &["add", "."]); git(&werk, &["commit", "-q", "-m", "chorus-inject"]);
 
-    // === TEST-IN-DEMO: target=werk → role slot, NO kickstart, NO verify ===
+    // === #5060 AC2 NEGATIVE: no bundle for HEAD → the demo fails, and never builds ===
     let _ = fs::remove_file(&marker);
+    let e = deploy(7001, "silas", "werk", &home, &werk_base).expect_err("no bundle => the demo must fail");
+    assert!(e.contains("no bundle for commit"), "names the missing bundle: {}", e);
+    assert!(read(&bs).is_empty(), "the demo must never build when the bundle is missing: {}", read(&bs));
+    assert!(read(&inst).is_empty(), "nothing installed without a bundle: {}", read(&inst));
+
+    // === TEST-IN-DEMO: target=werk → role slot from the commit's bundle, NO kickstart ===
+    bundle_fixture(&werk, &[("rust", "chorus-inject", "DEADBEEF")]);
     let r = deploy(7001, "silas", "werk", &home, &werk_base).expect("demo-slot deploy");
     assert!(r.contains("chorus-inject=DEADBEEF") && r.contains("target=werk"), "demo summary: {}", r);
-    assert!(read(&bs).contains("7001"), "werk-build ran (guaranteed rebuild)");
+    assert!(read(&bs).is_empty(), "#5060 AC2: the demo compiles nothing (werk-build not run): {}", read(&bs));
     assert!(read(&inst).contains("--target werk"), "installed to werk slot: {}", read(&inst));
     assert!(read(&lc).is_empty(), "DEMO must NOT kickstart: {}", read(&lc));
 
@@ -282,6 +306,7 @@ fn e2e_config_only_deploy_is_explicit_noop() {
 
     let werk = werk_base.join("silas-7301");
     git(&home, &["worktree", "add", "-q", "-b", "silas/7301", werk.to_str().unwrap(), "origin/main"]);
+    bundle_fixture(&werk, &[]); // #5060 — a config-only commit's bundle is empty
 
     // #3904 re-point (#3736/#3881): an empty summary is a MODEL-ONLY / config-only
     // card and deploys as an explicit no-op — Ok("nothing to deploy"), never a

@@ -1215,15 +1215,6 @@ pub fn build(card: u64, role: &str, home: &Path, werk_base: &Path, target: &str,
     Ok(joined)
 }
 
-/// #5060 — the commit a bundle is keyed by: the werk's HEAD, with "-dirty" when the
-/// tree has uncommitted changes, so a bundle of uncommitted code is never found by a
-/// step looking for a commit.
-pub fn bundle_commit(checkout: &str) -> R<String> {
-    let head = run("git", &["-C", checkout, "rev-parse", "HEAD"])?.trim().to_string();
-    let dirty = run("git", &["-C", checkout, "status", "--porcelain", "--untracked-files=no"])?;
-    Ok(if dirty.trim().is_empty() { head } else { format!("{}-dirty", head) })
-}
-
 /// #5060 AC1 — the shipped units this build produced (Rust binaries, TS dists),
 /// as the bundle's inputs. Shared libs are inputs to other units, not shipped.
 fn write_commit_bundle(checkout: &str, units: &[BuildUnit], summary: &[String]) -> R<String> {

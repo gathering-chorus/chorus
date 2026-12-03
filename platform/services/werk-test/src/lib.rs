@@ -1271,6 +1271,19 @@ pub fn bin_build_plan(name: &str, workspace_bins: &[String], outside_crate: Opti
     }
 }
 
+/// #5060 AC2 — the bundle unit a suite's build target is, if the commit's bundle
+/// holds it. A target the bundle holds is never rebuilt by the test step: the suite
+/// runs the bundled build. Rust by binary file (`rust/<bin>`) or crate name; a TS
+/// package by its service name, which is the package dir or its last part.
+pub fn bundle_unit_for<'a>(t: &BuildTarget, entries: &'a [BundleEntry]) -> Option<&'a BundleEntry> {
+    entries.iter().find(|e| match (t, e.kind.as_str()) {
+        (BuildTarget::Bin(b), "rust") => e.rel == format!("rust/{}", b),
+        (BuildTarget::Crate(c), "rust") => &e.name == c,
+        (BuildTarget::Package(p), "ts") => p == &e.name || p.ends_with(&format!("/{}", e.name)),
+        _ => false,
+    })
+}
+
 /// #4392 — the build targets a suite's text names. `packages` are the werk's
 /// package dirs that have a build script (relative, e.g. `directing/clearing`);
 /// a package counts when the suite names its `dist/`.
@@ -2324,6 +2337,7 @@ pub fn nightly_only_report(files: &[(String, String)]) -> String {
 include!("../../shared/crate_dirs.rs");
 include!("suite_header.rs");
 include!("../../shared/target_seed.rs");
+include!("../../shared/build_bundle.rs"); // #5060
 
 /// #3821 — the diff-scoped TEST plan. Some(units) = scoped (possibly empty:
 /// an asset-only diff runs nothing); None = FULL fallback (unmapped file,
