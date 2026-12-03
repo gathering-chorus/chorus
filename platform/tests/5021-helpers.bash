@@ -25,7 +25,8 @@ build_5021() {
   cat "${SNAP_PARTS[@]}" > "$SNAP"
   # the model as of the snapshot; a commit that cannot be read is a broken setup, never a pass
   M="$T/model-at-snapshot"; mkdir -p "$M"
-  git -C "$ROOT" archive "$MODEL_AT" "${MODEL_FILES[@]}" | tar -x -C "$M" || { echo "cannot read the model at $MODEL_AT"; return 1; }
+  git -C "$ROOT" archive -o "$T/model-at-snapshot.tar" "$MODEL_AT" "${MODEL_FILES[@]}" || { echo "cannot read the model at $MODEL_AT"; return 1; }
+  tar -x -C "$M" -f "$T/model-at-snapshot.tar" || { echo "cannot unpack the model at $MODEL_AT"; return 1; }
   python3 "$FX/after.py" "$M" "$SNAP" "$T/after.nq"
   python3 "$FX/after.py" --before "$M" "$SNAP" "$T/before.nq"
   for f in roles/silas/ontology/chorus.ttl roles/silas/ontology/core-shape-4576.ttl \

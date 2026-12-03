@@ -6,7 +6,7 @@ Measured 2026-12-01 (Jeff 08:05 yes, /card 09:30), counted again 2026-12-02 16:1
 and canonical main:
   one-home-per-subject      read ontology x instances; instances holds 0 triples. Now any two
                             urn:chorus: graphs. 113 subjects; baseline 113.
-  step-implemented          read instances; the steps live in urn:chorus:domains:value-streams.
+  step-implemented          read instances; the steps now live in the value-streams domain graph.
                             Now the step wherever it is stored. 0 (athena 4/4, werk 9/9); baseline 0.
   qual-stdout-to-loki-...   listed committed *.log files, which .gitignore hides. Now also every
                             tracked plist StandardOut/ErrorPath ending .log. 236; baseline 236.
