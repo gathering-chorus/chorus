@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""#5058 AC5: sweep the two retired cargo build folders on the land. DRY RUN unless --apply.
+# @domain: builds
+
+No store rows: this is the card's after-land step, run by werk-deploy's land_rows_script hook
+on every land of #5058, under the land's account (Jeff's, which owns the folders; a role
+account cannot delete them). Jeff 2026-12-03 08:30 (via Wren), option B.
+
+  ~/.chorus/nightly-cargo-target    (28 GB on 2026-12-02 20:20)
+  ~/.chorus/after-land-cargo-target (4.6 GB)
+
+Nothing uses them (cargo-targets-one-cache-5058.bats: no code names them), so nothing refills
+them. For each folder the size is read before and after and printed. Idempotent: a folder
+already gone is SAME. Exit 0 = plan printed (or swept); 1 = a folder could not be removed
+(the land goes red, never a silent pass).
+"""
+import os, shutil, subprocess, sys
+
+HOME = os.environ.get("SWEEP_HOME", os.path.expanduser("~"))
+FOLDERS = ["nightly-cargo-target", "after-land-cargo-target"]
+
+
+def size(path):
+    """Real size in KB (du -sk), or 0 when the folder is gone."""
+    if not os.path.lexists(path):
+        return 0
+    out = subprocess.run(["du", "-sk", path], capture_output=True, text=True).stdout.split()
+    return int(out[0]) if out else 0
+
+
+def main(apply):
+    failed = False
+    for name in FOLDERS:
+        path = os.path.join(HOME, ".chorus", name)
+        before = size(path)
+        if not os.path.lexists(path):
+            print(f"SAME   {path}: gone")
+            continue
+        if not apply:
+            print(f"DELETE {path}: {before} KB (dry run)")
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        after = size(path)
+        if os.path.lexists(path):
+            failed = True
+            print(f"REFUSED {path}: {before} KB before, {after} KB after; it could not be removed", file=sys.stderr)
+        else:
+            print(f"DELETE {path}: {before} KB before, 0 KB after")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main("--apply" in sys.argv[1:]))
