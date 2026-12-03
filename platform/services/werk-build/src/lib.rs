@@ -29,6 +29,7 @@ include!("../../shared/trace_carrier.rs"); // #4771
 include!("../../shared/scope_units.rs");
 include!("../../shared/crate_dirs.rs");
 include!("../../shared/target_seed.rs");
+include!("../../shared/build_bundle.rs"); // #5060
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 extern "C" {
@@ -1139,6 +1140,12 @@ pub fn build(card: u64, role: &str, home: &Path, werk_base: &Path, target: &str,
         // to deploy to canonical".
         let reason = if only.is_empty() { "no-build-units" } else { "no-filter-match" };
         jsonl(home, role, card, &trace, "build.skipped", &format!(",\"reason\":\"{}\"", reason));
+        // #5060 — a commit with nothing to build still has its (empty) bundle, so the
+        // steps after it find one and know there is nothing to ship.
+        if target == "werk" {
+            let dir = write_commit_bundle(&build_root_s, &[], &[])?;
+            jsonl(home, role, card, &trace, "bundle.written", &format!(",\"dir\":\"{}\",\"units\":0", dir));
+        }
         jsonl(home, role, card, &trace, "build.completed", ",\"built\":\"\"");
         return Ok(String::new());
     }
@@ -1190,11 +1197,54 @@ pub fn build(card: u64, role: &str, home: &Path, werk_base: &Path, target: &str,
         summary.push(format!("{}={}", name, identity));
     }
 
+    // #5060 AC1 — the werk's build is written once as a bundle keyed by its commit;
+    // the steps after it read the bundle and compile nothing.
+    if target == "werk" {
+        let dir = write_commit_bundle(&build_root_s, &units, &summary).map_err(|e| {
+            jsonl(home, role, card, &trace, "build.refused", &fail_extra("bundle-unwritable"));
+            format!("bundle: {}", e)
+        })?;
+        jsonl(home, role, card, &trace, "bundle.written", &format!(",\"dir\":\"{}\"", dir));
+        println!("bundle: {}", dir);
+    }
+
     let joined = summary.join(",");
     jsonl(home, role, card, &trace, "build.completed", &format!(
         ",\"built\":\"{}\",\"duration_ms\":{},\"units\":{}",
         joined, build_started.elapsed().as_millis(), units.len()));
     Ok(joined)
+}
+
+/// #5060 — the commit a bundle is keyed by: the werk's HEAD, with "-dirty" when the
+/// tree has uncommitted changes, so a bundle of uncommitted code is never found by a
+/// step looking for a commit.
+pub fn bundle_commit(checkout: &str) -> R<String> {
+    let head = run("git", &["-C", checkout, "rev-parse", "HEAD"])?.trim().to_string();
+    let dirty = run("git", &["-C", checkout, "status", "--porcelain", "--untracked-files=no"])?;
+    Ok(if dirty.trim().is_empty() { head } else { format!("{}-dirty", head) })
+}
+
+/// #5060 AC1 — the shipped units this build produced (Rust binaries, TS dists),
+/// as the bundle's inputs. Shared libs are inputs to other units, not shipped.
+fn write_commit_bundle(checkout: &str, units: &[BuildUnit], summary: &[String]) -> R<String> {
+    let account = current_account();
+    let mut built = Vec::new();
+    for (unit, line) in units.iter().zip(summary) {
+        let hash = line.split_once('=').map(|(_, h)| h.to_string()).unwrap_or_default();
+        match unit {
+            BuildUnit::RustCrate(c) => {
+                let (_, binary) = crate_spec(c);
+                built.push(BuiltUnit { kind: "rust".into(), name: c.clone(), hash,
+                    src: built_binary(checkout, &account, &binary), file: binary });
+            }
+            BuildUnit::TsService(s) => {
+                built.push(BuiltUnit { kind: "ts".into(), name: s.clone(), hash,
+                    src: format!("{}/dist", ts_service_dir(checkout, s)?), file: s.replace('/', "_") });
+            }
+            BuildUnit::SharedLib(_) => {}
+        }
+    }
+    write_bundle(checkout, &bundle_commit(checkout)?, &built)
 }
 
 // ── #3783 — change-scoped build: units from the DIFF + the declared dependency

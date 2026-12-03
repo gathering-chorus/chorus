@@ -1026,6 +1026,19 @@
         "trace_id": "Werk trace join key"
       }
     },
+    "bundle.written": {
+      "producer": "builds",
+      "category": "fact",
+      "version": "1",
+      "vertebra": "building",
+      "source": "werk",
+      "description": "Werk `build` verb — the build's commit-keyed bundle was written (#5060): dir is target/bundles/<commit>, units the shipped unit count when zero.",
+      "fields": {
+        "role": "Acting role",
+        "trace_id": "Werk trace join key",
+        "dir": "The bundle folder"
+      }
+    },
     "build.started": {
       "producer": "builds",
       "category": "fact",
