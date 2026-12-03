@@ -30,6 +30,7 @@ include!("../../shared/scope_units.rs");
 include!("../../shared/crate_dirs.rs");
 include!("../../shared/target_seed.rs");
 include!("../../shared/build_bundle.rs"); // #5060
+include!("../../shared/crate_bins.rs"); // #5060 every binary a crate emits
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 extern "C" {
@@ -1224,9 +1225,18 @@ fn write_commit_bundle(checkout: &str, units: &[BuildUnit], summary: &[String]) 
         let hash = line.split_once('=').map(|(_, h)| h.to_string()).unwrap_or_default();
         match unit {
             BuildUnit::RustCrate(c) => {
+                // #5060 — every binary the crate emits ships, so every one goes in the
+                // bundle, the signed one first (its cdhash is the build's own report;
+                // the others are read from the files cargo just wrote).
                 let (_, binary) = crate_spec(c);
                 built.push(BuiltUnit { kind: "rust".into(), name: c.clone(), hash,
-                    src: built_binary(checkout, &account, &binary), file: binary });
+                    src: built_binary(checkout, &account, &binary), file: binary.clone() });
+                let dir = Path::new(checkout).join(crate_rel_dir(Path::new(checkout), c));
+                for b in crate_binaries_in(&dir).into_iter().filter(|b| *b != binary) {
+                    let src = built_binary(checkout, &account, &b);
+                    let hash = signed_cdhash(&src).map_err(|e| format!("crate {} binary {}: {}", c, b, e))?;
+                    built.push(BuiltUnit { kind: "rust".into(), name: c.clone(), hash, src, file: b });
+                }
             }
             BuildUnit::TsService(s) => {
                 built.push(BuiltUnit { kind: "ts".into(), name: s.clone(), hash,

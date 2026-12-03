@@ -33,6 +33,7 @@ include!("../../shared/trace_carrier.rs"); // #4771
 include!("../../shared/crate_dirs.rs");
 include!("../../shared/target_seed.rs"); // #4555 built_binary, current_account
 include!("../../shared/build_bundle.rs"); // #5060 head_bundle
+include!("../../shared/crate_bins.rs"); // #5060 crate_binaries_in
 
 // #3092 — per-role demo env lifecycle (env_start / env_deploy / env_stop).
 // Encapsulated in demo_env.rs so the per-service plist/marker logic has ONE
@@ -189,69 +190,6 @@ pub fn crate_binaries_with_service_in(crate_dir: &Path, crate_name: &str) -> Vec
     bins.into_iter().map(|b| { let is_svc = b == svc_name; (b, is_svc) }).collect()
 }
 
-/// #3317 — STRUCTURAL binary discovery (port of bash chorus-deploy's crate_binaries; the
-/// #3179/#3250 union rule). Every binary a crate emits = the UNION of cargo's two default
-/// rules: explicit `[[bin]] name = ...` entries ∪ `src/bin/*.rs` autobins, with the package
-/// name as the single-binary fallback (when no [[bin]], or when src/main.rs exists alongside
-/// autobins). NO hardcoded list — a crate that gains a binary is discovered structurally,
-/// closing the allowlist class (#3132/#3313). Dedup, first-seen order; no Cargo.toml → the
-/// dir basename. Supersedes the hardcoded crate_binaries(&str) once callers pass the dir.
-pub fn crate_binaries_in(crate_dir: &Path) -> Vec<String> {
-    let toml = match fs::read_to_string(crate_dir.join("Cargo.toml")) {
-        Ok(c) => c,
-        Err(_) => {
-            return crate_dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(|s| vec![s.to_string()])
-                .unwrap_or_default();
-        }
-    };
-    let explicit = bin_names_in_toml(&toml);
-    let pkg = package_name_in_toml(&toml);
-    // #3902 — a src/bin/*.rs whose PATH is claimed by an explicit [[bin]] is not
-    // an autobin: cargo builds it under the [[bin]]'s NAME only. Discovering it
-    // by file stem invented a phantom binary (chorus_model_retired) that no
-    // build produces — and the #3896 sibling deploy then refused, correctly, on
-    // an artifact that cannot exist. Exclude explicitly-pathed files.
-    let claimed_paths: std::collections::HashSet<String> = bin_paths_in_toml(&toml).into_iter().collect();
-    let mut autobins: Vec<String> = Vec::new();
-    if let Ok(rd) = fs::read_dir(crate_dir.join("src").join("bin")) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) == Some("rs") {
-                let rel = p.strip_prefix(crate_dir).ok()
-                    .and_then(|r| r.to_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_default();
-                if claimed_paths.contains(&rel) {
-                    continue;
-                }
-                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                    autobins.push(stem.to_string());
-                }
-            }
-        }
-        autobins.sort(); // read_dir is unordered — make discovery deterministic
-    }
-    let mut out: Vec<String> = Vec::new();
-    if !explicit.is_empty() {
-        out.extend(explicit);
-    } else if autobins.is_empty() {
-        // Single-binary fallback needs an actual binary root. A LIB-ONLY crate
-        // (src/lib.rs, no main.rs, no [[bin]], no src/bin — e.g. werk-teardown,
-        // #3431) emits no binaries; returning the package name here would send
-        // deploy hunting for a target/release binary that cannot exist.
-        if crate_dir.join("src").join("main.rs").is_file() {
-            out.extend(pkg.clone());
-        }
-    } else if crate_dir.join("src").join("main.rs").is_file() {
-        out.extend(pkg.clone());
-    }
-    out.extend(autobins);
-    let mut seen = std::collections::HashSet::new();
-    out.into_iter().filter(|b| !b.is_empty() && seen.insert(b.clone())).collect()
-}
 
 /// #3785 — the allow-set gate is scoped: it runs only when a deploy changes a
 /// file that looks identity-related. Always-on would tie every land to the
@@ -341,87 +279,9 @@ mod discovery_3902 {
     }
 }
 
-/// `[[bin]] path = "..."` entries — the source files explicit bins claim.
-/// Companion to bin_names_in_toml; used to keep autobin discovery from
-/// re-inventing an explicitly-pathed file under its stem name (#3902).
-fn bin_paths_in_toml(toml: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_bin = false;
-    for line in toml.lines() {
-        let t = line.trim_start();
-        if t.starts_with("[[bin]]") {
-            in_bin = true;
-            continue;
-        }
-        if t.starts_with('[') {
-            in_bin = false;
-            continue;
-        }
-        if in_bin && t.starts_with("path") {
-            if let Some(v) = t.split('"').nth(1) {
-                out.push(v.to_string());
-            }
-        }
-    }
-    out
-}
 
-/// `[[bin]] name = "..."` entries from a Cargo.toml (mirrors chorus-deploy's awk: inside a
-/// [[bin]] table until the next [ header, capture name = "...").
-fn bin_names_in_toml(toml: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_bin = false;
-    for line in toml.lines() {
-        let t = line.trim_start();
-        if t.starts_with("[[bin]]") {
-            in_bin = true;
-            continue;
-        }
-        if t.starts_with('[') {
-            in_bin = false;
-        }
-        if in_bin {
-            if let Some(name) = toml_name_value(t) {
-                out.push(name);
-            }
-        }
-    }
-    out
-}
 
-/// `[package] name = "..."` from a Cargo.toml.
-fn package_name_in_toml(toml: &str) -> Option<String> {
-    let mut in_pkg = false;
-    for line in toml.lines() {
-        let t = line.trim_start();
-        if t.starts_with("[package]") {
-            in_pkg = true;
-            continue;
-        }
-        if t.starts_with('[') {
-            in_pkg = false;
-        }
-        if in_pkg {
-            if let Some(name) = toml_name_value(t) {
-                return Some(name);
-            }
-        }
-    }
-    None
-}
 
-/// Parse a `name = "value"` line → the value between the first pair of quotes.
-fn toml_name_value(line: &str) -> Option<String> {
-    let t = line.trim_start();
-    if t.split('=').next()?.trim() != "name" {
-        return None;
-    }
-    let after = t.split_once('=')?.1;
-    let start = after.find('"')? + 1;
-    let rest = &after[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
-}
 
 /// launchd service name for a crate (kickstart target on prod deploy).
 pub fn service_for_crate(crate_name: &str) -> String {
@@ -1165,11 +1025,25 @@ pub fn deploy_with_landed(card: u64, role: &str, target: &str, home: &Path, werk
 // kickstart/smoke for canonical deploys is native Rust, driven by structural
 // discovery (crate_binaries_in / target_class_in) — no KNOWN_CRATES allowlist.
 
+/// #5060 — the bundle's file for binary `bin`, if the bundle holds it.
+pub fn bundle_file(bundle: &(String, Vec<BundleEntry>), bin: &str) -> Option<String> {
+    let rel = format!("rust/{}", bin);
+    bundle.1.iter().find(|e| e.kind == "rust" && e.rel == rel).map(|e| format!("{}/{}", bundle.0, e.rel))
+}
+
 /// #5060 AC2 — the (unit, identity) pairs the demo installs, from a checked bundle.
 /// A TS unit's bundle file name is its service path with '/' as '_'; the manifest
 /// keeps the service name itself, so the pairs read exactly as werk-build's summary.
+/// A crate with several binaries has one entry per binary, the signed one first;
+/// the crate is one unit, named once, with that first entry's cdhash.
 pub fn demo_units_from_bundle(entries: &[BundleEntry]) -> Vec<(String, String)> {
-    entries.iter().map(|e| (e.name.clone(), e.hash.clone())).collect()
+    let mut out: Vec<(String, String)> = Vec::new();
+    for e in entries {
+        if !out.iter().any(|(n, _)| n == &e.name) {
+            out.push((e.name.clone(), e.hash.clone()));
+        }
+    }
+    out
 }
 
 /// #4119 — how many times the werk environment is brought up in one deploy.
@@ -2392,16 +2266,14 @@ pub fn demo_slot_file(slot: &Path, bin: &str) -> Option<String> {
 /// A promoted crate's binaries are cloned (cp -c) from the werk into
 /// canonical's target/release, where the install path already reads them.
 fn promote_crates(home: &Path, werk_s: &str, role: &str, card: u64, trace: &str, canon: &Path, crates: &[String],
-    demo: &[(String, String)], demo_bins: &[(String, String)]) -> R<(Vec<(String, String)>, Vec<String>)> {
+    demo: &[(String, String)], demo_bins: &[(String, String)], bundle: &(String, Vec<BundleEntry>)) -> R<(Vec<(String, String)>, Vec<String>)> {
     let mut promoted = Vec::new();
     let mut rebuild = Vec::new();
     let tree = |rev: &str, p: &str| run_env(Some(werk_s), &[], "git", &["-C", werk_s, "rev-parse", &format!("{}:{}", rev, p)])
         .map(|s| s.trim().to_string()).unwrap_or_default();
     let account = current_account();
-    // #4925 round 3 — the files to prove and copy are the ones the demo RAN (its slot),
-    // not the werk's target: a later cargo build relinks target ad hoc (11-22: the
-    // shim the demo signed, 40100777, sat in the slot; target held its ad hoc relink).
-    let slot = demo_slot_dir(werk_s, role);
+    // #4925 round 3 copied from the demo's slot because a later cargo build relinked
+    // target ad hoc. #5060: the bundle is that build, frozen, so the files come from it.
     // phase 1: which crates may promote, and each one's built files with their cdhashes
     let mut candidates: Vec<PromoteCandidate> = Vec::new();
     let mut files: Vec<(Vec<String>, Vec<String>)> = Vec::new();
@@ -2412,15 +2284,17 @@ fn promote_crates(home: &Path, werk_s: &str, role: &str, card: u64, trace: &str,
         let werk_trees: Vec<(String, String)> = inputs.iter().map(|p| (p.clone(), tree("HEAD", p))).collect();
         let main_trees: Vec<(String, String)> = inputs.iter().map(|p| (p.clone(), tree("origin/main", p))).collect();
         let bins = crate_binaries_in(&Path::new(werk_s).join(&rel));
+        // #5060 — the files shipped are the commit's bundle: the one build the tests ran
+        // and the demo installed. A binary the bundle lacks is not shipped from anywhere else.
         let built: Vec<String> = bins.iter()
-            .map(|b| demo_slot_file(&slot, b).unwrap_or_else(|| built_binary(werk_s, &account, b)))
+            .map(|b| bundle_file(bundle, b).unwrap_or_default())
             .collect();
-        let ready = !bins.is_empty() && built.iter().all(|b| Path::new(b).is_file());
+        let ready = !bins.is_empty() && built.iter().all(|b| !b.is_empty() && Path::new(b).is_file());
         if !(ready && may_promote(&werk_trees, &main_trees)) {
-            let why = if !ready { "no-demo-binary" } else { "main-moved-under-the-crate" };
+            let why = if !ready { "not-in-bundle" } else { "main-moved-under-the-crate" };
             jsonl(home, role, card, trace, "deploy.rebuild",
                 &format!(",\"target\":\"canonical\",\"crate\":\"{}\",\"reason\":\"{}\"", c, why));
-            rebuild.push(c.clone());
+            rebuild.push(format!("{} ({})", c, why));
             continue;
         }
         candidates.push((c.clone(), bins.iter().zip(&built).map(|(b, f)| (b.clone(), file_cdhash(f))).collect()));
@@ -2449,7 +2323,7 @@ fn promote_crates(home: &Path, werk_s: &str, role: &str, card: u64, trace: &str,
             _ => {
                 jsonl(home, role, card, trace, "deploy.rebuild",
                     &format!(",\"target\":\"canonical\",\"crate\":\"{}\",\"reason\":\"cdhash-unreadable\"", c));
-                rebuild.push(c);
+                rebuild.push(format!("{} (cdhash-unreadable)", c));
                 continue;
             }
         };
@@ -2468,7 +2342,7 @@ fn promote_crates(home: &Path, werk_s: &str, role: &str, card: u64, trace: &str,
         } else {
             jsonl(home, role, card, trace, "deploy.rebuild",
                 &format!(",\"target\":\"canonical\",\"crate\":\"{}\",\"reason\":\"promote-copy-failed\"", c));
-            rebuild.push(c);
+            rebuild.push(format!("{} (promote-copy-failed)", c));
         }
     }
     Ok((promoted, rebuild))
@@ -2604,19 +2478,22 @@ fn deploy_canonical(home: &Path, werk_s: &str, role: &str, card: u64, trace: &st
     let record = fs::read_to_string(home.join("ops/logs/werk-deploy.jsonl")).unwrap_or_default();
     let demo = demo_cdhashes(&record, card);
     let demo_bins = demo_bin_cdhashes(&record, card);
-    let (promoted, rebuild) = promote_crates(home, werk_s, role, card, trace, &canon, &crates, &demo, &demo_bins)?;
-    prod_hashes.extend(promoted);
-    if !rebuild.is_empty() {
-        let only = rebuild.join(",");
-        let build_out = run_env(
-            Some(werk_s),
-            &[("CHORUS_TRACE_ID", trace), ("DEPLOY_ROLE", role), ("CHORUS_ROLE", role)],
-            "werk-build",
-            &[&card.to_string(), role, "--target", "canonical", "--only", &only],
-        )
-        .map_err(|e| died(home, role, card, trace, "canonical-build-fail",
-            format!("werk-build --target canonical failed; nothing installed: {}", e)))?;
-        prod_hashes.extend(parse_build_summary(&build_out));
+    // #5060 AC2 — deploy-prod ships the commit's bundle and builds nothing. No bundle
+    // for the werk's commit refuses the land before anything is copied.
+    if !crates.is_empty() {
+        let bundle = head_bundle(werk_s).map_err(|e| died(home, role, card, trace, "no-bundle",
+            format!("{} — deploy-prod ships the tested build and never builds; nothing installed", e)))?;
+        jsonl(home, role, card, trace, "deploy.bundle.read",
+            &format!(",\"dir\":\"{}\",\"units\":{}", bundle.0, bundle.1.len()));
+        let (promoted, rebuild) = promote_crates(home, werk_s, role, card, trace, &canon, &crates, &demo, &demo_bins, &bundle)?;
+        if !rebuild.is_empty() {
+            // a crate that cannot ship from the bundle (main moved under it, or the bundle
+            // lacks it) is refused; it is never rebuilt here with a warning. Re-run the card.
+            return Err(died(home, role, card, trace, "would-rebuild", format!(
+                "{} cannot ship from this commit's bundle — deploy-prod never rebuilds; re-run the card's cicd on current main",
+                rebuild.join(","))));
+        }
+        prod_hashes.extend(promoted);
     }
 
     // #3316 — "what you demo is what ships". A promoted crate was already checked against

@@ -84,6 +84,9 @@ fn canon_running_proof_fixture() -> (PathBuf, PathBuf) {
     // fallback is gated on it (#3431: lib-only crates emit no binaries).
     fs::write(origin.join("platform/services/chorus-inject/src/main.rs"), "fn main(){}").unwrap();
     fs::write(origin.join("platform/services/chorus-inject/src/lib.rs"), "// v0\n").unwrap();
+    // #5060 — every crate's inputs include shared/ (build_inputs); the land compares its tree
+    fs::create_dir_all(origin.join("platform/services/shared")).unwrap();
+    fs::write(origin.join("platform/services/shared/x.rs"), "// shared\n").unwrap();
     fs::create_dir_all(origin.join("config/launchagents")).unwrap();
     fs::write(origin.join("config/launchagents/com.chorus.inject.plist"), "<plist><string>chorus-inject</string></plist>").unwrap();
     git(&origin, &["add", "."]);
@@ -100,6 +103,7 @@ fn canon_running_proof_fixture() -> (PathBuf, PathBuf) {
     fs::write(werk.join("platform/services/chorus-inject/src/lib.rs"), "// w\n").unwrap();
     git(&werk, &["add", "."]);
     git(&werk, &["commit", "-q", "-m", "chorus-inject"]);
+    land(&werk, &home);
     let _ = fs::remove_file(&marker); // installed reads OLD until install → FULL deploy, not skip
     (home, werk_base)
 }
@@ -141,6 +145,27 @@ fn e2e_running_proof_unknown_pid_reds() {
 // `date` (the FUTURE-lstart shim → restarted), absent on the Linux CI runner. Pure verdict
 // logic is covered by lib.rs::running_verdict_tests; the platform-independent deploy guards
 // run in the other e2e tests.
+/// The card's commit squash-merged onto origin's main (a non-bare repo, so pulled
+/// there rather than pushed), and canonical brought up to it.
+fn merge_to_main(werk: &Path, home: &Path) {
+    let url = String::from_utf8(Command::new("git").args(["-C", home.to_str().unwrap(), "remote", "get-url", "origin"])
+        .output().unwrap().stdout).unwrap().trim().to_string();
+    let origin = PathBuf::from(url);
+    git(&origin, &["fetch", "-q", werk.to_str().unwrap(), "HEAD"]);
+    // squashed, as werk-merge's `gh pr merge --squash` lands it: main gets a new commit
+    // with the card's tree, and the werk's own commit stays off main
+    git(&origin, &["merge", "-q", "--squash", "FETCH_HEAD"]);
+    git(&origin, &["commit", "-q", "-m", "#7001 (silas) (#2) — landed"]);
+    git(home, &["pull", "-q", "--ff-only", "origin", "main"]);
+}
+
+/// #5060 — the land as deploy-prod sees it: the card's commit is on main (canonical
+/// fast-forwarded), and the werk holds the bundle its cicd run's build step wrote.
+fn land(werk: &Path, home: &Path) {
+    merge_to_main(werk, home);
+    bundle_fixture(werk, &[("rust", "chorus-inject", "DEADBEEF")]);
+}
+
 /// #5060 — the bundle werk-build's step writes for the werk's HEAD: one line per
 /// (kind, name, hash), each rust unit's file at rust/<name>. The demo reads this and
 /// builds nothing.
@@ -206,6 +231,9 @@ fn e2e_deploy_both_slots_and_guards() {
     // fallback is gated on it (#3431: lib-only crates emit no binaries).
     fs::write(origin.join("platform/services/chorus-inject/src/main.rs"), "fn main(){}").unwrap();
     fs::write(origin.join("platform/services/chorus-inject/src/lib.rs"), "// v0\n").unwrap();
+    // #5060 — every crate's inputs include shared/ (build_inputs); the land compares its tree
+    fs::create_dir_all(origin.join("platform/services/shared")).unwrap();
+    fs::write(origin.join("platform/services/shared/x.rs"), "// shared\n").unwrap();
     fs::create_dir_all(origin.join("config/launchagents")).unwrap();
     fs::write(origin.join("config/launchagents/com.chorus.inject.plist"),
         "<plist><string>chorus-inject</string></plist>").unwrap();
@@ -252,11 +280,22 @@ fn e2e_deploy_both_slots_and_guards() {
     fs::write(&bs, "").unwrap(); // reset werk-build call log
     let _ = fs::remove_file(&marker); // installed slot reads OLD until install runs
     fs::write(&inst, "").unwrap(); let _ = fs::write(&lc, "");
+    // === #5060 AC2 NEGATIVE: deploy-prod with no bundle for the commit refuses, builds nothing ===
+    let bundles = werk.join("target/bundles");
+    let held = werk.join("target/bundles.held");
+    merge_to_main(&werk, &home);
+    fs::rename(&bundles, &held).unwrap();
+    let e = deploy(7001, "silas", "canonical", &home, &werk_base).expect_err("no bundle => deploy-prod refuses");
+    assert!(e.contains("no bundle for commit"), "names the missing bundle: {}", e);
+    assert!(read(&bs).is_empty(), "deploy-prod must never build: {}", read(&bs));
+    assert!(read(&inst).is_empty(), "nothing installed without a bundle: {}", read(&inst));
+    fs::rename(&held, &bundles).unwrap();
+
     let r = deploy(7001, "silas", "canonical", &home, &werk_base).expect("native prod deploy");
     assert!(r.contains("target=canonical") && r.contains("chorus-inject"), "prod summary: {}", r);
-    // built from canonical, crate-scoped, via the one structural build tool
-    assert!(read(&bs).contains("--target canonical"), "werk-build built from canonical: {}", read(&bs));
-    assert!(read(&bs).contains("--only chorus-inject"), "crate-scoped to the card's crate: {}", read(&bs));
+    // #5060 AC2 — shipped from the commit's bundle; nothing built
+    assert!(read(&bs).is_empty(), "deploy-prod compiles nothing (werk-build not run): {}", read(&bs));
+    assert!(read(&home.join("ops/logs/werk-deploy.jsonl")).contains("deploy.promoted"), "promoted from the bundle");
     // installed natively via chorus-bin-install to canonical (no chorus-deploy delegation)
     assert!(read(&inst).contains("--target canonical") && read(&inst).contains("chorus-inject"),
         "native install via chorus-bin-install: {}", read(&inst));
@@ -273,6 +312,16 @@ fn e2e_deploy_both_slots_and_guards() {
     let r2 = deploy(7001, "silas", "canonical", &home, &werk_base)
         .expect("behind-werk canonical must NOT refuse werk-stale (#3222 removed the guard)");
     assert!(r2.contains("target=canonical"), "behind werk still deploys from main: {}", r2);
+
+    // === #5060 NEGATIVE: main moved UNDER the shipped crate → refused, never rebuilt ===
+    fs::write(origin.join("platform/services/chorus-inject/src/lib.rs"), "// peer\n").unwrap();
+    git(&origin, &["commit", "-q", "-am", "peer changes chorus-inject"]);
+    git(&home, &["pull", "-q", "--ff-only", "origin", "main"]);
+    fs::write(&bs, "").unwrap();
+    let e3 = deploy(7001, "silas", "canonical", &home, &werk_base)
+        .expect_err("main moved under the crate => the bundle is not main's build; refuse");
+    assert!(e3.contains("main-moved-under-the-crate") && e3.contains("never rebuilds"), "names why: {}", e3);
+    assert!(read(&bs).is_empty(), "refused, not rebuilt with a warning: {}", read(&bs));
     std::env::remove_var("CHORUS_HOME");
 
     // === branch mismatch → refuse (still guarded before the canonical dispatch) ===

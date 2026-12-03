@@ -4,8 +4,9 @@
 # @card: #5060
 # @owner: silas
 #
-# #5060 AC2 — after werk-build, the steps compile nothing. The demo installs the units
-# of the commit's bundle; werk-test runs the bundled build of a target the bundle holds.
+# #5060 AC2 — after werk-build, the steps compile nothing. The demo, env-up and
+# deploy-prod install the units of the commit's bundle; werk-test runs the bundled build
+# of a target the bundle holds.
 # NEGATIVE PROOF: with no bundle for the commit the demo fails and werk-build is never
 # called; a target the bundle does not hold is never passed off as bundled.
 
@@ -16,7 +17,7 @@ setup() {
   command -v cargo >/dev/null || skip "no cargo — UNMEASURED here, not green"
 }
 
-@test "AC2: the demo installs the commit's bundle, builds nothing, and fails with no bundle" {
+@test "AC2: the demo and deploy-prod ship the commit's bundle, build nothing, and refuse with no bundle or when main moved under the crate" {
   CARGO_TARGET_DIR="$TGT" run cargo test -q --manifest-path "$ROOT/platform/services/werk-deploy/Cargo.toml" --test e2e e2e_deploy_both_slots_and_guards
   [ "$status" -eq 0 ] || { echo "$output" | tail -20; return 1; }
   [[ "$output" == *"1 passed"* ]] || { echo "$output" | tail -5; return 1; }
@@ -32,11 +33,12 @@ setup() {
   [ "$status" -eq 0 ] && [[ "$output" == *"2 passed"* ]] || { echo "$output" | tail -20; return 1; }
 }
 
-@test "AC2: the demo path no longer calls werk-build" {
-  # the target=werk path must read head_bundle; the only werk-build call left is the canonical build
+@test "AC2: neither the demo nor deploy-prod can call werk-build" {
+  # the e2e above proves the behaviour; this keeps a later edit from bringing a build back
   run grep -c '"werk-build",' "$ROOT/platform/services/werk-deploy/src/lib.rs"
-  [ "$output" = "1" ] || { echo "werk-build calls in werk-deploy: $output"; return 1; }
-  grep -q 'head_bundle(&werk_s)' "$ROOT/platform/services/werk-deploy/src/lib.rs"
+  [ "$output" = "0" ] || { echo "werk-build calls in werk-deploy: $output"; return 1; }
+  run grep -c 'head_bundle(werk_s)\|head_bundle(&werk_s)' "$ROOT/platform/services/werk-deploy/src/lib.rs"
+  [ "$output" = "2" ] || { echo "bundle reads in werk-deploy (demo + prod): $output"; return 1; }
 }
 
 @test "AC2: env-up uses a bundled service as built, refuses a changed one, and refuses no bundle in a run" {
