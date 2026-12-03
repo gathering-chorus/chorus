@@ -9,17 +9,29 @@ FX="$ROOT/platform/tests/fixtures/5021"
 SNAP_PARTS=("$FX/principles-2026-11-20.part-aa.nq" "$FX/principles-2026-11-20.part-ab.nq"
             "$FX/principles-2026-11-20.part-ac.nq" "$FX/principles-2026-11-20.part-ad.nq")
 PV="$ROOT/platform/scripts/policy-validate"
+# #5059 (Jeff 12-02 17:25): the snapshot is frozen at 2026-11-20, so the model it is judged by is
+# frozen with it: the shapes, the Domain row's model files and the retirements as #5021 landed them
+# (its land commit). Read live, a later shape change turned the "before" reds green (SHACL 3 -> 0)
+# and the negative proof could no longer go red. Only the policy rows (the rules) are read live.
+MODEL_AT=04f703d70
+MODEL_FILES=(roles/silas/ontology/chorus.ttl roles/silas/ontology/core-shape-4576.ttl
+             roles/silas/ontology/session-model-4302.ttl roles/wren/ontology/principles-3749.ttl
+             roles/wren/ontology/domains-wren-silas.ttl designing/schemas/model-retirements.jsonl)
 COUNT="$ROOT/platform/scripts/policy-count"
 
 build_5021() {
   T="$BATS_TEST_TMPDIR"
   SNAP="$T/snapshot.nq"
   cat "${SNAP_PARTS[@]}" > "$SNAP"
-  python3 "$FX/after.py" "$ROOT" "$SNAP" "$T/after.nq"
-  python3 "$FX/after.py" --before "$ROOT" "$SNAP" "$T/before.nq"
+  # the model as of the snapshot; a commit that cannot be read is a broken setup, never a pass
+  M="$T/model-at-snapshot"; mkdir -p "$M"
+  git -C "$ROOT" archive -o "$T/model-at-snapshot.tar" "$MODEL_AT" "${MODEL_FILES[@]}" || { echo "cannot read the model at $MODEL_AT"; return 1; }
+  tar -x -C "$M" -f "$T/model-at-snapshot.tar" || { echo "cannot unpack the model at $MODEL_AT"; return 1; }
+  python3 "$FX/after.py" "$M" "$SNAP" "$T/after.nq"
+  python3 "$FX/after.py" --before "$M" "$SNAP" "$T/before.nq"
   for f in roles/silas/ontology/chorus.ttl roles/silas/ontology/core-shape-4576.ttl \
            roles/silas/ontology/session-model-4302.ttl roles/wren/ontology/principles-3749.ttl; do
-    riot --output=nt "$ROOT/$f"
+    riot --output=nt "$M/$f"
   done > "$T/shapes.nt"
   # the complete-domain rows as the land leaves them: #5020's, with #5021's changes over them
   python3 - "$ROOT" "$T/policies.json" <<'PY'

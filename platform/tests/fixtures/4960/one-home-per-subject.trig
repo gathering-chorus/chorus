@@ -1,4 +1,9 @@
 @prefix c: <https://jeffbridwell.com/chorus#> .
-# the 2026-08-14 class: pulse typed in both home graphs
-<urn:chorus:ontology> { c:pulse a c:Product . }
-<urn:chorus:instances> { c:pulse a c:Product . }
+# #5059 — the 2026-12-01 class: a machine typed in the infrastructure domain graph and in the
+# ontology graph, with urn:chorus:instances empty. The old check (ontology x instances) counted 0.
+<urn:chorus:domains:infrastructure> { c:machine-library a c:Machine . c:machine-bedroom a c:Machine . }
+<urn:chorus:ontology> { c:machine-library a c:Machine . }
+# one home only: never counted
+<urn:chorus:domains:practices> { c:practice-x a c:Practice . }
+# a graph outside chorus storage is not a home
+<urn:gathering:people> { c:practice-x a c:Practice . }

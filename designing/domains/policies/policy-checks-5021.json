@@ -13,12 +13,12 @@
   {
     "name": "domain-properties-declared",
     "label": "A domain's rows carry only the properties their shape declares",
-    "comment": "Complete-domain rule (#5021; Wren 18:09, after the generated doors served status \"\" on classes with no status): each (class, property) pair stored on a row in the domain's graph that the class's shape does not declare (sh:property, its sh:node shapes, or an sh:or branch). The four Dublin Core stamps are CoreShape's rule, written by the DAL (#4312), so they count as declared.",
+    "comment": "Complete-domain rule (#5021; Wren 18:09, after the generated doors served status \"\" on classes with no status): each (class, property) pair stored on a row in the domain's graph that the class's shape does not declare (sh:property, its sh:node shapes, or an sh:or branch). The four Dublin Core stamps are CoreShape's rule, written by the DAL (#4312), so they count as declared. #5059 (Jeff 12-02 16:44): a shape covers its target class's subclasses too (SHACL targetClass semantics), so the check follows ?c rdfs:subClassOf* ?t to sh:targetClass ?t; #5056's BusinessDecision rows inherit DecisionShape's fields and were counted 215 to 222. Measured 2026-12-02 16:58: 189; baseline 189.",
     "gate": "data",
     "status": "ratchet",
-    "baseline": "215",
+    "baseline": "189",
     "checkKind": "sparql",
-    "checkSpec": "SELECT DISTINCT ?c ?p WHERE { GRAPH <urn:chorus:domains:{domain}> { ?s a ?c ; ?p ?o FILTER(?p != rdf:type && ?p NOT IN (<http://purl.org/dc/terms/created>, <http://purl.org/dc/terms/modified>, <http://purl.org/dc/terms/creator>, <http://purl.org/dc/terms/contributor>)) } FILTER NOT EXISTS { GRAPH <urn:chorus:ontology> { ?sh sh:targetClass ?c . { ?sh sh:property/sh:path ?p } UNION { ?sh sh:node/sh:property/sh:path ?p } UNION { ?sh sh:or/rdf:rest*/rdf:first/sh:property/sh:path ?p } } } }",
+    "checkSpec": "SELECT DISTINCT ?c ?p WHERE { GRAPH <urn:chorus:domains:{domain}> { ?s a ?c ; ?p ?o FILTER(?p != rdf:type && ?p NOT IN (<http://purl.org/dc/terms/created>, <http://purl.org/dc/terms/modified>, <http://purl.org/dc/terms/creator>, <http://purl.org/dc/terms/contributor>)) } FILTER NOT EXISTS { GRAPH <urn:chorus:ontology> { ?c rdfs:subClassOf* ?t . ?sh sh:targetClass ?t . { ?sh sh:property/sh:path ?p } UNION { ?sh sh:node/sh:property/sh:path ?p } UNION { ?sh sh:or/rdf:rest*/rdf:first/sh:property/sh:path ?p } } } }",
     "violationFixture": "platform/tests/fixtures/5021/domain-properties-declared.trig"
   },
   {

@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""#5059: the three completeness checks that could not fail, rewritten so they can. DRY RUN unless --apply.
+# @domain: policies
+
+Measured 2026-12-01 (Jeff 08:05 yes, /card 09:30), counted again 2026-12-02 16:10 against the store
+and canonical main:
+  one-home-per-subject      read ontology x instances; instances holds 0 triples. Now any two
+                            urn:chorus: graphs. 113 subjects; baseline 113.
+  step-implemented          read instances; the steps now live in the value-streams domain graph.
+                            Now the step wherever it is stored. 0 (athena 4/4, werk 9/9); baseline 0.
+  qual-stdout-to-loki-...   listed committed *.log files, which .gitignore hides. Now also every
+                            tracked plist StandardOut/ErrorPath ending .log. 236; baseline 236.
+The plan is the three rows of designing/data/policy-checks-4960.json (the checks' one home, which
+policy-check-field and the 4960 negative proofs read), so the store and the repo cannot differ.
+Each is a CHANGE to a row the door already holds. Written by the card's role (silas owns the
+policies rows, permissions-4183.ttl).
+The door, the runner, the compare, the 403 wait and the exit codes are land-4960-rows' own
+(one implementation): this script only narrows the plan to these three rows.
+Folded in 12-02 16:44 (Jeff): domain-properties-declared (#5021's plan) now follows ?c rdfs:subClassOf* ?t to
+sh:targetClass ?t, as SHACL does; 222 on main after #5056's land, 189 with the fix; baseline 189.
+Exit 0 = plan printed (or applied); 1 = a write was refused; 2 = the door or the plan could not be read.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_loader = importlib.machinery.SourceFileLoader("land4960", os.path.join(HERE, "land-4960-rows"))
+_spec = importlib.util.spec_from_loader("land4960", _loader)
+land = importlib.util.module_from_spec(_spec)
+_loader.exec_module(land)
+
+NAMES = ("one-home-per-subject", "step-implemented", "qual-stdout-to-loki-no-log-files")
+# folded in (Jeff 12-02 16:44): domain-properties-declared follows subClassOf* to its shape; its
+# one home is #5021's plan
+PLAN_5021 = os.path.join(land.ROOT, "designing/domains/policies/policy-checks-5021.json")
+SUBCLASS = "domain-properties-declared"
+land.DOOR_CLASS = {"policies": land.DOOR_CLASS["policies"]}
+
+
+def plan(_live):
+    rows = [x for x in land.checks() if x[1] in NAMES]
+    if sorted(n for _, n, _ in rows) != sorted(NAMES):
+        raise ValueError(f"the plan holds {[n for _, n, _ in rows]}, not {list(NAMES)}")
+    sub = [r for r in json.load(open(PLAN_5021)) if r["name"] == SUBCLASS]
+    if len(sub) != 1:
+        raise ValueError(f"{SUBCLASS} is not once in {PLAN_5021}")
+    return rows + [("policies", SUBCLASS, {k: sub[0][k] for k in ("comment", "baseline", "checkSpec")})]
+
+
+land.plan = plan
+
+if __name__ == "__main__":
+    sys.exit(land.main(sys.argv[1:]))

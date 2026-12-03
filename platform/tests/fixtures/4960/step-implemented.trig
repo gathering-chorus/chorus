@@ -1,3 +1,8 @@
 @prefix c: <https://jeffbridwell.com/chorus#> .
-# a werk step with no implementation
-<urn:chorus:instances> { c:step-x a c:ValueStreamStep ; c:inStream c:value-stream-werk . }
+# #5059 — a werk step where the steps live now (value-streams), with no implementation;
+# urn:chorus:instances is empty. The old check read only instances and counted 0.
+<urn:chorus:domains:value-streams> {
+  c:step-x a c:ValueStreamStep ; c:inStream c:value-stream-werk .
+  c:step-y a c:ValueStreamStep ; c:inStream c:value-stream-werk ; c:implementedBy "werk-build" .
+  c:step-z a c:ValueStreamStep ; c:inStream c:value-stream-loom .
+}
