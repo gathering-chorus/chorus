@@ -559,7 +559,7 @@ mod tests {
     // #5058 AC1/AC2 — compaction after every copy
     #[test]
     fn compact_drops_the_old_generation() {
-        assert_eq!(compact_url("http://localhost:3030", "staging"), "http://localhost:3030/$/compact/staging?deleteOld=true");
+        assert_eq!(compact_url("http://fuseki.test:9", "staging"), "http://fuseki.test:9/$/compact/staging?deleteOld=true");
     }
 
     #[test]
