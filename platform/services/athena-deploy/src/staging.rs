@@ -224,7 +224,69 @@ pub fn copy(base: &str, prod: &str, staging: &str, manifest_path: &str) -> Resul
         None => { let _ = std::fs::remove_file(&stamp); }
     }
     let total: usize = parse_manifest(&lines.join("\n")).iter().map(|(_, n, _)| n).sum();
-    Ok(format!("staging copy: {} graphs, {} triples, counts equal prod; manifest {}", lines.len(), total, manifest_path))
+    // #5058 — TDB2 never frees what a PUT replaced: every copy left a whole model behind
+    // (staging 384 GB on 2026-12-01, a few hundred MB of live rows). Compact after the copy.
+    let compacted = compact(base, prod, staging)?;
+    Ok(format!("staging copy: {} graphs, {} triples, counts equal prod; manifest {}; {}", lines.len(), total, manifest_path, compacted))
+}
+
+/// #5058 — Fuseki's compaction of one dataset, dropping the old generation
+/// (without `deleteOld` the old Data-NNNN stays on disk and nothing is freed).
+pub fn compact_url(base: &str, ds: &str) -> String {
+    format!("{base}/$/compact/{ds}?deleteOld=true")
+}
+
+/// #5058 — compaction is a write to the store: only staging, never prod. Pure.
+pub fn compact_guard(staging: &str, prod: &str) -> Result<(), String> {
+    if staging.trim().is_empty() || staging == prod {
+        return Err(format!("staging-is-prod: refusing to compact /{prod}"));
+    }
+    Ok(())
+}
+
+/// #5058 — the task id Fuseki answers a compaction with (`{"taskId": "7", ...}`). Pure.
+pub fn task_id(body: &str) -> Option<String> {
+    let at = body.find("\"taskId\"")?;
+    let rest = &body[at + 8..];
+    let rest = rest[rest.find(':')? + 1..].trim_start().trim_start_matches('"');
+    let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// #5058 — one poll of `/$/tasks/<id>`: None while it runs (no `finished`), else
+/// whether it succeeded. A task that finished without `"success": true` failed. Pure.
+pub fn task_outcome(body: &str) -> Option<bool> {
+    if !body.contains("\"finished\"") {
+        return None;
+    }
+    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    Some(compact.contains("\"success\":true"))
+}
+
+/// #5058 — compact staging and wait for Fuseki's task to finish. The athena pipeline
+/// runs on the `werk` queue (one run at a time), so no other run is using staging here.
+pub fn compact(base: &str, prod: &str, staging: &str) -> Result<String, String> {
+    compact_guard(staging, prod)?;
+    let started = std::time::Instant::now();
+    let (body, code) = curl(&["-X", "POST", &compact_url(base, staging)])?;
+    if code != "200" {
+        return Err(format!("compact-http-{code}"));
+    }
+    let id = task_id(&body).ok_or_else(|| format!("compact: no taskId in Fuseki's answer: {}", body.trim()))?;
+    let limit = std::time::Duration::from_secs(
+        std::env::var("STAGING_COMPACT_WAIT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(3600));
+    loop {
+        let (t, c) = curl(&[&format!("{base}/$/tasks/{id}")])?;
+        if c != "200" {
+            return Err(format!("compact-task-http-{c}"));
+        }
+        match task_outcome(&t) {
+            Some(true) => return Ok(format!("staging compacted in {}s (task {id})", started.elapsed().as_secs())),
+            Some(false) => return Err(format!("compact task {id} failed: {}", t.trim())),
+            None if started.elapsed() > limit => return Err(format!("compact task {id} still running after {}s", limit.as_secs())),
+            None => std::thread::sleep(std::time::Duration::from_secs(5)),
+        }
+    }
 }
 
 
@@ -487,6 +549,43 @@ pub fn rollback(base: &str, prod: &str, manifest_path: &str) -> Result<String, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // #5058 AC1/AC2 — compaction after every copy
+    #[test]
+    fn compact_drops_the_old_generation() {
+        assert_eq!(compact_url("http://localhost:3030", "staging"), "http://localhost:3030/$/compact/staging?deleteOld=true");
+    }
+
+    #[test]
+    fn negative_proof_compact_refuses_prod() {
+        assert!(compact_guard("pods", "pods").unwrap_err().contains("staging-is-prod"));
+        assert!(compact_guard("", "pods").is_err());
+        assert!(compact_guard("staging", "pods").is_ok());
+    }
+
+    #[test]
+    fn reads_the_task_id_fuseki_answers() {
+        assert_eq!(task_id(r#"{ "taskId" : "7" , "requestId" : 12 }"#).as_deref(), Some("7"));
+        assert_eq!(task_id(r#"{"taskId":12}"#).as_deref(), Some("12"));
+        assert_eq!(task_id("<html>401</html>"), None);
+    }
+
+    #[test]
+    fn a_task_is_running_until_finished_and_failed_unless_success() {
+        assert_eq!(task_outcome(r#"{ "task" : "Compact" , "taskId" : "7" , "started" : "x" }"#), None);
+        assert_eq!(task_outcome(r#"{ "taskId" : "7" , "finished" : "y" , "success" : true }"#), Some(true));
+        // negative proof: finished without success is a failure, never a pass
+        assert_eq!(task_outcome(r#"{ "taskId" : "7" , "finished" : "y" , "success" : false }"#), Some(false));
+        assert_eq!(task_outcome(r#"{ "taskId" : "7" , "finished" : "y" }"#), Some(false));
+    }
+
+    #[test]
+    fn the_copy_compacts_after_writing_its_manifest() {
+        let src = include_str!("staging.rs");
+        let copy = &src[src.find("pub fn copy(").unwrap()..src.find("pub fn compact_url(").unwrap()];
+        let (m, c) = (copy.find("std::fs::write(manifest_path").unwrap(), copy.find("compact(base, prod, staging)?").unwrap());
+        assert!(c > m, "compaction must follow the copy");
+    }
 
 
     fn h(v: &[(&str, &str)]) -> Vec<(String, String)> { v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
