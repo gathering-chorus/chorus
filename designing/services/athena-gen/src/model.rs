@@ -35,8 +35,8 @@ pub struct Field {
     pub name: String,
     /// #4995 — every sh:path with this local name, whole, the unit's namespace first.
     /// athena-make's rule (#3749/#4291): one field per name; a read takes the first
-    /// IRI that holds a value (chorus: wins ties), a write goes to every IRI. Empty for
-    /// a path that is not an IRI (a blank-node sh:inversePath).
+    /// IRI that holds a value (chorus: wins ties), a write goes to every IRI. A path that
+    /// is not an IRI (a blank-node sh:inversePath) is no field at all (#5065 AC3).
     pub iris: Vec<String>,
     pub kind: Kind,
     pub required: bool,
@@ -372,14 +372,19 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
     let mut fields = Vec::new();
     for p in props {
         let path = p["path"].clone();
+        // #5065 AC3 — a path that is not an IRI (a blank-node sh:inversePath, Wine Diary's
+        // one-rating-per-tasting) names no field: it used to become a field called `_:<hash>`,
+        // a random name in every row (tastings; chorus value-streams, domains, services)
+        if !path.starts_with("http") {
+            continue;
+        }
         let fname = local_name(&path);
         // sh:in in model order: a member's position is how many list cells precede it
-        // #4514 — a path that is not an IRI (a blank-node sh:inversePath) has no sh:in to read
-        let allowed: Vec<String> = if !path.starts_with("http") { Vec::new() } else { select(store, &format!(
+        let allowed: Vec<String> = select(store, &format!(
             "SELECT ?v (COUNT(?mid) AS ?pos) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:property ?p . \
              ?p sh:path <{path}> ; sh:in ?l . ?l rdf:rest* ?mid . ?mid rdf:rest* ?node . ?node rdf:first ?v }} \
              GROUP BY ?v ?node ORDER BY ?pos"))?
-            .into_iter().map(|r| r["v"].clone()).collect() };
+            .into_iter().map(|r| r["v"].clone()).collect();
         let is_link = p.contains_key("class") || p.get("nodeKind").is_some_and(|k| k.ends_with("#IRI"));
         let kind = if is_link {
             Kind::Link { class: p.get("class").map(|c| local_name(c)) }
@@ -387,7 +392,7 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
             Kind::Literal { datatype: p.get("datatype").map_or_else(|| "string".into(), |d| local_name(d)) }
         };
         fields.push(Field {
-            iris: if path.starts_with("http") { vec![path.clone()] } else { Vec::new() },
+            iris: vec![path.clone()],
             name: fname,
             kind,
             required: p.get("min").and_then(|m| m.parse::<u32>().ok()).unwrap_or(0) > 0,

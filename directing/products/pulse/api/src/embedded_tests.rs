@@ -47,7 +47,14 @@ fn body_for(c: &ClassDef, name: &str) -> String {
     Value::Object(b).to_string()
 }
 
+/// #5065 AC2 — the identity setup main() does, through the same function main() calls.
+/// Every test that reaches the verifier sets it first, so none reads Chorus's people.
+fn identity() {
+    crate::configure_identity(crate::declared_identity_prefix()).expect("the product's identity model");
+}
+
 fn ctx<'a>(store: &'a Sparql) -> Ctx<'a> {
+    identity();
     let who = Box::leak(Box::new(auth::build("http://127.0.0.1:9/", |_| None)));
     Ctx { store, who, events: String::new(), reads_public: true }
 }
@@ -199,13 +206,21 @@ fn negative_proof_an_append_grant_does_not_open_reads() {
 fn sign_in_reads_this_store_not_a_remote_one() {
     // #4524 S1: the checker's queries are answered by the product's own engine. The
     // closure here is the one main() builds; no endpoint exists in this test at all.
-    let e = Embedded::memory();
-    let home = format!("{}domains:security", chorus_oidc::identity_model::identity_model().graph_prefix);
-    e.update(&format!("INSERT DATA {{ GRAPH <{home}> {{ <{NS}principal-art> a <{NS}Principal> ; <{NS}webId> \"https://id.example/art#me\" }} }}")).unwrap();
-    let engine: std::sync::Arc<dyn Engine> = std::sync::Arc::new(e);
-    let q = { let e = engine.clone(); move |q: &str| e.select_json(q).ok() };
-    let ids = chorus_oidc::oidc::resolve_principal_webids(&q).expect("the store answered");
-    assert_eq!(ids, vec!["https://id.example/art#me".to_string()]);
+    // #5065 AC2 — with the identity setup main() does, so the people are this product's.
+    identity();
+    let webids = |invited: bool| {
+        let e = Embedded::memory();
+        let home = format!("{}domains:security", crate::declared_identity_prefix());
+        if invited {
+            e.update(&format!("INSERT DATA {{ GRAPH <{home}> {{ <{NS}principal-art> a <{NS}Principal> ; <{NS}webId> \"https://id.example/art#me\" }} }}")).unwrap();
+        }
+        let engine: std::sync::Arc<dyn Engine> = std::sync::Arc::new(e);
+        let q = { let e = engine.clone(); move |q: &str| e.select_json(q).ok() };
+        chorus_oidc::oidc::resolve_principal_webids(&q).expect("the store answered")
+    };
+    assert_eq!(webids(true), vec!["https://id.example/art#me".to_string()]);
+    // NEGATIVE PROOF: with the invited person not in the store, nobody signs in
+    assert!(webids(false).is_empty(), "an empty store invites no one");
 }
 
 /// #4757 — the root header is retired: GET /<product> is an unknown route, never a header.

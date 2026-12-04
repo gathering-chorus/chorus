@@ -298,6 +298,21 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
     }
 }
 
+/// #5065 AC2 — the one identity setup: the shared verifier reads this product's people (its
+/// namespace, the identity graphs under `identity_graph_prefix`). main() and the generated
+/// sign-in test both call it, so a test can never skip the setup main does (Wine Diary's
+/// sign-in test read Chorus's graphs and failed, 49/50).
+pub(crate) fn configure_identity(identity_graph_prefix: &str) -> Result<(), String> {
+    chorus_oidc::identity_model::configure(chorus_oidc::identity_model::IdentityModel::new(model::NS, identity_graph_prefix))
+}
+
+/// The identity graph prefix the model declares (`identity.graph_prefix`, a setting every
+/// generated product must have), the value a test configures with.
+#[cfg(test)]
+pub(crate) fn declared_identity_prefix() -> &'static str {
+    model::SETTINGS.iter().find(|(k, _)| *k == "identity.graph_prefix").map(|(_, v)| *v).unwrap_or("")
+}
+
 fn main() {
     // #4814 AC2 — a panic on ANY thread ends the process (tiny_http's accept thread
     // panics on EMFILE and would otherwise leave a live process that never answers);
@@ -337,7 +352,7 @@ fn main() {
     } else { graph };
     // #4519 — the shared verifier reads THIS product's people (its namespace, its
     // identity graphs), never Chorus's; a verifier already set to another model is refused
-    if let Err(m) = chorus_oidc::identity_model::configure(chorus_oidc::identity_model::IdentityModel::new(model::NS, &s.identity_graph_prefix)) {
+    if let Err(m) = configure_identity(&s.identity_graph_prefix) {
         eprintln!("{PRODUCT}-api: {m}");
         std::process::exit(2);
     }
