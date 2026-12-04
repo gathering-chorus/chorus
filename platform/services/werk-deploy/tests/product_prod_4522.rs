@@ -77,6 +77,11 @@ fn watch(t: &Path, root: &Path) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>
     (stop, h)
 }
 
+/// the test runner: the fixture account (the CHORUS_PRODUCT_ACCOUNT seam names it)
+fn me() -> String {
+    String::from_utf8(Command::new("/usr/bin/id").arg("-un").output().unwrap().stdout).unwrap().trim().to_string()
+}
+
 fn restarts(t: &Path) -> usize {
     fs::read_to_string(t.join("restarts")).map(|s| s.lines().count()).unwrap_or(0)
 }
@@ -117,17 +122,28 @@ fn deploy_prod_ships_the_bundled_product_and_its_own_account_installs_it_4522() 
     std::env::set_var("CHORUS_HOME", &home);
     std::env::set_var("CHORUS_PRODUCT_ROOT", &root);
     std::env::set_var("CHORUS_PRODUCT_INSTALL_TIMEOUT_SECS", "20");
+
+    // NEGATIVE PROOF (Kade 10:46): a root not owned by the product's own account is refused
+    // before anything is dropped into it
+    std::env::remove_var("CHORUS_PRODUCT_ACCOUNT");
+    let e = deploy(94530, "silas", "canonical", &home, &base).unwrap_err();
+    assert!(e.contains("a product never runs as a chorus role account"), "{e}");
+    assert_eq!(fs::read_dir(root.join("inbox")).unwrap().count(), 0, "nothing dropped");
+
+    std::env::set_var("CHORUS_PRODUCT_ACCOUNT", me());
     let (stop, h) = watch(&t, &root);
     let out = deploy(94530, "silas", "canonical", &home, &base);
     stop.store(true, Ordering::SeqCst);
     h.join().unwrap();
     std::env::remove_var("CHORUS_PRODUCT_ROOT");
+    std::env::remove_var("CHORUS_PRODUCT_ACCOUNT");
     let out = out.expect("deploy-prod of the product");
     assert!(out.starts_with(&format!("{API}={} target=canonical (product wine-diary, release ", good.1)), "{out}");
     assert_eq!(live_cdhash(&root), good.1, "the account's bin/ holds the bundled binary");
     assert_eq!(restarts(&t), 1, "the API was restarted once, through its restart command");
     let rec = fs::read_to_string(home.join("ops/logs/werk-deploy.jsonl")).unwrap();
     assert!(rec.contains("\"product\":\"wine-diary\"") && rec.contains("\"event\":\"deploy.completed\""), "{rec}");
+    assert!(rec.contains(&format!("\"seam\":\"{}\"", me())), "a deploy under the seam says so: {rec}");
 
     // NEGATIVE PROOF: a re-fire with nothing new acts on nothing (a receipted release is never redone)
     let again = installer(&t, &root).output().unwrap();
@@ -145,9 +161,10 @@ fn a_release_that_fails_health_is_rolled_back_and_refused_4522() {
     let root = account(&t);
     let good = product(&t, "/usr/bin/true", "good");
     let bad = product(&t, "/usr/bin/false", "bad");
+    std::env::set_var("CHORUS_PRODUCT_ACCOUNT", me());
     let (stop, h) = watch(&t, &root);
-    let first = ship_release(root.to_str().unwrap(), &good.0, &release(&good), Duration::from_secs(20));
-    let second = ship_release(root.to_str().unwrap(), &bad.0, &release(&bad), Duration::from_secs(20));
+    let first = ship_release(root.to_str().unwrap(), &me(), &good.0, &release(&good), Duration::from_secs(20));
+    let second = ship_release(root.to_str().unwrap(), &me(), &bad.0, &release(&bad), Duration::from_secs(20));
     stop.store(true, Ordering::SeqCst);
     h.join().unwrap();
     first.expect("the healthy release installs");
@@ -166,8 +183,9 @@ fn a_release_whose_binary_is_not_its_cdhash_is_refused_untouched_4522() {
     let root = account(&t);
     let good = product(&t, "/usr/bin/true", "good");
     let bad = product(&t, "/usr/bin/false", "bad");
+    std::env::set_var("CHORUS_PRODUCT_ACCOUNT", me());
     let (stop, h) = watch(&t, &root);
-    let e = ship_release(root.to_str().unwrap(), &bad.0, &release(&good), Duration::from_secs(20)).unwrap_err();
+    let e = ship_release(root.to_str().unwrap(), &me(), &bad.0, &release(&good), Duration::from_secs(20)).unwrap_err();
     stop.store(true, Ordering::SeqCst);
     h.join().unwrap();
     assert!(e.contains("cdhash mismatch"), "{e}");
@@ -183,7 +201,8 @@ fn no_installer_answer_is_red_4522() {
     let t = tmp("silent");
     let root = account(&t);
     let good = product(&t, "/usr/bin/true", "good");
-    let e = ship_release(root.to_str().unwrap(), &good.0, &release(&good), Duration::from_millis(600)).unwrap_err();
+    std::env::set_var("CHORUS_PRODUCT_ACCOUNT", me());
+    let e = ship_release(root.to_str().unwrap(), &me(), &good.0, &release(&good), Duration::from_millis(600)).unwrap_err();
     assert!(e.contains("no answer from the product installer"), "{e}");
     let _ = fs::remove_dir_all(&t);
 }

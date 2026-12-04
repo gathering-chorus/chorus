@@ -128,6 +128,43 @@ pub fn stage_release(root: &str, id: &str, src_binary: &str, r: &Release) -> R<(
     write_whole(&inbox_file(root, id, "tsv"), release_tsv(r).as_bytes(), 0o644)
 }
 
+/// The account the product runs as: the product's name. CHORUS_PRODUCT_ACCOUNT is the
+/// tests' seam (their fixture account is the test runner) and no pipeline sets it.
+pub fn expected_account(product: &str) -> String {
+    account_seam().unwrap_or_else(|| product.to_string())
+}
+
+fn account_seam() -> Option<String> {
+    std::env::var("CHORUS_PRODUCT_ACCOUNT").ok().filter(|s| !s.trim().is_empty())
+}
+
+/// #4522 (Kade 10:46) — may bin/'s owner be taken as the product's account? Only the
+/// expected account passes. Root and Jeff's own account never do, seam or not; a chorus
+/// role account (`chorus-*`, the deployer) only when `seam` names it exactly — the tests'
+/// fixture account is the test runner, and no pipeline sets the seam (test below). Pure.
+pub fn account_refusal(owner: &str, expected: &str, seam: bool) -> Option<String> {
+    if owner == "root" || owner == "jeffbridwell" {
+        return Some(format!("bin/ is owned by {owner}: a product never runs as root or as Jeff"));
+    }
+    if owner.starts_with("chorus-") && !(seam && owner == expected) {
+        return Some(format!("bin/ is owned by {owner}: a product never runs as a chorus role account"));
+    }
+    (owner != expected).then(|| format!("bin/ is owned by {owner}, not the product's own account {expected}"))
+}
+
+/// bin/'s owner uid, once its owner is the product's account; Err otherwise.
+pub fn check_account(root: &str, expected: &str) -> R<u32> {
+    let uid = fs::metadata(dir(root, BIN)).map(|m| m.uid())
+        .map_err(|e| format!("{root}/{BIN}: {e} — the product's account is not set up (its one root step)"))?;
+    let name = std::process::Command::new("/usr/bin/id").args(["-nu", &uid.to_string()]).output().ok()
+        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| uid.to_string());
+    match account_refusal(&name, expected, account_seam().as_deref() == Some(expected)) {
+        Some(why) => Err(format!("{root}: {why}")),
+        None => Ok(uid),
+    }
+}
+
 /// Is an `installed` receipt a real install? Its cdhash must be the release's and the file
 /// must be owned by the account that owns bin/ (Kade 10:36). Pure.
 pub fn receipt_verdict(receipt: &str, receipt_uid: u32, account_uid: u32, want_cdhash: &str) -> R<()> {
@@ -142,9 +179,7 @@ pub fn receipt_verdict(receipt: &str, receipt_uid: u32, account_uid: u32, want_c
 }
 
 /// Chorus's side, step 3 — wait for the installer's answer. Ok(receipt) only for a verified install.
-pub fn wait_receipt(root: &str, id: &str, want_cdhash: &str, timeout: Duration) -> R<String> {
-    let account_uid = fs::metadata(dir(root, BIN)).map(|m| m.uid())
-        .map_err(|e| format!("{root}/{BIN}: {e} (the product account's bin/ must exist)"))?;
+pub fn wait_receipt(root: &str, id: &str, want_cdhash: &str, account_uid: u32, timeout: Duration) -> R<String> {
     let t = Instant::now();
     loop {
         if let Ok(why) = fs::read_to_string(receipt_path(root, id, "refused")) {
@@ -167,12 +202,13 @@ pub fn install_timeout() -> Duration {
     Duration::from_secs(std::env::var("CHORUS_PRODUCT_INSTALL_TIMEOUT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(120))
 }
 
-/// The whole of Chorus's side: drop the bundled binary as a release, wait for the verified
-/// receipt. Returns (release id, receipt).
-pub fn ship_release(root: &str, src_binary: &str, r: &Release, timeout: Duration) -> R<(String, String)> {
+/// The whole of Chorus's side: check the root is the product's own account, drop the
+/// bundled binary as a release, wait for the verified receipt. Returns (release id, receipt).
+pub fn ship_release(root: &str, account: &str, src_binary: &str, r: &Release, timeout: Duration) -> R<(String, String)> {
+    let account_uid = check_account(root, account)?;
     let id = release_id(&r.commit);
     stage_release(root, &id, src_binary, r)?;
-    let receipt = wait_receipt(root, &id, &r.cdhash, timeout)?;
+    let receipt = wait_receipt(root, &id, &r.cdhash, account_uid, timeout)?;
     Ok((id, receipt))
 }
 
@@ -192,9 +228,11 @@ pub(crate) fn deploy_product_prod(home: &Path, werk_s: &str, role: &str, card: u
     };
     let root = product_root(product);
     let r = Release { binary: name.clone(), cdhash: cdhash.clone(), commit: commit.clone(), card };
-    let (id, _) = ship_release(&root, &binary, &r, install_timeout()).map_err(|e| die("product-install-refused", e))?;
+    let (id, _) = ship_release(&root, &expected_account(product), &binary, &r, install_timeout()).map_err(|e| die("product-install-refused", e))?;
+    // Kade 10:47 — a deploy under the tests' seam is never mistaken for a real one
+    let seam = account_seam().map(|a| format!(",\"seam\":\"{a}\"")).unwrap_or_default();
     crate::jsonl(home, role, card, trace, "deploy.completed", &format!(
-        ",\"target\":\"canonical\",\"deployed\":\"{name}={cdhash}\",\"product\":\"{product}\",\"release\":\"{id}\",\"commit\":\"{commit}\""));
+        ",\"target\":\"canonical\",\"deployed\":\"{name}={cdhash}\",\"product\":\"{product}\",\"release\":\"{id}\",\"commit\":\"{commit}\"{seam}"));
     Ok(format!("{name}={cdhash} target=canonical (product {product}, release {id}, installed by its own account at {root})"))
 }
 
@@ -283,6 +321,40 @@ mod tests {
         Release { binary: "wine-diary-api".into(), cdhash: "abc".into(), commit: "0123456789abcdef".into(), card: 4522 }
     }
 
+    /// The files under `d` (recursively).
+    fn files_in(d: &Path, out: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() { files_in(&p, out) } else { out.push(p) }
+        }
+    }
+
+    /// NEGATIVE PROOF (Kade 10:47): the seams are the tests' only. No pipeline workflow,
+    /// no chorus launch file (chorus-runner's env) and no platform config (dagu.yaml) sets them.
+    #[test]
+    fn no_pipeline_runner_or_config_sets_the_product_seams() {
+        let platform = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for sub in ["pipelines", "scripts/launchagents-canonical", "config"] {
+            let mut files = Vec::new();
+            files_in(&platform.join(sub), &mut files);
+            assert!(!files.is_empty(), "nothing read under platform/{sub}: the check would pass on nothing");
+            for f in files {
+                let text = String::from_utf8_lossy(&fs::read(&f).unwrap_or_default()).into_owned();
+                for seam in ["CHORUS_PRODUCT_ROOT", "CHORUS_PRODUCT_ACCOUNT"] {
+                    assert!(!text.contains(seam), "{} sets {seam}", f.display());
+                }
+            }
+        }
+        // the check sees a seam where one is set
+        let t = std::env::temp_dir().join(format!("seam-np-{}", std::process::id()));
+        fs::create_dir_all(&t).unwrap();
+        fs::write(t.join("x.yaml"), "env:\n  - CHORUS_PRODUCT_ACCOUNT=chorus-silas\n").unwrap();
+        let mut files = Vec::new();
+        files_in(&t, &mut files);
+        assert!(files.iter().any(|f| fs::read_to_string(f).unwrap().contains("CHORUS_PRODUCT_ACCOUNT")));
+        let _ = fs::remove_dir_all(&t);
+    }
+
     #[test]
     fn a_release_reads_back_as_written() {
         assert_eq!(parse_release(&release_tsv(&rel())).unwrap(), rel());
@@ -304,5 +376,21 @@ mod tests {
         assert!(receipt_verdict(r, 502, 501, "abc").unwrap_err().contains("not the product account"));
         assert!(receipt_verdict(r, 501, 501, "zzz").unwrap_err().contains("installed cdhash abc"));
         assert!(receipt_verdict("binary\tx\n", 501, 501, "abc").is_err());
+    }
+
+    /// NEGATIVE PROOF (Kade 10:46): only the product's own account owns its bin/; root and
+    /// Jeff are refused even when named as the expected account.
+    #[test]
+    fn only_the_products_own_account_may_own_bin() {
+        assert_eq!(account_refusal("wine-diary", "wine-diary", false), None);
+        assert!(account_refusal("someone", "wine-diary", false).unwrap().contains("not the product's own account"));
+        for who in ["root", "jeffbridwell"] {
+            assert!(account_refusal(who, who, true).unwrap().contains("never runs as root or as Jeff"), "{who}");
+        }
+        // a chorus role account: refused unless the seam names exactly it
+        assert!(account_refusal("chorus-silas", "wine-diary", false).unwrap().contains("chorus role account"));
+        assert!(account_refusal("chorus-silas", "chorus-silas", false).unwrap().contains("chorus role account"));
+        assert!(account_refusal("chorus-kade", "chorus-silas", true).unwrap().contains("chorus role account"));
+        assert_eq!(account_refusal("chorus-silas", "chorus-silas", true), None);
     }
 }
