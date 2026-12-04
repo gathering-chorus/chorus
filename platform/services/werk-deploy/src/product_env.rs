@@ -43,8 +43,9 @@ pub fn settings_prefix(product: &str) -> String {
 }
 
 /// The demo's environment: its port, an embedded store and spine inside the demo dir,
-/// and events that go nowhere. Pure.
-pub fn product_env(product: &str, port: u16, demo_dir: &str, home: &str) -> Vec<(String, String)> {
+/// events that go nowhere, and HOME = the demo dir (Kade 10:35: an API default that reads
+/// `$HOME/...` must land in the scratch dir, never the real home beside the live diary). Pure.
+pub fn product_env(product: &str, port: u16, demo_dir: &str) -> Vec<(String, String)> {
     let p = settings_prefix(product);
     vec![
         (format!("{p}SERVER_BIND"), format!("127.0.0.1:{port}")),
@@ -52,7 +53,7 @@ pub fn product_env(product: &str, port: u16, demo_dir: &str, home: &str) -> Vec<
         (format!("{p}STORE_PATH"), format!("{demo_dir}/store")),
         (format!("{p}SPINE_PATH"), format!("{demo_dir}/spine.log")),
         (format!("{p}EVENTS_COMMAND"), "/usr/bin/true".into()),
-        ("HOME".into(), home.into()),
+        ("HOME".into(), demo_dir.into()),
         ("PATH".into(), "/usr/bin:/bin".into()),
     ]
 }
@@ -119,7 +120,30 @@ pub fn bundled_product(werk_root: &str) -> R<(String, String)> {
 }
 
 fn launchctl(args: &[&str]) -> bool {
-    std::process::Command::new("launchctl").args(args).output().map(|o| o.status.success()).unwrap_or(false)
+    launchctl_out(args).is_ok()
+}
+
+fn launchctl_out(args: &[&str]) -> R<String> {
+    let o = std::process::Command::new("launchctl").args(args).output().map_err(|e| format!("launchctl: {e}"))?;
+    if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into_owned()) }
+    else { Err(format!("launchctl {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim())) }
+}
+
+/// #4522 (Kade 10:35) — is anything already listening on `port` on 127.0.0.1? The smoke
+/// answers 200 from whatever holds the port, so a port someone else holds is refused first.
+pub fn port_in_use(port: u16) -> bool {
+    std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok()
+}
+
+/// #4522 (Kade 10:35) — the files a running process has open (lsof -Fn), and the first one
+/// that is a live surface. The env check reads what we pass; this reads what it opened.
+pub fn opened_live_path(open_files: &str, product: &str) -> Option<String> {
+    let live = [format!("/.{product}/"), format!("/Users/{product}/"), "/.chorus/chorus.log".to_string(), "/.chorus/index.db".to_string()];
+    open_files.lines().filter_map(|l| l.strip_prefix('n')).find(|f| live.iter().any(|s| f.contains(s.as_str()))).map(String::from)
+}
+
+fn pid_of(unit: &str) -> Option<u32> {
+    launchctl_out(&["print", unit]).ok()?.lines().map(str::trim).find_map(|l| l.strip_prefix("pid = ").and_then(|p| p.trim().parse().ok()))
 }
 
 fn domain() -> String {
@@ -138,7 +162,7 @@ pub fn product_env_up(role: &str, werk_root: &str, canonical_root: &str, product
     let _ = fs::remove_dir_all(format!("{demo_dir}/store")); // a demo starts from an empty store
     fs::create_dir_all(&demo_dir).map_err(|e| format!("product demo: mkdir {demo_dir}: {e}"))?;
     let home = std::env::var("HOME").unwrap_or_default();
-    let env = product_env(product, port, &demo_dir, &home);
+    let env = product_env(product, port, &demo_dir);
     if let Some(leak) = product_env_leak(&env, product) {
         return Err(format!("product demo: refusing to start {product} — {leak}"));
     }
@@ -154,13 +178,16 @@ pub fn product_env_up(role: &str, werk_root: &str, canonical_root: &str, product
     while launchctl(&["print", &unit]) && t.elapsed() < Duration::from_secs(5) {
         sleep(Duration::from_millis(200));
     }
-    let _ = launchctl(&["bootstrap", &dom, &plist_path]);
+    if port_in_use(port) {
+        return Err(format!("product demo: port {port} is already in use, so a smoke there proves nothing; free it first"));
+    }
+    launchctl_out(&["bootstrap", &dom, &plist_path]).map_err(|e| format!("product demo: {e} (plist {plist_path})"))?;
     let url = format!("http://127.0.0.1:{port}/health");
     let t = Instant::now();
     let timeout = crate::demo_env::smoke_timeout();
     let port_s = port.to_string();
     loop {
-        let ok = std::process::Command::new("curl").args(["-s", "-f", "-o", "/dev/null", "--max-time", "5", &url])
+        let ok = std::process::Command::new("/usr/bin/curl").args(["-s", "-f", "-o", "/dev/null", "--max-time", "5", &url])
             .status().map(|s| s.success()).unwrap_or(false);
         if ok {
             break;
@@ -170,6 +197,14 @@ pub fn product_env_up(role: &str, werk_root: &str, canonical_root: &str, product
             return Err(format!("product demo: {product} did not answer {url} within {:?} (log {log})", timeout));
         }
         sleep(Duration::from_millis(500));
+    }
+    let pid = pid_of(&unit).ok_or_else(|| format!("product demo: {unit} answered but launchd names no pid for it"))?;
+    let open = std::process::Command::new("/usr/sbin/lsof").args(["-p", &pid.to_string(), "-Fn"]).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).map_err(|e| format!("product demo: lsof: {e}"))?;
+    if let Some(f) = opened_live_path(&open, product) {
+        let _ = launchctl(&["bootout", &unit]);
+        crate::emit_spine(home_p, "env.up.smoked", role, card, trace, &[("svc", product), ("port", &port_s), ("result", "fail")]);
+        return Err(format!("product demo: {product} (pid {pid}) opened a live surface {f}; booted out"));
     }
     crate::emit_spine(home_p, "env.up.smoked", role, card, trace, &[("svc", product), ("port", &port_s), ("result", "ok")]);
     Ok(format!("env_up role={role} {product}=:{port}"))
@@ -200,12 +235,13 @@ mod tests {
 
     #[test]
     fn the_product_demo_reads_only_its_own_scratch_store_and_port() {
-        let env = product_env("wine-diary", 3511, "/w/silas-4522/target/demo", "/Users/x");
+        let env = product_env("wine-diary", 3511, "/w/silas-4522/target/demo");
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
         assert_eq!(get("WINE_DIARY_SERVER_BIND"), "127.0.0.1:3511");
         assert_eq!(get("WINE_DIARY_STORE_KIND"), "embedded");
         assert_eq!(get("WINE_DIARY_STORE_PATH"), "/w/silas-4522/target/demo/store");
         assert_eq!(get("WINE_DIARY_EVENTS_COMMAND"), "/usr/bin/true");
+        assert_eq!(get("HOME"), "/w/silas-4522/target/demo", "HOME is the scratch dir, never the real home");
         assert_eq!(product_env_leak(&env, "wine-diary"), None);
     }
 
@@ -247,7 +283,7 @@ mod tests {
 
     #[test]
     fn the_plist_runs_the_bundled_binary_with_its_env_and_no_keepalive() {
-        let env = product_env("wine-diary", 3511, "/w/target/demo", "/Users/x");
+        let env = product_env("wine-diary", 3511, "/w/target/demo");
         let p = product_plist("com.chorus.product-wine-diary.werk.silas", "/w/target/bundles/c/product/wine-diary-api", "/w/target/demo", &env, "/w/target/demo/daemon.log");
         assert!(p.contains("<string>/w/target/bundles/c/product/wine-diary-api</string>\n  </array>"), "{p}");
         assert!(p.contains("<key>WINE_DIARY_STORE_PATH</key><string>/w/target/demo/store</string>"), "{p}");
@@ -271,5 +307,26 @@ mod tests {
         let e = bundled_product(d.to_str().unwrap()).unwrap_err();
         assert!(e.contains("holds no product unit"), "{e}");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// NEGATIVE PROOF (Kade 10:35): what the process opened is read, and a live file is caught.
+    #[test]
+    fn an_opened_live_file_is_caught_and_scratch_files_are_not() {
+        let scratch = "p123\nn/w/target/demo/store/LOCK\nn/w/target/demo/spine.log\n";
+        assert_eq!(opened_live_path(scratch, "wine-diary"), None);
+        let live = "p123\nn/w/target/demo/spine.log\nn/Users/x/.wine-diary/data/store/LOCK\n";
+        assert_eq!(opened_live_path(live, "wine-diary").as_deref(), Some("/Users/x/.wine-diary/data/store/LOCK"));
+    }
+
+    /// NEGATIVE PROOF (Kade 10:35): a port someone else holds reads as in use.
+    #[test]
+    fn a_held_port_reads_in_use_and_a_free_one_does_not() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = l.local_addr().unwrap().port();
+        assert!(port_in_use(p));
+        // a released ephemeral port can be re-taken by a parallel test, so the free side
+        // asks port 9 (discard), which nothing on this box listens on
+        drop(l);
+        assert!(!port_in_use(9));
     }
 }
