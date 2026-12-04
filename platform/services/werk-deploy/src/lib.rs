@@ -44,6 +44,8 @@ include!("../../shared/target_werk.rs"); // #4522 a target repo's werk
 pub mod demo_env;
 // #4522 — a target repo's product demo (its own API, from the bundle)
 pub mod product_env;
+// #4522 AC13 — a target repo's deploy-prod: a release into the product's own account
+pub mod product_release;
 
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
@@ -877,8 +879,7 @@ pub fn deploy_with_landed(card: u64, role: &str, target: &str, home: &Path, werk
             return deploy_product_demo(home, &werk_s, role, card, &trace, &product);
         }
         WerkKind::Target(product) => {
-            return Err(died(home, role, card, &trace, "product-prod-unsupported", format!(
-                "{product}: deploy-prod for a target repo is #4522 AC13, not in this build; nothing installed")));
+            return product_release::deploy_product_prod(home, &werk_s, role, card, &trace, &product, landed_commit);
         }
         WerkKind::Refused(why) => {
             jsonl(home, role, card, &trace, "deploy.refused", &fail_extra("werk-kind"));

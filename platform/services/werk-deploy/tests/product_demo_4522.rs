@@ -94,12 +94,16 @@ fn negative_proof_a_target_repo_without_its_manifest_is_refused_by_deploy_and_en
     let _ = fs::remove_dir_all(&t);
 }
 
+/// NEGATIVE PROOF (#4522 AC13): deploy-prod of a target repo whose account is not set up
+/// is refused by name; it never falls through to a chorus deploy.
 #[test]
-fn deploy_prod_of_a_target_repo_is_refused_until_ac13_never_a_chorus_deploy_4522() {
+fn deploy_prod_into_an_account_not_set_up_is_refused_never_a_chorus_deploy_4522() {
     let (home, base, t) = world("prod", 94525, true);
     std::env::set_var("CHORUS_HOME", &home);
+    std::env::set_var("CHORUS_PRODUCT_ROOT", t.join("no-account"));
     bundle(&base.join("silas-94525"), "product");
     let e = deploy(94525, "silas", "canonical", &home, &base).unwrap_err();
-    assert!(e.contains("AC13"), "{e}");
+    std::env::remove_var("CHORUS_PRODUCT_ROOT");
+    assert!(e.contains("is not set up"), "{e}");
     let _ = fs::remove_dir_all(&t);
 }
