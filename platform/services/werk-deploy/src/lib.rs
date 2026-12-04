@@ -35,12 +35,15 @@ include!("../../shared/target_seed.rs"); // #4555 built_binary, current_account
 include!("../../shared/build_bundle.rs"); // #5060 head_bundle
 include!("../../shared/crate_bins.rs"); // #5060 crate_binaries_in
 include!("../../shared/pkg_json.rs"); // #5060 package.json reader
+include!("../../shared/target_werk.rs"); // #4522 a target repo's werk
 
 // #3092 — per-role demo env lifecycle (env_start / env_deploy / env_stop).
 // Encapsulated in demo_env.rs so the per-service plist/marker logic has ONE
 // home instead of being scattered across werk-deploy + chorus-werk + future
 // verbs. Named demo_env (not env) to avoid colliding with std::env in lib.rs.
 pub mod demo_env;
+// #4522 — a target repo's product demo (its own API, from the bundle)
+pub mod product_env;
 
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
@@ -866,6 +869,23 @@ pub fn deploy_with_landed(card: u64, role: &str, target: &str, home: &Path, werk
         return Err(format!("werk {} is on '{}', not '{}'", werk.display(), cur.trim(), branch));
     }
 
+    // #4522 — a target repo's werk (#3842 repo:<name>) ships its product, never chorus units.
+    // Neither chorus nor plainly a target (no manifest, unreadable) is refused (Kade 10:07).
+    match werk_kind(&werk, home) {
+        WerkKind::Chorus => {}
+        WerkKind::Target(product) if target == "werk" => {
+            return deploy_product_demo(home, &werk_s, role, card, &trace, &product);
+        }
+        WerkKind::Target(product) => {
+            return Err(died(home, role, card, &trace, "product-prod-unsupported", format!(
+                "{product}: deploy-prod for a target repo is #4522 AC13, not in this build; nothing installed")));
+        }
+        WerkKind::Refused(why) => {
+            jsonl(home, role, card, &trace, "deploy.refused", &fail_extra("werk-kind"));
+            return Err(format!("deploy refused: {why}"));
+        }
+    }
+
     // #3222 — target=canonical no longer builds from the werk. It builds the card's
     // crate(s) from CANONICAL ff-synced to origin/main (werk-build --target canonical
     // --only <crates>, the one structural build tool) and installs/verifies via the single
@@ -1019,6 +1039,20 @@ pub fn deploy_with_landed(card: u64, role: &str, target: &str, home: &Path, werk
     let joined = summary(&built);
     jsonl(home, role, card, &trace, "deploy.completed", &format!(",\"target\":\"{}\",\"deployed\":\"{}\"", target, joined));
     Ok(format!("{} target={}", joined, target))
+}
+
+/// #4522 AC12 — deploy-demo for a target repo's card: the commit's bundle must hold the
+/// product (werk-build builds it); its record is what the land proves. env-up starts it
+/// (product_env). A bundle with no product unit is red, never "nothing to deploy" (Kade
+/// 10:08: a model-only or config-only reading of the diff used to make this green).
+fn deploy_product_demo(home: &Path, werk_s: &str, role: &str, card: u64, trace: &str, product: &str) -> R<String> {
+    let (binary, hash) = product_env::bundled_product(werk_s)
+        .map_err(|e| died(home, role, card, trace, "no-product-in-bundle", e))?;
+    let name = Path::new(&binary).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    jsonl(home, role, card, trace, "deploy.demo.bins", &format!(",\"bins\":\"{}/{}={}\",\"product\":\"{}\"", product, name, hash, product));
+    jsonl(home, role, card, trace, "deploy.completed",
+        &format!(",\"target\":\"werk\",\"deployed\":\"{}={}\",\"product\":\"{}\"", name, hash, product));
+    Ok(format!("{name}={hash} target=werk (product {product}; env-up starts it)"))
 }
 
 // === #3317 — NATIVE canonical deploy engine (absorbs bash chorus-deploy) ===

@@ -1,0 +1,275 @@
+// @domain: builds
+//! #4522 AC12 — the demo of a target repo's product. A card whose werk is another repo
+//! (#3842 `repo:<name>`, WerkKind::Target) has none of chorus's services: its demo is the
+//! product's own API, the binary werk-build bundled (kind `product`), started on a demo
+//! port with a fresh embedded store under the werk's ignored target/. Nothing here starts
+//! a chorus service, and nothing reaches the live product or chorus's stores: the
+//! product's events go nowhere and its store is a scratch folder (#3615 membrane).
+
+use std::fs;
+use std::path::Path;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+pub type R<T> = Result<T, String>;
+
+/// #4522 — the first role's product demo port; each role's is this plus its slot.
+/// 3511-3515: clear of every chorus demo service's ports (test below).
+pub const PRODUCT_BASE_PORT: u16 = 3511;
+
+/// The role's product demo port.
+pub fn product_port(role: &str) -> R<u16> {
+    let slot = crate::demo_env::known_roles().iter().position(|r| *r == role)
+        .ok_or_else(|| format!("product demo: unknown role '{role}'"))?;
+    Ok(PRODUCT_BASE_PORT + slot as u16)
+}
+
+/// The launchd label of a role's product demo. `product-` keeps it apart from every
+/// chorus service label, so env_down can find it by its prefix.
+pub fn product_label(product: &str, role: &str) -> String {
+    format!("com.chorus.product-{product}.werk.{role}")
+}
+
+/// Where the demo keeps its store and spine: under the werk's ignored target/, so the
+/// demo never dirties the werk (werk-accept refuses a dirty one).
+pub fn product_demo_dir(werk_root: &str) -> String {
+    format!("{}/target/demo", werk_root.trim_end_matches('/'))
+}
+
+/// The settings env prefix the generated API reads (athena-gen settings.rs):
+/// `wine-diary` → `WINE_DIARY_`.
+pub fn settings_prefix(product: &str) -> String {
+    format!("{}_", product.to_uppercase().replace('-', "_"))
+}
+
+/// The demo's environment: its port, an embedded store and spine inside the demo dir,
+/// and events that go nowhere. Pure.
+pub fn product_env(product: &str, port: u16, demo_dir: &str, home: &str) -> Vec<(String, String)> {
+    let p = settings_prefix(product);
+    vec![
+        (format!("{p}SERVER_BIND"), format!("127.0.0.1:{port}")),
+        (format!("{p}STORE_KIND"), "embedded".into()),
+        (format!("{p}STORE_PATH"), format!("{demo_dir}/store")),
+        (format!("{p}SPINE_PATH"), format!("{demo_dir}/spine.log")),
+        (format!("{p}EVENTS_COMMAND"), "/usr/bin/true".into()),
+        ("HOME".into(), home.into()),
+        ("PATH".into(), "/usr/bin:/bin".into()),
+    ]
+}
+
+/// The live surfaces a product demo must never be handed: the live product's own data
+/// (`~/.<product>`, its account's home), chorus's spine and stores. Some(reason) refuses.
+pub fn product_env_leak(env: &[(String, String)], product: &str) -> Option<String> {
+    let live = [format!("/.{product}"), format!("/Users/{product}/"), "/.chorus/chorus.log".to_string(),
+                ":3030".to_string(), ":3340".to_string(), ":3360".to_string(), ":3475".to_string()];
+    for (k, v) in env {
+        if let Some(hit) = live.iter().find(|s| v.contains(s.as_str())) {
+            return Some(format!("{k}={v} reaches a live surface ({hit})"));
+        }
+    }
+    None
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The demo's launch file. No KeepAlive: a demo tied to a card must not resurrect after
+/// its teardown. Pure.
+pub fn product_plist(label: &str, binary: &str, workdir: &str, env: &[(String, String)], log: &str) -> String {
+    let env_xml: String = env.iter()
+        .map(|(k, v)| format!("    <key>{}</key><string>{}</string>", xml_escape(k), xml_escape(v)))
+        .collect::<Vec<_>>().join("\n");
+    format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{bin}</string>
+  </array>
+  <key>WorkingDirectory</key><string>{wd}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+{env_xml}
+  </dict>
+  <key>LimitLoadToSessionType</key>
+  <array>
+    <string>Aqua</string>
+    <string>Background</string>
+    <string>StandardIO</string>
+    <string>LoginWindow</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>{log}</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+</dict>
+</plist>
+"#, label = xml_escape(label), bin = xml_escape(binary), wd = xml_escape(workdir), log = xml_escape(log))
+}
+
+/// The product binary in the commit's bundle. Err when the bundle is missing, fails its
+/// check, or holds no product unit: the demo never builds and never runs anything else.
+pub fn bundled_product(werk_root: &str) -> R<(String, String)> {
+    let (dir, entries) = crate::head_bundle(werk_root).map_err(|e| format!("product demo: {e}"))?;
+    let e = entries.iter().find(|e| e.kind == "product")
+        .ok_or_else(|| format!("product demo: the bundle at {dir} holds no product unit (werk-build builds it for a target repo)"))?;
+    Ok((format!("{}/{}", dir, e.rel), e.hash.clone()))
+}
+
+fn launchctl(args: &[&str]) -> bool {
+    std::process::Command::new("launchctl").args(args).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn domain() -> String {
+    let uid = std::process::Command::new("id").arg("-u").output().ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    if launchctl(&["print", &format!("gui/{uid}")]) { format!("gui/{uid}") } else { format!("user/{uid}") }
+}
+
+/// Stand up the product demo: the bundled binary, a fresh store, the role's port; wait
+/// for /health. Returns `env_up role=<r> <product>=:<port>`.
+pub fn product_env_up(role: &str, werk_root: &str, canonical_root: &str, product: &str, card: u64, trace: &str) -> R<String> {
+    let home_p = Path::new(canonical_root);
+    let (binary, _hash) = bundled_product(werk_root)?;
+    let port = product_port(role)?;
+    let demo_dir = product_demo_dir(werk_root);
+    let _ = fs::remove_dir_all(format!("{demo_dir}/store")); // a demo starts from an empty store
+    fs::create_dir_all(&demo_dir).map_err(|e| format!("product demo: mkdir {demo_dir}: {e}"))?;
+    let home = std::env::var("HOME").unwrap_or_default();
+    let env = product_env(product, port, &demo_dir, &home);
+    if let Some(leak) = product_env_leak(&env, product) {
+        return Err(format!("product demo: refusing to start {product} — {leak}"));
+    }
+    let label = product_label(product, role);
+    let plist_path = format!("{home}/Library/LaunchAgents/{label}.plist");
+    let log = format!("{demo_dir}/daemon.log");
+    fs::write(&plist_path, product_plist(&label, &binary, &demo_dir, &env, &log))
+        .map_err(|e| format!("product demo: write {plist_path}: {e}"))?;
+    let dom = domain();
+    let unit = format!("{dom}/{label}");
+    let _ = launchctl(&["bootout", &unit]);
+    let t = Instant::now();
+    while launchctl(&["print", &unit]) && t.elapsed() < Duration::from_secs(5) {
+        sleep(Duration::from_millis(200));
+    }
+    let _ = launchctl(&["bootstrap", &dom, &plist_path]);
+    let url = format!("http://127.0.0.1:{port}/health");
+    let t = Instant::now();
+    let timeout = crate::demo_env::smoke_timeout();
+    let port_s = port.to_string();
+    loop {
+        let ok = std::process::Command::new("curl").args(["-s", "-f", "-o", "/dev/null", "--max-time", "5", &url])
+            .status().map(|s| s.success()).unwrap_or(false);
+        if ok {
+            break;
+        }
+        if t.elapsed() >= timeout {
+            crate::emit_spine(home_p, "env.up.smoked", role, card, trace, &[("svc", product), ("port", &port_s), ("result", "fail")]);
+            return Err(format!("product demo: {product} did not answer {url} within {:?} (log {log})", timeout));
+        }
+        sleep(Duration::from_millis(500));
+    }
+    crate::emit_spine(home_p, "env.up.smoked", role, card, trace, &[("svc", product), ("port", &port_s), ("result", "ok")]);
+    Ok(format!("env_up role={role} {product}=:{port}"))
+}
+
+/// Tear down every product demo of the role (any product): bootout and remove its plist.
+pub fn product_env_down(role: &str) -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let dir = format!("{home}/Library/LaunchAgents");
+    let suffix = format!(".werk.{role}.plist");
+    let dom = domain();
+    let mut stopped = Vec::new();
+    for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("com.chorus.product-") && name.ends_with(&suffix) {
+            let label = name.trim_end_matches(".plist").to_string();
+            let _ = launchctl(&["bootout", &format!("{dom}/{label}")]);
+            let _ = fs::remove_file(e.path());
+            stopped.push(label);
+        }
+    }
+    stopped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_product_demo_reads_only_its_own_scratch_store_and_port() {
+        let env = product_env("wine-diary", 3511, "/w/silas-4522/target/demo", "/Users/x");
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
+        assert_eq!(get("WINE_DIARY_SERVER_BIND"), "127.0.0.1:3511");
+        assert_eq!(get("WINE_DIARY_STORE_KIND"), "embedded");
+        assert_eq!(get("WINE_DIARY_STORE_PATH"), "/w/silas-4522/target/demo/store");
+        assert_eq!(get("WINE_DIARY_EVENTS_COMMAND"), "/usr/bin/true");
+        assert_eq!(product_env_leak(&env, "wine-diary"), None);
+    }
+
+    /// NEGATIVE PROOF: the leak check sees each live surface it exists to refuse.
+    #[test]
+    fn the_leak_check_catches_the_live_diary_and_chorus_stores() {
+        for v in ["/Users/x/.wine-diary/data/store", "/Users/wine-diary/data", "/Users/x/.chorus/chorus.log",
+                  "http://localhost:3030/wine-diary", "http://127.0.0.1:3360"] {
+            let env = vec![("WINE_DIARY_STORE_PATH".to_string(), v.to_string())];
+            assert!(product_env_leak(&env, "wine-diary").is_some(), "{v} not caught");
+        }
+    }
+
+    #[test]
+    fn product_ports_collide_with_no_chorus_demo_service() {
+        let mut seen = std::collections::HashSet::new();
+        for svc in crate::demo_env::env_services() {
+            for role in crate::demo_env::known_roles() {
+                let p = svc.port_for(role).unwrap();
+                if p == 0 { continue; }
+                seen.insert(p);
+                if svc.name == "clearing" { seen.insert(crate::demo_env::clearing_https_port(p)); }
+            }
+        }
+        for role in crate::demo_env::known_roles() {
+            let p = product_port(role).unwrap();
+            assert!(!seen.contains(&p), "product port {p} for {role} is a chorus demo port");
+        }
+        assert!(product_port("ghost").is_err());
+    }
+
+    #[test]
+    fn the_label_is_apart_from_every_chorus_label() {
+        assert_eq!(product_label("wine-diary", "silas"), "com.chorus.product-wine-diary.werk.silas");
+        for svc in crate::demo_env::env_services() {
+            assert!(!svc.label("silas").starts_with("com.chorus.product-"), "{}", svc.label("silas"));
+        }
+    }
+
+    #[test]
+    fn the_plist_runs_the_bundled_binary_with_its_env_and_no_keepalive() {
+        let env = product_env("wine-diary", 3511, "/w/target/demo", "/Users/x");
+        let p = product_plist("com.chorus.product-wine-diary.werk.silas", "/w/target/bundles/c/product/wine-diary-api", "/w/target/demo", &env, "/w/target/demo/daemon.log");
+        assert!(p.contains("<string>/w/target/bundles/c/product/wine-diary-api</string>\n  </array>"), "{p}");
+        assert!(p.contains("<key>WINE_DIARY_STORE_PATH</key><string>/w/target/demo/store</string>"), "{p}");
+        assert!(!p.contains("KeepAlive"), "{p}");
+    }
+
+    /// NEGATIVE PROOF: a bundle with no product unit is refused, never run as a demo.
+    #[test]
+    fn a_werk_with_no_bundle_or_no_product_unit_is_refused() {
+        let d = std::env::temp_dir().join(format!("wd-4522-noprod-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(&d).status().unwrap();
+        std::process::Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"]).current_dir(&d).status().unwrap();
+        let e = bundled_product(d.to_str().unwrap()).unwrap_err();
+        assert!(e.contains("no bundle"), "{e}");
+        let head = String::from_utf8(std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&d).output().unwrap().stdout).unwrap();
+        let bdir = d.join(format!("target/bundles/{}", head.trim()));
+        fs::create_dir_all(&bdir).unwrap();
+        fs::write(bdir.join("manifest.tsv"), format!("# commit\t{}\n", head.trim())).unwrap();
+        let e = bundled_product(d.to_str().unwrap()).unwrap_err();
+        assert!(e.contains("holds no product unit"), "{e}");
+        let _ = fs::remove_dir_all(&d);
+    }
+}
