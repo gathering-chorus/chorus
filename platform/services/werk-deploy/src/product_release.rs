@@ -149,9 +149,11 @@ pub fn seam_applies(root: &str, product: &str, seam: Option<String>) -> Option<S
 /// [`seam_applies`] against an explicit real root (the tests make one they can symlink to).
 pub fn seam_applies_at(root: &str, real: &str, seam: Option<String>) -> Option<String> {
     let seam = seam.filter(|s| !s.trim().is_empty())?;
-    let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
-    let resolved = |p: &str| fs::canonicalize(p).ok().map(|c| c.to_string_lossy().into_owned());
-    let is_real = same(root, real) || matches!((resolved(root), resolved(real)), (Some(a), Some(b)) if a == b);
+    // the real root or anything under it (Kade 11:09: /Users/<product>/x is the real diary
+    // too), component-wise, as written and once symlinks are resolved
+    let under = |a: &Path, b: &Path| a.starts_with(b);
+    let is_real = under(Path::new(root), Path::new(real))
+        || matches!((fs::canonicalize(root), fs::canonicalize(real)), (Ok(a), Ok(b)) if under(&a, &b));
     (!is_real).then_some(seam)
 }
 
@@ -408,6 +410,8 @@ mod tests {
         assert_eq!(seam_applies("/tmp/fixture/acct", "wine-diary", seam()).as_deref(), Some("jeffbridwell"));
         assert_eq!(seam_applies("/Users/wine-diary", "wine-diary", seam()), None);
         assert_eq!(seam_applies("/Users/wine-diary/", "wine-diary", seam()), None);
+        assert_eq!(seam_applies("/Users/wine-diary/x", "wine-diary", seam()), None, "under the real root");
+        assert!(seam_applies("/Users/wine-diary-fixture", "wine-diary", seam()).is_some(), "a sibling name is not under it");
         assert_eq!(seam_applies("/tmp/fixture/acct", "wine-diary", Some(" ".into())), None, "blank is no seam");
         // a symlink to the real root is the real root
         let real = std::env::temp_dir().join(format!("seam-real-{}", std::process::id()));
@@ -417,6 +421,8 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let r = real.to_str().unwrap();
         assert_eq!(seam_applies_at(link.to_str().unwrap(), r, seam()), None, "a symlink to the real root");
+        fs::create_dir_all(real.join("x")).unwrap();
+        assert_eq!(seam_applies_at(link.join("x").to_str().unwrap(), r, seam()), None, "under it, through the symlink");
         assert!(seam_applies_at("/tmp/elsewhere", r, seam()).is_some(), "control: another root keeps the seam");
         let _ = fs::remove_file(&link);
         let _ = fs::remove_dir_all(&real);
