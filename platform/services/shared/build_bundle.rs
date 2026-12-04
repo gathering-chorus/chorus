@@ -14,7 +14,7 @@
 /// One unit in a bundle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleEntry {
-    /// "rust" or "ts"
+    /// "rust", "ts", or "product" (#4522: a target repo's generated binary)
     pub kind: String,
     /// crate or package name
     pub name: String,
@@ -53,7 +53,7 @@ pub fn parse_manifest(text: &str) -> Result<(String, Vec<BundleEntry>), String> 
             continue;
         }
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() != 4 || !matches!(f[0], "rust" | "ts") || f.iter().any(|x| x.trim().is_empty()) {
+        if f.len() != 4 || !matches!(f[0], "rust" | "ts" | "product") || f.iter().any(|x| x.trim().is_empty()) {
             return Err(format!("manifest line {} is not kind\\tname\\thash\\tpath: {:?}", n + 1, line));
         }
         if f[3].starts_with('/') || f[3].split('/').any(|p| p == "..") {
@@ -112,7 +112,9 @@ pub fn tree_sha(dir: &str) -> Result<String, String> {
 pub fn entry_hash(dir: &str, e: &BundleEntry) -> Result<String, String> {
     let p = format!("{}/{}", dir, e.rel);
     match e.kind.as_str() {
-        "rust" => signed_cdhash(&p),
+        // #4522 — a target repo's product binary is signed like a chorus one, but is its
+        // own kind: no chorus step reads it as a chorus verb to install or restart
+        "rust" | "product" => signed_cdhash(&p),
         _ => tree_sha(&p),
     }
 }
@@ -209,6 +211,7 @@ pub fn write_bundle(checkout: &str, commit: &str, units: &[BuiltUnit]) -> Result
             let rel = match u.kind.as_str() {
                 "rust" => format!("rust/{}", u.file),
                 "ts" => format!("ts/{}/dist", u.file),
+                "product" => format!("product/{}", u.file),
                 k => return Err(format!("unit {} has unknown kind {}", u.name, k)),
             };
             bundle_clone(&u.src, &format!("{}/{}", tmp, rel))?;

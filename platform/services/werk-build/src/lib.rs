@@ -32,6 +32,7 @@ include!("../../shared/target_seed.rs");
 include!("../../shared/build_bundle.rs"); // #5060
 include!("../../shared/crate_bins.rs"); // #5060 every binary a crate emits
 include!("../../shared/pkg_json.rs"); // #5060 one package.json reader
+include!("../../shared/target_werk.rs"); // #4522 a target repo's werk
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 extern "C" {
@@ -995,6 +996,16 @@ pub fn build(card: u64, role: &str, home: &Path, werk_base: &Path, target: &str,
             jsonl(home, role, card, &trace, "build.refused", &fail_extra("branch-mismatch"));
             return Err(format!("werk {} is on '{}', not '{}'", werk.display(), cur.trim(), branch));
         }
+        // #4522 AC12 — a target repo's werk builds its product, generated from its model:
+        // none of chorus's units live there (no node_modules to borrow, no crates).
+        match werk_kind(&werk, home) {
+            WerkKind::Chorus => {}
+            WerkKind::Target(product) => return build_product(home, role, card, &trace, &werk_s, &product),
+            WerkKind::Refused(why) => {
+                jsonl(home, role, card, &trace, "build.refused", &fail_extra("werk-kind"));
+                return Err(format!("build refused: {why}"));
+            }
+        }
         // #3169/#4810 — node_modules ensure (werk only): clone canonical's complete tree
         // into each werk package so in-werk tsc resolves @types. Canonical builds from
         // its own real node_modules, so this is skipped for target=canonical.
@@ -1139,6 +1150,73 @@ pub fn build(card: u64, role: &str, home: &Path, werk_base: &Path, target: &str,
         ",\"built\":\"{}\",\"duration_ms\":{},\"units\":{}",
         joined, build_started.elapsed().as_millis(), units.len()));
     Ok(joined)
+}
+
+/// #4522 AC12 — where a target repo's generated API is written: under the repo's
+/// `target/`, which the repo must ignore, so the generation never dirties the werk
+/// (werk-accept refuses a dirty werk).
+pub const PRODUCT_API_DIR: &str = "target/api";
+
+/// #4522 AC12 — build a target repo's product: athena-gen generates its API crate from
+/// the repo's model (product = the repo's name, the `repo:<name>` a card carries), cargo
+/// builds it into this account's folder, and the binary is the commit's bundle. A model
+/// that does not generate, or a crate that does not compile, fails the build by name.
+fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, product: &str) -> R<String> {
+    let werk = Path::new(werk_s);
+    let fail = |kind: &str, e: String| -> String {
+        jsonl(home, role, card, trace, "build.failed", &format!(",\"kind\":\"product\",\"reason\":\"{}\",\"failureClass\":\"{}\"", kind, failure_class("build-fail")));
+        emit_spine(home, "build.failed", role, card, trace, &[("disposition", "fail"), ("kind", "product"), ("name", kind), ("failureClass", failure_class("build-fail"))]);
+        e
+    };
+    // the generated crate must not show as a change in the werk
+    let ignored = Command::new("git").args(["-C", werk_s, "check-ignore", "-q", PRODUCT_API_DIR]).status().map(|s| s.success()).unwrap_or(false);
+    if !ignored {
+        return Err(fail("api-dir-not-ignored", format!("{product}: {PRODUCT_API_DIR} is not ignored by the repo's .gitignore, so generating the API would dirty the werk; add `target/` to it")));
+    }
+    let out_dir = werk.join(PRODUCT_API_DIR);
+    let _ = fs::remove_dir_all(&out_dir); // a stale generation never survives into this build
+    let athena_gen = env::var("ATHENA_GEN").unwrap_or_else(|_| "athena-gen".to_string());
+    let verifier = home.join("platform/services/chorus-oidc");
+    let out_s = path(&out_dir)?.to_string();
+    let verifier_s = path(&verifier)?.to_string();
+    run_in_env(werk_s, &[], &athena_gen, &["generate", "--root", werk_s, "--product", &product, "--out", &out_s, "--verifier", &verifier_s])
+        .map_err(|e| fail("generate", format!("{product}: athena-gen could not generate the API from the model: {e}")))?;
+    let manifest = fs::read_to_string(out_dir.join("Cargo.toml")).map_err(|e| fail("generate", format!("{product}: athena-gen wrote no Cargo.toml: {e}")))?;
+    let binary = cargo_package_name_of(&manifest).ok_or_else(|| fail("generate", format!("{product}: the generated Cargo.toml names no package")))?;
+    let account = current_account();
+    let target = account_target_dir(werk_s, &account);
+    // the lock lives under the ignored target/: chorus ignores .git-build.lock, a target repo need not
+    let lock_dir = werk.join("target");
+    fs::create_dir_all(&lock_dir).map_err(|e| format!("cannot make {}: {e}", lock_dir.display()))?;
+    let _lock = lock(&lock_dir, Duration::from_secs(120))?;
+    let started = Instant::now();
+    run_in_env(&out_s, &[("CARGO_TARGET_DIR", target.as_str())], "cargo", &["build", "--release", "--quiet"])
+        .map_err(|e| fail("compile", format!("{product}: the generated API does not compile: {e}")))?;
+    let src = built_binary(werk_s, &account, &binary);
+    let hash = signed_cdhash(&src).map_err(|e| fail("cdhash", format!("{product}: {e}")))?;
+    let built = vec![BuiltUnit { kind: "product".into(), name: binary.clone(), hash: hash.clone(), src, file: binary.clone() }];
+    let dir = write_bundle(werk_s, &bundle_commit(werk_s)?, &built).map_err(|e| fail("bundle-unwritable", format!("bundle: {e}")))?;
+    jsonl(home, role, card, trace, "bundle.written", &format!(",\"dir\":\"{}\",\"units\":1", dir));
+    println!("bundle: {}", dir);
+    let summary = format!("{binary}={hash}");
+    // the generator is an input of the binary (Kade 10:11): record which one built it
+    let gen_path = run("bash", &["-c", &format!("command -v '{}'", athena_gen.replace('\'', ""))]).unwrap_or_default();
+    let gen_path = gen_path.trim();
+    let gen_hash = Command::new("shasum").args(["-a", "256", gen_path]).output().ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string()).unwrap_or_default();
+    jsonl(home, role, card, trace, "build.completed", &format!(
+        ",\"built\":\"{}\",\"duration_ms\":{},\"units\":1,\"product\":\"{}\",\"generator\":\"{}\",\"generator_sha256\":\"{}\"",
+        summary, started.elapsed().as_millis(), product, gen_path, gen_hash));
+    Ok(summary)
+}
+
+/// The `[package] name` of a Cargo.toml (the first `name = "…"` line).
+pub fn cargo_package_name_of(manifest: &str) -> Option<String> {
+    manifest.lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix("name").map(str::trim).and_then(|r| r.strip_prefix('=')).map(str::trim))
+        .map(|v| v.trim_matches('"').to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// #5060 — only a whole build of the werk writes the commit's bundle. A canonical build

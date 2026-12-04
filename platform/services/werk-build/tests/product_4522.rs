@@ -1,0 +1,131 @@
+// @test-type: integration — real git and cargo on temp repos, a stand-in athena-gen; no live service
+// @domain: builds
+//! #4522 AC12 — a target repo card's build. Its werk (#3842 repo:<name>, marked by the
+//! werk-test.suites manifest) holds a model, not crates: werk-build generates the
+//! product's API from it with athena-gen, builds it with cargo, and bundles the binary.
+//! NEGATIVE PROOFS: a target repo with no manifest is refused (never built as chorus),
+//! a model that does not generate is red, and an API folder the repo does not ignore
+//! is refused before anything is written into the werk.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use werk_build::build;
+
+/// ATHENA_GEN is process env, read by build(): the tests that set it take this lock so a
+/// parallel run never builds one test's werk with another's generator (Kade 10:11).
+static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn tmp(tag: &str) -> PathBuf {
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let p = std::env::temp_dir().join(format!("wb-4522-{tag}-{}-{n}", std::process::id()));
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git").arg("-C").arg(dir)
+        .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+        .args(args).status().unwrap().success();
+    assert!(ok, "git {args:?} in {}", dir.display());
+}
+
+fn write(p: &Path, body: &str) {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, body).unwrap();
+}
+
+/// A stand-in athena-gen: `generate --root R --product P --out O --verifier V` writes a
+/// one-file crate named `<P>-api` to O, or fails when the product is `broken`.
+fn fake_athena_gen(dir: &Path) -> PathBuf {
+    let p = dir.join("athena-gen");
+    fs::write(&p, r#"#!/bin/sh
+while [ $# -gt 0 ]; do case "$1" in --product) prod="$2"; shift ;; --out) out="$2"; shift ;; esac; shift; done
+[ "$prod" = broken ] && { echo "product 'broken' has no domains in the model" >&2; exit 1; }
+mkdir -p "$out/src"
+printf '[package]\nname = "%s-api"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n' "$prod" > "$out/Cargo.toml"
+echo 'fn main() { println!("ok"); }' > "$out/src/main.rs"
+"#).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// home: a chorus-like repo; the werk: a worktree of a separate repo named `repo`,
+/// on branch silas/<card>, with or without the manifest and a .gitignore of target/.
+fn world(tag: &str, repo: &str, card: u64, manifest: bool, ignore_target: bool) -> (PathBuf, PathBuf, PathBuf) {
+    let t = tmp(tag);
+    let home = t.join("chorus");
+    fs::create_dir_all(&home).unwrap();
+    git(&home, &["init", "-q", "-b", "main"]);
+    git(&home, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let src = t.join(repo);
+    fs::create_dir_all(&src).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    write(&src.join("designing/ontology/tastings.ttl"), "# model\n");
+    if manifest {
+        write(&src.join("werk-test.suites"), "designing/tests/check-shapes.sh\n");
+        write(&src.join("designing/tests/check-shapes.sh"), "#!/bin/sh\nexit 0\n");
+    }
+    if ignore_target {
+        write(&src.join(".gitignore"), "target/\n");
+    }
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-q", "-m", "base"]);
+    git(&src, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let base = t.join("werks");
+    fs::create_dir_all(&base).unwrap();
+    git(&src, &["worktree", "add", "-q", "-b", &format!("silas/{card}"), base.join(format!("silas-{card}")).to_str().unwrap()]);
+    (home, base, t)
+}
+
+#[test]
+fn a_target_repo_werk_builds_its_generated_api_and_bundles_it_4522() {
+    let (home, base, t) = world("ok", "wine-diary", 94522, true, true);
+    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("ATHENA_GEN", fake_athena_gen(&t));
+    let out = build(94522, "silas", &home, &base, "werk", &[]).expect("the product builds");
+    assert!(out.starts_with("wine-diary-api="), "summary names the generated binary: {out}");
+    // the bundle holds it as a product (never a chorus rust verb), under its cdhash
+    let werk = base.join("silas-94522");
+    let head = String::from_utf8(Command::new("git").arg("-C").arg(&werk).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap();
+    let manifest = fs::read_to_string(werk.join(format!("target/bundles/{}/manifest.tsv", head.trim()))).expect("the commit's bundle");
+    let hash = out.split_once('=').unwrap().1;
+    assert!(manifest.lines().any(|l| l == format!("product\twine-diary-api\t{hash}\tproduct/wine-diary-api")), "{manifest}");
+    assert!(!manifest.lines().any(|l| l.starts_with("rust\t")), "no chorus rust unit: {manifest}");
+    // nothing the build wrote shows as a change in the werk
+    let st = Command::new("git").arg("-C").arg(&werk).args(["status", "--porcelain"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&st.stdout).trim().is_empty(), "the werk is dirty: {}", String::from_utf8_lossy(&st.stdout));
+    let _ = fs::remove_dir_all(&t);
+}
+
+#[test]
+fn negative_proof_a_target_repo_without_its_manifest_is_refused_never_built_as_chorus_4522() {
+    let (home, base, t) = world("nomanifest", "wine-diary", 94523, false, true);
+    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("ATHENA_GEN", fake_athena_gen(&t));
+    let e = build(94523, "silas", &home, &base, "werk", &[]).unwrap_err();
+    assert!(e.contains("target-repo-no-manifest"), "{e}");
+    let _ = fs::remove_dir_all(&t);
+}
+
+#[test]
+fn negative_proof_a_model_that_does_not_generate_is_red_4522() {
+    let (home, base, t) = world("broken", "broken", 94524, true, true);
+    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("ATHENA_GEN", fake_athena_gen(&t));
+    let e = build(94524, "silas", &home, &base, "werk", &[]).unwrap_err();
+    assert!(e.contains("could not generate") && e.contains("no domains"), "{e}");
+    let _ = fs::remove_dir_all(&t);
+}
+
+#[test]
+fn negative_proof_an_api_folder_the_repo_does_not_ignore_is_refused_4522() {
+    let (home, base, t) = world("noignore", "wine-diary", 94525, true, false);
+    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("ATHENA_GEN", fake_athena_gen(&t));
+    let e = build(94525, "silas", &home, &base, "werk", &[]).unwrap_err();
+    assert!(e.contains("not ignored"), "{e}");
+    assert!(!base.join("silas-94525/target/api").exists(), "nothing was generated into the werk");
+    let _ = fs::remove_dir_all(&t);
+}
