@@ -2633,13 +2633,11 @@ pub fn policy_verdict(code: Option<i32>, out: &str) -> (String, String) {
 /// never rewrites the check run on it; only while canonical has none (the card that adds
 /// it) does the werk's copy run, and the finding says so. Neither = error, never a pass (#3734).
 pub fn policy_review(home: &Path, werk: Option<&Path>, gate: &str) -> (String, String) {
-    // #4522 — chorus baselines measure nothing on a target repo's tree. Only a Target skips:
-    // any other werk runs the checker as before, which errors when it cannot measure.
-    if let Some(w) = werk {
-        let kind = werk_kind(w, home);
-        if matches!(kind, WerkKind::Target(_)) {
-            return chorus_only_check(&kind, "policies:").unwrap_or_default();
-        }
+    // #4522 — chorus baselines measure nothing on a target repo's tree, and a werk that is
+    // neither chorus nor a target is an error, never a checker run that might pass (Kade 10:32).
+    // No werk on disk is classified as before this card: the checker runs from canonical.
+    if let Some(skip) = werk.filter(|w| w.is_dir()).and_then(|w| chorus_only_check(&werk_kind(w, home), "policies:")) {
+        return skip;
     }
     let canon = home.join("platform/scripts/policy-validate");
     let local = werk.map(|w| w.join("platform/scripts/policy-validate")).filter(|p| p.is_file());

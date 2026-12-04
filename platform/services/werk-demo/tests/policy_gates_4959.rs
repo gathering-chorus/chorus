@@ -19,6 +19,32 @@ fn tmp_home(tag: &str) -> std::path::PathBuf {
     d
 }
 
+fn git(dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git").arg("-C").arg(dir)
+        .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+        .args(args).output().unwrap().status.success();
+    assert!(ok, "git {args:?}");
+}
+
+/// #4522 — the card's werk is a worktree of the chorus home: any other werk is refused
+/// before a checker runs (tests/target_checks_4522.rs)
+fn werk_of(home: &Path, tag: &str) -> std::path::PathBuf {
+    if !home.join(".git").exists() {
+        git(home, &["init", "-q"]);
+        git(home, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    }
+    let w = home.join(format!("werk-{tag}"));
+    git(home, &["worktree", "add", "-q", "--detach", w.to_str().unwrap()]);
+    w
+}
+
+fn script_in(dir: &Path, script: &str) {
+    let p = dir.join("platform/scripts/policy-validate");
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(&p, script).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 fn home_with(tag: &str, script: &str) -> std::path::PathBuf {
     let d = tmp_home(tag);
     let p = d.join("platform/scripts/policy-validate");
@@ -74,7 +100,8 @@ fn the_canonical_checker_wins_over_the_werks_copy() {
 echo 'FAIL p 1 > 0 (code)'
 exit 1
 ");
-    let werk = home_with("werk-lies", "#!/bin/sh
+    let werk = werk_of(&home, "lies");
+    script_in(&werk, "#!/bin/sh
 echo 'policy-validate: 0 checks, 0 above baseline, 0 could not run'
 exit 0
 ");
@@ -84,7 +111,8 @@ exit 0
 #[test]
 fn only_while_canonical_has_none_does_the_werks_copy_run_and_it_says_so() {
     let home = tmp_home("boot");
-    let werk = home_with("boot-werk", "#!/bin/sh
+    let werk = werk_of(&home, "boot");
+    script_in(&werk, "#!/bin/sh
 echo 'policy-validate: 0 checks, 0 above baseline, 0 could not run'
 exit 0
 ");
@@ -152,7 +180,7 @@ fn negative_proof_every_failure_is_labelled_so_none_leaks_into_the_ledger() {
 #[test]
 fn the_checker_runs_in_the_cards_werk() {
     let home = home_with("cwd", "#!/bin/sh\n[ -f card-marker ] || { echo 'FAIL ran-outside-the-werk 1 > 0'; exit 1; }\necho 'policy-validate: 1 checks, 0 above baseline, 0 could not run'\n");
-    let werk = tmp_home("cwd-werk");
+    let werk = werk_of(&home, "cwd");
     fs::write(werk.join("card-marker"), "").unwrap();
     let (r, f) = policy_review(&home, Some(&werk), "code");
     assert_eq!(r, "pass", "{f}");

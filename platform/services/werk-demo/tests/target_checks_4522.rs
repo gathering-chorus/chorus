@@ -77,16 +77,20 @@ fn negative_proof_a_chorus_werk_still_runs_the_policies_4522() {
     let _ = fs::remove_dir_all(&t);
 }
 
-/// NEGATIVE PROOF: another repo with no manifest is not read as a target — the policies run.
+/// NEGATIVE PROOF (Kade 10:32): another repo with no manifest is neither skipped nor checked
+/// against chorus baselines (which could pass): it is an error, before the checker runs.
 #[test]
-fn negative_proof_another_repo_without_a_manifest_is_not_skipped_4522() {
+fn negative_proof_another_repo_without_a_manifest_is_refused_4522() {
     let t = tmp("nomanifest");
     let home = chorus_home(&t);
     let other = t.join("other");
     fs::create_dir_all(&other).unwrap();
     git_repo(&other);
     assert!(matches!(werk_kind(&other, &home), WerkKind::Refused(_)));
-    assert_eq!(policy_review(&home, Some(&other), "arch").0, "fail");
+    let (r, f) = policy_review(&home, Some(&other), "arch");
+    assert_eq!(r, "error", "{f}");
+    assert!(f.contains("target-repo-no-manifest") && !f.contains("ran-on-this-tree"), "{f}");
+    assert!(deterministic_gates(&home, Some(&other)).is_err());
     let _ = fs::remove_dir_all(&t);
 }
 
