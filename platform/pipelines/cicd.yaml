@@ -54,7 +54,7 @@ steps:
   - name: skill-werk-demo-pipeline
     description: "the demo: its own pipeline, called as one step"
     depends: [skill-werk-deploy-env-up]
-    command: "env -u ROLE dagu --config ${CHORUS_HOME}/platform/config/dagu.yaml start ${CHORUS_WERK_BASE}/${ROLE}-${CARD}/platform/pipelines/demo.yaml -- CARD=${CARD} ROLE=${ROLE} TRACE=${CHORUS_TRACE_ID}"
+    command: "${CHORUS_HOME}/platform/scripts/pipeline-child start demo ${CARD} ${ROLE} TRACE=${CHORUS_TRACE_ID}"
   - name: cicd-go
     description: "enqueue Jeff's go on the werk-go queue"
     depends: [skill-werk-demo-pipeline]

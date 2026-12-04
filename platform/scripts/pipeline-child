@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# @domain: pipelines
+# pipeline-child — which pipeline file a card's run uses, and starting a child from it
+# (#4522 AC12).
+#
+#   pipeline-child path  <pipeline> <card> <role>             prints the workflow file
+#   pipeline-child start <pipeline> <card> <role> [K=V ...]   dagu start of that file
+#
+# A chorus card's werk is a chorus checkout, so its run uses its OWN generated files:
+# a card that changes demo.yaml is judged by its own demo (#4502). A card whose werk is
+# another repo (#3842 repo:<name>, marked by the werk-test.suites manifest, #4522 AC11)
+# has no platform/pipelines at all; its run uses canonical chorus's (CHORUS_HOME).
+# Neither falls back to the other: a chorus werk missing its file is refused, and so is
+# a target repo when canonical lacks it (#3734).
+set -euo pipefail
+
+mode="${1:-}"; pipeline="${2:-}"; card="${3:-}"; role="${4:-}"
+if [[ ! "$mode" =~ ^(path|start)$ || ! "$pipeline" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ || ! "$card" =~ ^[0-9]+$ || ! "$role" =~ ^[a-z][a-z0-9-]*$ ]]; then
+  echo "usage: pipeline-child path|start <pipeline> <card> <role> [K=V ...]" >&2
+  exit 1
+fi
+shift 4
+: "${CHORUS_HOME:?pipeline-child: CHORUS_HOME not set}"
+: "${CHORUS_WERK_BASE:?pipeline-child: CHORUS_WERK_BASE not set}"
+werk="$CHORUS_WERK_BASE/$role-$card"
+if [ ! -d "$werk" ]; then
+  echo "pipeline-child: no werk at $werk" >&2
+  exit 1
+fi
+if [ -f "$werk/werk-test.suites" ]; then
+  file="$CHORUS_HOME/platform/pipelines/$pipeline.yaml"
+  from="canonical chorus (the werk is a target repo: werk-test.suites)"
+else
+  file="$werk/platform/pipelines/$pipeline.yaml"
+  from="the card's own werk"
+fi
+if [ ! -f "$file" ]; then
+  echo "pipeline-child: no workflow at $file ($pipeline, from $from); nothing started" >&2
+  exit 1
+fi
+case "$mode" in
+  path) echo "$file" ;;
+  start) exec env -u ROLE dagu --config "$CHORUS_HOME/platform/config/dagu.yaml" start "$file" -- "CARD=$card" "ROLE=$role" "$@" ;;
+esac

@@ -559,12 +559,17 @@ fn command_step(out: &mut String, rows: &[Row], r: &Row, prev: &[String], before
             // workflow env never names CHORUS_ROLE, so only ROLE is cleared):
             // its own top-level run, named after the file; the step fails when
             // the child does (measured on a scratch dagu 10-18 13:57).
+            // #4522 AC12 — pipeline-child picks the file: the card's werk for a chorus
+            // card, canonical's for a card whose werk is another repo (it has no
+            // platform/pipelines). A script, not shell in the command: dagu expands
+            // $NAME in a command itself. CARD and ROLE are its arguments.
+            let rest: Vec<&str> = params.iter().skip(2).map(String::as_str).collect();
             out.push_str(&format!(
                 "    command: {}\n",
                 quote(&format!(
-                    "env -u ROLE dagu --config ${{CHORUS_HOME}}/platform/config/dagu.yaml start ${{CHORUS_WERK_BASE}}/${{ROLE}}-${{CARD}}/platform/pipelines/{}.yaml -- {}",
+                    "${{CHORUS_HOME}}/platform/scripts/pipeline-child start {} ${{CARD}} ${{ROLE}} {}",
                     r.implemented_by,
-                    params.join(" ")
+                    rest.join(" ")
                 ))
             ));
             return;
