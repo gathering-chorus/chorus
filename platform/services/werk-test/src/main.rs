@@ -24,6 +24,7 @@ use werk_test::{
 };
 
 mod all_scope;
+mod repo_suites;
 
 // #4446 — a scheduled job logs its own failure.
 #[allow(dead_code)] // each crate uses part of the shared helper
@@ -314,7 +315,12 @@ fn rows_from(dir: &werk_test::run_dir::RunDir) -> Result<(Vec<TestRow>, Vec<Stri
     let tsv = dir.need("rows", "scope")?.join("\n");
     let source = dir.need("source", "scope")?;
     let (rows, names, entities) = parse_rows_and_names(&tsv);
-    let label = if source.first().map(String::as_str) == Some("model") { plan_source_label(true, rows.len()) } else { plan_source_label(false, 0) };
+    // #4522 AC11 — a manifest plan is its own source, not a degraded registry read
+    let label = match source.first().map(String::as_str) {
+        Some("model") => plan_source_label(true, rows.len()),
+        Some("manifest") => "manifest",
+        _ => plan_source_label(false, 0),
+    };
     Ok((rows, names, entities, label))
 }
 
@@ -368,6 +374,20 @@ impl Picks {
 /// #5057 AC2 — `take_rerun`: this is dagu's scope step, which alone takes a rerun request.
 fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
     let (args, werk, changed, role, card, trace) = (&ctx.args[..], ctx.werk.as_str(), &ctx.changed, ctx.role.as_str(), ctx.card.as_str(), ctx.trace.as_str());
+
+    // #4522 AC11 — a target repo's werk (#3842 `repo:<name>`) runs the suites its own
+    // manifest names, never chorus's registry plan; with no manifest it is refused.
+    let home = std::env::var("CHORUS_HOME").ok().filter(|h| !h.is_empty());
+    match repo_suites::plan_for(Path::new(werk), home.as_deref().map(Path::new)) {
+        Err(why) => {
+            emit_spine("test.scope.refused", role, card, trace, &[("reason", &why)]);
+            eprintln!("scope: REFUSED — {why}");
+            eprintln!("  Nothing ran. A target repo names its suites in {}; it is never judged by chorus's.", repo_suites::MANIFEST);
+            std::process::exit(2);
+        }
+        Ok(repo_suites::Plan::Manifest(suites)) => return plan_manifest(ctx, &suites),
+        Ok(repo_suites::Plan::Home) => {}
+    }
 
     refuse_unlisted_domains(werk, changed, role, card, trace);
     let legacy_units = affected_units(&changed);
@@ -704,6 +724,28 @@ fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
     d.put("types", &types)?;
     note_type_order(d)?;
     let _ = self_mod;
+    Ok(None)
+}
+
+/// #4522 AC11 — scope for a target repo: exactly the manifest's suites, run as shell
+/// suites in the werk. No registry rows, no jest, nothing left to the nightly.
+fn plan_manifest(ctx: &Ctx, suites: &[String]) -> Result<Option<i32>, String> {
+    let units: Vec<TestUnit> = suites.iter().map(|s| TestUnit::BatsSuite(s.clone())).collect();
+    println!("scope(manifest): {} suite(s) from {}", units.len(), repo_suites::MANIFEST);
+    for s in suites {
+        println!("scope(manifest):   {s}");
+    }
+    emit_spine("test.scoped", &ctx.role, &ctx.card, &ctx.trace,
+        &[("changed", &ctx.changed.len().to_string()), ("scoped", &units.len().to_string()), ("source", "manifest")]);
+    let d = &ctx.dir;
+    d.put("rows", &[])?;
+    d.put("source", &["manifest".to_string()])?;
+    d.put("units", &werk_test::run_dir::units_lines(&units))?;
+    d.put("jest", &werk_test::run_dir::jest_lines(&JestPlan::Selected(Vec::new())))?;
+    d.put("nightly", &[])?;
+    d.put("uncovered", &[])?;
+    d.put("types", &["unit".to_string()])?;
+    note_type_order(d)?;
     Ok(None)
 }
 
@@ -3513,6 +3555,12 @@ fn run_clippy_ratchet(werk: &str) -> bool {
 /// `doc-coherence-ratchet.test.sh` — the repo-wide doc-inventory floor, run with
 /// CHORUS_REPO pinned to the werk so it checks THIS card's docs (#2994).
 fn run_doc_coherence(werk: &str) -> bool {
+    // #4522 AC11 — the ratchet is chorus's doc inventory; a target repo planned from its
+    // manifest has none (plan_for already refused a manifest in the chorus repo)
+    if repo_suites::is_manifest_werk(Path::new(werk)) {
+        println!("   doc-coherence: not run — a target repo ({}) carries no chorus docs", repo_suites::MANIFEST);
+        return true;
+    }
     let script = format!("{}/platform/tests/doc-coherence-ratchet.test.sh", werk);
     if !Path::new(&script).is_file() {
         return werk_test::lane_unmeasured("missing doc-coherence-ratchet.test.sh"); // #4537 — was a silent green
