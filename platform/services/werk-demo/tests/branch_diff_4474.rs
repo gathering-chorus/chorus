@@ -48,8 +48,10 @@ fn the_v2_pipeline_hands_werk_demo_the_card_and_never_the_go() {
         assert!(demo.contains(&format!("command: \"werk-demo {step}\"")), "missing demo step {step}");
         assert!(!yml.contains(&format!("werk-demo {step}")), "cicd runs the demo pipeline, not its steps: {step}");
     }
-    // #4522 AC12 — through pipeline-child, which picks the card's own werk file
-    assert!(yml.contains("platform/scripts/pipeline-child start demo ${CARD} ${ROLE} TRACE="), "cicd starts the card's demo");
+    // a chorus card's demo is its own werk file; #4522 AC12: a target repo's goes through
+    // canonical's pipeline-child
+    assert!(yml.contains("start ${CHORUS_WERK_BASE}/${ROLE}-${CARD}/platform/pipelines/demo.yaml -- CARD=${CARD} ROLE=${ROLE} TRACE="), "cicd starts the card's demo");
+    assert!(yml.contains("${CHORUS_HOME}/platform/scripts/pipeline-child start demo ${CARD} ${ROLE} TRACE="), "a target repo's demo");
     assert!(!yml.contains("werk-demo card=${CARD}"), "the all-in-one demo call is gone");
     assert!(!yml.contains("werk-demo card=${CARD} go"), "the go is a step, never werk-demo's argument");
     assert!(!yml.contains("${GO}"), "GO read as an argument is how role=false happened");
