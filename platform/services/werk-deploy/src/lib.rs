@@ -32,6 +32,9 @@ include!("../../shared/failure_class.rs");
 include!("../../shared/trace_carrier.rs"); // #4771
 include!("../../shared/crate_dirs.rs");
 include!("../../shared/target_seed.rs"); // #4555 built_binary, current_account
+include!("../../shared/build_bundle.rs"); // #5060 head_bundle
+include!("../../shared/crate_bins.rs"); // #5060 crate_binaries_in
+include!("../../shared/pkg_json.rs"); // #5060 package.json reader
 
 // #3092 — per-role demo env lifecycle (env_start / env_deploy / env_stop).
 // Encapsulated in demo_env.rs so the per-service plist/marker logic has ONE
@@ -188,69 +191,6 @@ pub fn crate_binaries_with_service_in(crate_dir: &Path, crate_name: &str) -> Vec
     bins.into_iter().map(|b| { let is_svc = b == svc_name; (b, is_svc) }).collect()
 }
 
-/// #3317 — STRUCTURAL binary discovery (port of bash chorus-deploy's crate_binaries; the
-/// #3179/#3250 union rule). Every binary a crate emits = the UNION of cargo's two default
-/// rules: explicit `[[bin]] name = ...` entries ∪ `src/bin/*.rs` autobins, with the package
-/// name as the single-binary fallback (when no [[bin]], or when src/main.rs exists alongside
-/// autobins). NO hardcoded list — a crate that gains a binary is discovered structurally,
-/// closing the allowlist class (#3132/#3313). Dedup, first-seen order; no Cargo.toml → the
-/// dir basename. Supersedes the hardcoded crate_binaries(&str) once callers pass the dir.
-pub fn crate_binaries_in(crate_dir: &Path) -> Vec<String> {
-    let toml = match fs::read_to_string(crate_dir.join("Cargo.toml")) {
-        Ok(c) => c,
-        Err(_) => {
-            return crate_dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(|s| vec![s.to_string()])
-                .unwrap_or_default();
-        }
-    };
-    let explicit = bin_names_in_toml(&toml);
-    let pkg = package_name_in_toml(&toml);
-    // #3902 — a src/bin/*.rs whose PATH is claimed by an explicit [[bin]] is not
-    // an autobin: cargo builds it under the [[bin]]'s NAME only. Discovering it
-    // by file stem invented a phantom binary (chorus_model_retired) that no
-    // build produces — and the #3896 sibling deploy then refused, correctly, on
-    // an artifact that cannot exist. Exclude explicitly-pathed files.
-    let claimed_paths: std::collections::HashSet<String> = bin_paths_in_toml(&toml).into_iter().collect();
-    let mut autobins: Vec<String> = Vec::new();
-    if let Ok(rd) = fs::read_dir(crate_dir.join("src").join("bin")) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) == Some("rs") {
-                let rel = p.strip_prefix(crate_dir).ok()
-                    .and_then(|r| r.to_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_default();
-                if claimed_paths.contains(&rel) {
-                    continue;
-                }
-                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                    autobins.push(stem.to_string());
-                }
-            }
-        }
-        autobins.sort(); // read_dir is unordered — make discovery deterministic
-    }
-    let mut out: Vec<String> = Vec::new();
-    if !explicit.is_empty() {
-        out.extend(explicit);
-    } else if autobins.is_empty() {
-        // Single-binary fallback needs an actual binary root. A LIB-ONLY crate
-        // (src/lib.rs, no main.rs, no [[bin]], no src/bin — e.g. werk-teardown,
-        // #3431) emits no binaries; returning the package name here would send
-        // deploy hunting for a target/release binary that cannot exist.
-        if crate_dir.join("src").join("main.rs").is_file() {
-            out.extend(pkg.clone());
-        }
-    } else if crate_dir.join("src").join("main.rs").is_file() {
-        out.extend(pkg.clone());
-    }
-    out.extend(autobins);
-    let mut seen = std::collections::HashSet::new();
-    out.into_iter().filter(|b| !b.is_empty() && seen.insert(b.clone())).collect()
-}
 
 /// #3785 — the allow-set gate is scoped: it runs only when a deploy changes a
 /// file that looks identity-related. Always-on would tie every land to the
@@ -340,87 +280,9 @@ mod discovery_3902 {
     }
 }
 
-/// `[[bin]] path = "..."` entries — the source files explicit bins claim.
-/// Companion to bin_names_in_toml; used to keep autobin discovery from
-/// re-inventing an explicitly-pathed file under its stem name (#3902).
-fn bin_paths_in_toml(toml: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_bin = false;
-    for line in toml.lines() {
-        let t = line.trim_start();
-        if t.starts_with("[[bin]]") {
-            in_bin = true;
-            continue;
-        }
-        if t.starts_with('[') {
-            in_bin = false;
-            continue;
-        }
-        if in_bin && t.starts_with("path") {
-            if let Some(v) = t.split('"').nth(1) {
-                out.push(v.to_string());
-            }
-        }
-    }
-    out
-}
 
-/// `[[bin]] name = "..."` entries from a Cargo.toml (mirrors chorus-deploy's awk: inside a
-/// [[bin]] table until the next [ header, capture name = "...").
-fn bin_names_in_toml(toml: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_bin = false;
-    for line in toml.lines() {
-        let t = line.trim_start();
-        if t.starts_with("[[bin]]") {
-            in_bin = true;
-            continue;
-        }
-        if t.starts_with('[') {
-            in_bin = false;
-        }
-        if in_bin {
-            if let Some(name) = toml_name_value(t) {
-                out.push(name);
-            }
-        }
-    }
-    out
-}
 
-/// `[package] name = "..."` from a Cargo.toml.
-fn package_name_in_toml(toml: &str) -> Option<String> {
-    let mut in_pkg = false;
-    for line in toml.lines() {
-        let t = line.trim_start();
-        if t.starts_with("[package]") {
-            in_pkg = true;
-            continue;
-        }
-        if t.starts_with('[') {
-            in_pkg = false;
-        }
-        if in_pkg {
-            if let Some(name) = toml_name_value(t) {
-                return Some(name);
-            }
-        }
-    }
-    None
-}
 
-/// Parse a `name = "value"` line → the value between the first pair of quotes.
-fn toml_name_value(line: &str) -> Option<String> {
-    let t = line.trim_start();
-    if t.split('=').next()?.trim() != "name" {
-        return None;
-    }
-    let after = t.split_once('=')?.1;
-    let start = after.find('"')? + 1;
-    let rest = &after[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
-}
 
 /// launchd service name for a crate (kickstart target on prod deploy).
 pub fn service_for_crate(crate_name: &str) -> String {
@@ -1020,17 +882,22 @@ pub fn deploy_with_landed(card: u64, role: &str, target: &str, home: &Path, werk
         .map_err(|e| died(home, role, card, &trace, "lock-timeout", e))?;
     jsonl(home, role, card, &trace, "lock.acquired", "");
 
-    // AC2: GUARANTEE a rebuild — werk-build compiles+signs in the werk, emits fresh cdhash.
-    // CHORUS_TRACE_ID threads the chain into the child verb.
-    let build_out = run_env(
-        Some(&werk_s),
-        &[("CHORUS_TRACE_ID", &trace), ("DEPLOY_ROLE", role), ("CHORUS_ROLE", role)],
-        "werk-build",
-        &[&card.to_string(), role],
-    )
-    .map_err(|e| died(home, role, card, &trace, "build-subprocess-fail",
-        format!("rebuild failed (werk-build); nothing installed: {}", e)))?;
-    let built = parse_build_summary(&build_out);
+    // #5060 AC2 — build once, promote. The cicd run's werk-build step already built this
+    // commit and wrote its bundle; the demo installs those units and compiles nothing.
+    // No bundle for HEAD, or one whose files no longer match its manifest, fails the
+    // demo: it never builds instead. (Before #5060 this called werk-build a second time,
+    // so the demoed binary was a different build from the one werk-test ran.)
+    let built: Vec<(String, String)> = match head_bundle(&werk_s) {
+        Ok((dir, entries)) => {
+            jsonl(home, role, card, &trace, "deploy.bundle.read",
+                &format!(",\"dir\":\"{}\",\"units\":{}", dir, entries.len()));
+            demo_units_from_bundle(&entries)
+        }
+        Err(e) => {
+            return Err(died(home, role, card, &trace, "no-bundle",
+                format!("{} — run werk-build for this commit first; the demo never builds", e)));
+        }
+    };
     if built.is_empty() {
         // #3817 — two states, separable by the same classifiers the canonical
         // no-op (deploy_canonical, "no-service-crates") already trusts:
@@ -1158,6 +1025,51 @@ pub fn deploy_with_landed(card: u64, role: &str, target: &str, home: &Path, werk
 // The shell-out seam to platform/scripts/chorus-deploy is gone; install/verify/
 // kickstart/smoke for canonical deploys is native Rust, driven by structural
 // discovery (crate_binaries_in / target_class_in) — no KNOWN_CRATES allowlist.
+
+/// #5060 AC4 — the bundle's dist folder and sha256 for TS package `pkg`, if it holds it.
+pub fn bundle_dist(bundle: &(String, Vec<BundleEntry>), pkg: &str) -> Option<(String, String)> {
+    bundle.1.iter().find(|e| e.kind == "ts" && e.name == pkg)
+        .map(|e| (format!("{}/{}", bundle.0, e.rel), e.hash.clone()))
+}
+
+
+/// #5060 AC4 — place the bundle's dist at `dst` (an APFS clone) and refuse unless the
+/// placed tree's sha256 is the bundle's. `dst` must not exist (the caller set the old
+/// dist aside). On refusal the copy is removed.
+pub fn promote_dist(src: &str, dst: &str, sha: &str) -> Result<(), String> {
+    let o = std::process::Command::new("cp").args(["-c", "-R", src, dst]).output()
+        .map_err(|e| format!("cp: {}", e))?;
+    if !o.status.success() {
+        return Err(format!("copy {} -> {}: {}", src, dst, String::from_utf8_lossy(&o.stderr).trim()));
+    }
+    let now = tree_sha(dst)?;
+    if now != sha {
+        let _ = fs::remove_dir_all(dst);
+        return Err(format!("dist at {} hashes {}, the bundle's is {}: refused, not shipped", dst, now, sha));
+    }
+    Ok(())
+}
+
+/// #5060 — the bundle's file for binary `bin`, if the bundle holds it.
+pub fn bundle_file(bundle: &(String, Vec<BundleEntry>), bin: &str) -> Option<String> {
+    let rel = format!("rust/{}", bin);
+    bundle.1.iter().find(|e| e.kind == "rust" && e.rel == rel).map(|e| format!("{}/{}", bundle.0, e.rel))
+}
+
+/// #5060 AC2 — the (unit, identity) pairs the demo installs, from a checked bundle.
+/// A TS unit's bundle file name is its service path with '/' as '_'; the manifest
+/// keeps the service name itself, so the pairs read exactly as werk-build's summary.
+/// A crate with several binaries has one entry per binary, the signed one first;
+/// the crate is one unit, named once, with that first entry's cdhash.
+pub fn demo_units_from_bundle(entries: &[BundleEntry]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for e in entries {
+        if !out.iter().any(|(n, _)| n == &e.name) {
+            out.push((e.name.clone(), e.hash.clone()));
+        }
+    }
+    out
+}
 
 /// #4119 — how many times the werk environment is brought up in one deploy.
 ///
@@ -1649,6 +1561,7 @@ fn npm_bin() -> String {
 /// fail. `rollback=true` restores dist.prev + kickstart + smoke instead.
 fn deploy_ts_daemon_canonical(
     home: &Path, role: &str, card: u64, trace: &str, name: &str, rollback_mode: bool,
+    from_bundle: Option<&(String, String)>,
 ) -> R<String> {
     let (dir_rel, svc, smoke_url) =
         ts_daemon(name).ok_or_else(|| format!("{} is not a TS daemon", name))?;
@@ -1691,14 +1604,27 @@ fn deploy_ts_daemon_canonical(
         emit_spine(home, "deploy.failed", role, card, trace, &[("crate", name), ("reason", "npm-ci-fail"), ("failureClass", failure_class("npm-ci-fail"))]);
         return Err(died(home, role, card, trace, "npm-ci-fail", e));
     }
-    if let Err(e) = run_env(Some(&dir), &[], "npm", &["run", "build"]) {
+    // #5060 AC4 — at the land the dist is the bundle's, promoted by sha256, never rebuilt
+    // by npm: the dist the tests ran and the demo served. A copy whose sha is not the
+    // bundle's is refused and the prior dist put back. (A hand deploy, no bundle, still
+    // builds here.)
+    let placed = match from_bundle {
+        Some((src, sha)) => promote_dist(src, &dist, sha).map_err(|e| ("dist-sha-mismatch", e)),
+        None => run_env(Some(&dir), &[], "npm", &["run", "build"]).map(|_| ())
+            .map_err(|e| ("npm-build-fail", format!("npm run build failed for {}: {}", name, e))),
+    };
+    if let Err((reason, e)) = placed {
         // restore disk to match the still-running prior code.
+        let _ = fs::remove_dir_all(&dist);
         if Path::new(&prev).is_dir() {
-            let _ = fs::remove_dir_all(&dist);
             let _ = fs::rename(&prev, &dist);
         }
-        emit_spine(home, "deploy.failed", role, card, trace, &[("crate", name), ("reason", "npm-build-fail"), ("failureClass", failure_class("npm-build-fail"))]);
-        return Err(died(home, role, card, trace, "npm-build-fail", format!("npm run build failed for {}: {}", name, e)));
+        emit_spine(home, "deploy.failed", role, card, trace, &[("crate", name), ("reason", reason), ("failureClass", failure_class(reason))]);
+        return Err(died(home, role, card, trace, reason, e));
+    }
+    if let Some((_, sha)) = from_bundle {
+        jsonl(home, role, card, trace, "deploy.promoted",
+            &format!(",\"target\":\"canonical\",\"crate\":\"{}\",\"sha256\":\"{}\"", name, sha));
     }
     // #4895 — the smoke alone cannot tell new code from old: the running process answers
     // healthy either way. #4889's land reported pulse deploy.completed while pid 91234
@@ -1733,12 +1659,13 @@ fn deploy_ts_daemon_canonical(
 /// path; Rust crates → the same install/verify/kickstart path the werk slot uses
 /// (deploy_rust_service / deploy_cli_verb), rooted at CANONICAL (where werk-build
 /// --target canonical just built). Emits the #3270 deploy.completed envelope.
-fn deploy_crate_canonical(home: &Path, role: &str, card: u64, trace: &str, name: &str) -> R<String> {
+fn deploy_crate_canonical(home: &Path, role: &str, card: u64, trace: &str, name: &str,
+    ts_from: Option<&(String, String)>) -> R<String> {
     let start = Instant::now();
     let root = canonical_root_path(home);
     let artifact_class;
     if ts_daemon(name).is_some() {
-        deploy_ts_daemon_canonical(home, role, card, trace, name, false)?;
+        deploy_ts_daemon_canonical(home, role, card, trace, name, false, ts_from)?;
         artifact_class = "ts-daemon";
     } else {
         let class = target_class_in(name, Path::new(&root))?;
@@ -1825,7 +1752,7 @@ fn run_crate_mode(args: &[String]) -> R<String> {
     }
     if rollback_mode {
         if ts_daemon(&name).is_some() {
-            return deploy_ts_daemon_canonical(&home, &role, card, &trace, &name, true);
+            return deploy_ts_daemon_canonical(&home, &role, card, &trace, &name, true, None);
         }
         // Rust crate: restore each binary via chorus-bin-install --rollback, then
         // kickstart + liveness when it's a service.
@@ -1854,7 +1781,7 @@ fn run_crate_mode(args: &[String]) -> R<String> {
         return Ok(format!("{} rolled back target=canonical", name));
     }
     jsonl(&home, &role, card, &trace, "deploy.started", &format!(",\"target\":\"canonical\",\"mode\":\"crate\",\"crate\":\"{}\"", name));
-    deploy_crate_canonical(&home, &role, card, &trace, &name)?;
+    deploy_crate_canonical(&home, &role, card, &trace, &name, None)?;
     // #4773 AC3: record deployment manifest to door for binary crate in crate-mode
     if let Ok(TargetClass::RustService { bin, .. }) | Ok(TargetClass::CliVerb { bin }) = target_class_in(&name, Path::new(&root)) {
         let machine = env::var("CHORUS_MACHINE").unwrap_or_else(|_| "library".to_string());
@@ -2210,33 +2137,6 @@ pub use model_scope::{changed_model_sources, is_model_source};
 /// derive which crates changed (merge-base diff — survives the squash-merge: the merge-base
 /// is the stable fork point even after origin/main moves ahead). NOTHING is built from the
 /// werk: prod binaries are structurally a build of main (the merged≠live fix).
-/// #4494 — the repo paths a crate's binary is built from: its own directory,
-/// the shared include files, and every `path = "…"` dependency in its
-/// Cargo.toml (resolved against the crate). Pure: the manifest text comes in.
-pub fn build_inputs(crate_rel: &str, cargo_toml: &str) -> Vec<String> {
-    let mut out = vec![crate_rel.to_string(), "platform/services/shared".to_string()];
-    for line in cargo_toml.lines() {
-        let Some(i) = line.find("path") else { continue };
-        let rest = line[i + 4..].trim_start();
-        let Some(rest) = rest.strip_prefix('=') else { continue };
-        let Some(q) = rest.trim_start().strip_prefix('"') else { continue };
-        let Some(end) = q.find('"') else { continue };
-        let mut parts: Vec<&str> = crate_rel.split('/').collect();
-        for seg in q[..end].split('/') {
-            match seg {
-                "" | "." => {}
-                ".." => { parts.pop(); }
-                s => parts.push(s),
-            }
-        }
-        let p = parts.join("/");
-        if !out.contains(&p) {
-            out.push(p);
-        }
-    }
-    out
-}
-
 /// #4494 — may prod ship the demo's binary? Only when every input has the same
 /// git tree in the card's werk (`werk`) and on main (`main`): then the demo
 /// built exactly what main holds. One differing input — another card moved the
@@ -2379,16 +2279,14 @@ pub fn demo_slot_file(slot: &Path, bin: &str) -> Option<String> {
 /// A promoted crate's binaries are cloned (cp -c) from the werk into
 /// canonical's target/release, where the install path already reads them.
 fn promote_crates(home: &Path, werk_s: &str, role: &str, card: u64, trace: &str, canon: &Path, crates: &[String],
-    demo: &[(String, String)], demo_bins: &[(String, String)]) -> R<(Vec<(String, String)>, Vec<String>)> {
+    demo: &[(String, String)], demo_bins: &[(String, String)], bundle: &(String, Vec<BundleEntry>)) -> R<(Vec<(String, String)>, Vec<String>)> {
     let mut promoted = Vec::new();
     let mut rebuild = Vec::new();
     let tree = |rev: &str, p: &str| run_env(Some(werk_s), &[], "git", &["-C", werk_s, "rev-parse", &format!("{}:{}", rev, p)])
         .map(|s| s.trim().to_string()).unwrap_or_default();
     let account = current_account();
-    // #4925 round 3 — the files to prove and copy are the ones the demo RAN (its slot),
-    // not the werk's target: a later cargo build relinks target ad hoc (11-22: the
-    // shim the demo signed, 40100777, sat in the slot; target held its ad hoc relink).
-    let slot = demo_slot_dir(werk_s, role);
+    // #4925 round 3 copied from the demo's slot because a later cargo build relinked
+    // target ad hoc. #5060: the bundle is that build, frozen, so the files come from it.
     // phase 1: which crates may promote, and each one's built files with their cdhashes
     let mut candidates: Vec<PromoteCandidate> = Vec::new();
     let mut files: Vec<(Vec<String>, Vec<String>)> = Vec::new();
@@ -2399,15 +2297,17 @@ fn promote_crates(home: &Path, werk_s: &str, role: &str, card: u64, trace: &str,
         let werk_trees: Vec<(String, String)> = inputs.iter().map(|p| (p.clone(), tree("HEAD", p))).collect();
         let main_trees: Vec<(String, String)> = inputs.iter().map(|p| (p.clone(), tree("origin/main", p))).collect();
         let bins = crate_binaries_in(&Path::new(werk_s).join(&rel));
+        // #5060 — the files shipped are the commit's bundle: the one build the tests ran
+        // and the demo installed. A binary the bundle lacks is not shipped from anywhere else.
         let built: Vec<String> = bins.iter()
-            .map(|b| demo_slot_file(&slot, b).unwrap_or_else(|| built_binary(werk_s, &account, b)))
+            .map(|b| bundle_file(bundle, b).unwrap_or_default())
             .collect();
-        let ready = !bins.is_empty() && built.iter().all(|b| Path::new(b).is_file());
+        let ready = !bins.is_empty() && built.iter().all(|b| !b.is_empty() && Path::new(b).is_file());
         if !(ready && may_promote(&werk_trees, &main_trees)) {
-            let why = if !ready { "no-demo-binary" } else { "main-moved-under-the-crate" };
+            let why = if !ready { "not-in-bundle" } else { "main-moved-under-the-crate" };
             jsonl(home, role, card, trace, "deploy.rebuild",
                 &format!(",\"target\":\"canonical\",\"crate\":\"{}\",\"reason\":\"{}\"", c, why));
-            rebuild.push(c.clone());
+            rebuild.push(format!("{} ({})", c, why));
             continue;
         }
         candidates.push((c.clone(), bins.iter().zip(&built).map(|(b, f)| (b.clone(), file_cdhash(f))).collect()));
@@ -2436,7 +2336,7 @@ fn promote_crates(home: &Path, werk_s: &str, role: &str, card: u64, trace: &str,
             _ => {
                 jsonl(home, role, card, trace, "deploy.rebuild",
                     &format!(",\"target\":\"canonical\",\"crate\":\"{}\",\"reason\":\"cdhash-unreadable\"", c));
-                rebuild.push(c);
+                rebuild.push(format!("{} (cdhash-unreadable)", c));
                 continue;
             }
         };
@@ -2455,7 +2355,7 @@ fn promote_crates(home: &Path, werk_s: &str, role: &str, card: u64, trace: &str,
         } else {
             jsonl(home, role, card, trace, "deploy.rebuild",
                 &format!(",\"target\":\"canonical\",\"crate\":\"{}\",\"reason\":\"promote-copy-failed\"", c));
-            rebuild.push(c);
+            rebuild.push(format!("{} (promote-copy-failed)", c));
         }
     }
     Ok((promoted, rebuild))
@@ -2591,19 +2491,34 @@ fn deploy_canonical(home: &Path, werk_s: &str, role: &str, card: u64, trace: &st
     let record = fs::read_to_string(home.join("ops/logs/werk-deploy.jsonl")).unwrap_or_default();
     let demo = demo_cdhashes(&record, card);
     let demo_bins = demo_bin_cdhashes(&record, card);
-    let (promoted, rebuild) = promote_crates(home, werk_s, role, card, trace, &canon, &crates, &demo, &demo_bins)?;
-    prod_hashes.extend(promoted);
-    if !rebuild.is_empty() {
-        let only = rebuild.join(",");
-        let build_out = run_env(
-            Some(werk_s),
-            &[("CHORUS_TRACE_ID", trace), ("DEPLOY_ROLE", role), ("CHORUS_ROLE", role)],
-            "werk-build",
-            &[&card.to_string(), role, "--target", "canonical", "--only", &only],
-        )
-        .map_err(|e| died(home, role, card, trace, "canonical-build-fail",
-            format!("werk-build --target canonical failed; nothing installed: {}", e)))?;
-        prod_hashes.extend(parse_build_summary(&build_out));
+    // #5060 AC2 — deploy-prod ships the commit's bundle and builds nothing. No bundle
+    // for the werk's commit refuses the land before anything is copied.
+    if !crates.is_empty() {
+        let bundle = head_bundle(werk_s).map_err(|e| died(home, role, card, trace, "no-bundle",
+            format!("{} — deploy-prod ships the tested build and never builds; nothing installed", e)))?;
+        jsonl(home, role, card, trace, "deploy.bundle.read",
+            &format!(",\"dir\":\"{}\",\"units\":{}", bundle.0, bundle.1.len()));
+        let (promoted, rebuild) = promote_crates(home, werk_s, role, card, trace, &canon, &crates, &demo, &demo_bins, &bundle)?;
+        if !rebuild.is_empty() {
+            // a crate that cannot ship from the bundle (main moved under it, or the bundle
+            // lacks it) is refused; it is never rebuilt here with a warning. Re-run the card.
+            return Err(died(home, role, card, trace, "would-rebuild", format!(
+                "{} cannot ship from this commit's bundle — deploy-prod never rebuilds; re-run the card's cicd on current main",
+                rebuild.join(","))));
+        }
+        prod_hashes.extend(promoted);
+    }
+    // #5060 AC4 — each TS daemon this land ships comes from the bundle: its dist and sha.
+    let mut ts_dists: Vec<(String, (String, String))> = Vec::new();
+    if !ts.is_empty() {
+        let bundle = head_bundle(werk_s).map_err(|e| died(home, role, card, trace, "no-bundle",
+            format!("{} — deploy-prod promotes the tested dist and never builds; nothing installed", e)))?;
+        for c in &ts {
+            let pkg = ts_daemon(c).map(|(rel, _, _)| package_name_at(&canon.join(rel))).unwrap_or_default();
+            let from = bundle_dist(&bundle, &pkg).ok_or_else(|| died(home, role, card, trace, "not-in-bundle",
+                format!("{} (package {:?}) is not in this commit's bundle — deploy-prod never builds it", c, pkg)))?;
+            ts_dists.push((c.clone(), from));
+        }
     }
 
     // #3316 — "what you demo is what ships". A promoted crate was already checked against
@@ -2662,7 +2577,7 @@ fn deploy_canonical(home: &Path, werk_s: &str, role: &str, card: u64, trace: &st
         Ok(())
     };
     for c in &deploy_order(&crates, &[]) {
-        deploy_crate_canonical(home, role, card, trace, c)
+        deploy_crate_canonical(home, role, card, trace, c, None)
             .map_err(|e| died(home, role, card, trace, "canonical-deploy-fail",
                 format!("canonical deploy of {} failed: {}", c, e)))?;
         labels.push(c.clone());
@@ -2671,7 +2586,8 @@ fn deploy_canonical(home: &Path, werk_s: &str, role: &str, card: u64, trace: &st
     }
     if !door_up { restart_door(&mut labels)?; }
     for c in &ts {
-        deploy_crate_canonical(home, role, card, trace, c)
+        let from = ts_dists.iter().find(|(n, _)| n == c).map(|(_, f)| f);
+        deploy_crate_canonical(home, role, card, trace, c, from)
             .map_err(|e| died(home, role, card, trace, "canonical-deploy-fail",
                 format!("canonical deploy of {} failed: {}", c, e)))?;
         labels.push(c.clone());
@@ -3338,11 +3254,7 @@ fn deploy_ts_service(
     // #3092 — relative-path hash (werk-build/deploy must produce the SAME hash
     // for byte-identical content even though werk + canonical sit at different
     // absolute paths). Mirrors werk-build's `build_ts_service`.
-    let snapshot_cmd = format!(
-        "cd {} && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1",
-        canonical_dist
-    );
-    let installed_sha = run_env(None, &[], "sh", &["-c", &snapshot_cmd]).map(|o| o.trim().to_string()).unwrap_or_default();
+    let installed_sha = tree_sha(&canonical_dist).unwrap_or_default();
     if installed_sha != built_dist_sha {
         // Bytes don't match what werk-build hashed — cp corrupted something or
         // the source dist mutated mid-copy. Roll back BEFORE kickstart so the
@@ -3645,68 +3557,11 @@ pub fn refresh_stale_wrappers_report(chorus_bin: &str) -> (Vec<String>, Vec<(Str
 /// #3126 — relative-path sha256 of a dist tree (location-independent: werk dist and
 /// canonical dist hash equal for byte-identical content). Mirrors werk-build's dist_sha.
 fn dist_sha(dist_dir: &str) -> R<String> {
-    if !Path::new(dist_dir).is_dir() {
-        return Err(format!("dist not found at {}", dist_dir));
-    }
-    let cmd = format!(
-        "cd {} && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1",
-        dist_dir
-    );
-    let sha = run_env(None, &[], "sh", &["-c", &cmd]).map(|o| o.trim().to_string()).unwrap_or_default();
-    if sha.is_empty() || sha.len() < 32 {
-        return Err(format!("dist hash invalid ({:?}) for {}", sha, dist_dir));
-    }
-    Ok(sha)
+    tree_sha(dist_dir)
 }
 
-/// #3126 — std-only `(dep_name, file_target)` for every `"x":"file:<path>"` dep.
-/// Self-contained per ADR-032 §1 (verbs don't import each other); mirrors
-/// werk-build::extract_file_deps so consumer discovery is identical on both sides.
-fn extract_file_deps(pkg_json: &str) -> Vec<(String, String)> {
-    let tokens = quoted_tokens(pkg_json);
-    let mut out = Vec::new();
-    for i in 0..tokens.len() {
-        if let Some(target) = tokens[i].strip_prefix("file:") {
-            if i > 0 && !tokens[i - 1].is_empty() && !target.is_empty() {
-                out.push((tokens[i - 1].clone(), target.to_string()));
-            }
-        }
-    }
-    out
-}
 
-fn pkg_name(pkg_json: &str) -> Option<String> {
-    let tokens = quoted_tokens(pkg_json);
-    for i in 0..tokens.len() {
-        if tokens[i] == "name" {
-            if let Some(v) = tokens.get(i + 1) {
-                if !v.is_empty() {
-                    return Some(v.clone());
-                }
-            }
-        }
-    }
-    None
-}
 
-fn quoted_tokens(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let (mut in_str, mut cur, mut prev) = (false, String::new(), '\0');
-    for ch in s.chars() {
-        if ch == '"' && prev != '\\' {
-            if in_str {
-                out.push(std::mem::take(&mut cur));
-                in_str = false;
-            } else {
-                in_str = true;
-            }
-        } else if in_str {
-            cur.push(ch);
-        }
-        prev = ch;
-    }
-    out
-}
 
 /// #3126 — a graph-discovered consumer: package name + its dir relative to repo root.
 #[derive(Debug, Clone, PartialEq, Eq)]

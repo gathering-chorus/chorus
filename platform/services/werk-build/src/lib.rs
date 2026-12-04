@@ -29,6 +29,9 @@ include!("../../shared/trace_carrier.rs"); // #4771
 include!("../../shared/scope_units.rs");
 include!("../../shared/crate_dirs.rs");
 include!("../../shared/target_seed.rs");
+include!("../../shared/build_bundle.rs"); // #5060
+include!("../../shared/crate_bins.rs"); // #5060 every binary a crate emits
+include!("../../shared/pkg_json.rs"); // #5060 one package.json reader
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 extern "C" {
@@ -217,69 +220,8 @@ pub fn discover_build_units_in_tree(werk_root: &Path) -> Vec<BuildUnit> {
     units.into_iter().collect()
 }
 
-/// #3126 — pure: extract `(dep_name, file_target)` for every `"x": "file:<path>"`
-/// dependency in a package.json. This is the primitive of graph-driven consumer
-/// discovery: a consumer of a shared lib declares it as a `file:` dep, so scanning
-/// every package.json for file-deps whose target resolves to the lib yields the
-/// bundler set WITHOUT a hardcoded list that rots. JSON-shape tolerant (no serde:
-/// std-only per ADR-032 §1) — keys on the literal `"file:` value prefix.
-pub fn extract_file_deps(pkg_json: &str) -> Vec<(String, String)> {
-    // Tokenize into ordered double-quoted strings — robust against nesting/newlines
-    // (the comma/colon-split approach broke on the `dependencies: { ... }` object).
-    // A file dep is the token PAIR ["<name>", "file:<target>"]: in JSON the value
-    // string immediately follows its key string, so tokens[i-1] is the dep name.
-    let tokens = quoted_tokens(pkg_json);
-    let mut out = Vec::new();
-    for i in 0..tokens.len() {
-        if let Some(target) = tokens[i].strip_prefix("file:") {
-            if i > 0 && !tokens[i - 1].is_empty() && !target.is_empty() {
-                out.push((tokens[i - 1].clone(), target.to_string()));
-            }
-        }
-    }
-    out
-}
 
-/// Collect every double-quoted string token, in order. std-only JSON-lite scan.
-fn quoted_tokens(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_str = false;
-    let mut cur = String::new();
-    let mut prev = '\0';
-    for ch in s.chars() {
-        if ch == '"' && prev != '\\' {
-            if in_str {
-                out.push(std::mem::take(&mut cur));
-                in_str = false;
-            } else {
-                in_str = true;
-            }
-        } else if in_str {
-            cur.push(ch);
-        }
-        prev = ch;
-    }
-    out
-}
 
-/// #3126 — pure: read the `"name"` field of a package.json (the consumer's deploy
-/// identity in the build summary). std-only, shape-tolerant.
-pub fn pkg_name(pkg_json: &str) -> Option<String> {
-    let tokens = quoted_tokens(pkg_json);
-    // the top-level "name" key's value is the token immediately after the first
-    // "name" token. (Sufficient: package.json's top-level name precedes any nested
-    // "name" in deps, which are version-range values not bare "name" keys.)
-    for i in 0..tokens.len() {
-        if tokens[i] == "name" {
-            if let Some(v) = tokens.get(i + 1) {
-                if !v.is_empty() {
-                    return Some(v.clone());
-                }
-            }
-        }
-    }
-    None
-}
 
 // --- side-effecting helpers ---
 
@@ -570,16 +512,7 @@ fn build_ts_service(werk_s: &str, service: &str) -> R<String> {
     // shasum line, so faithfully-identical content at different paths produced
     // different outer hashes. Use `cd $dir && find . -type f` so the shasum
     // lines all start with "./relpath" — location-independent.)
-    let cmd = format!(
-        "cd {} && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1",
-        dist_dir
-    );
-    let out = run("sh", &["-c", &cmd])?;
-    let sha = out.trim();
-    if sha.is_empty() || sha.len() < 32 {
-        return Err(format!("dist hash invalid ({:?}) after build of {}", sha, service));
-    }
-    Ok(sha.to_string())
+    tree_sha(&dist_dir).map_err(|e| format!("{} after build of {}", e, service))
 }
 
 /// #3126 — sha256 of a dist tree, RELATIVE PATHS so the hash is location-independent
@@ -587,19 +520,7 @@ fn build_ts_service(werk_s: &str, service: &str) -> R<String> {
 /// both MUST agree for byte-identical content at different absolute paths). Same
 /// scheme as `build_ts_service` and werk-deploy's identity verify.
 fn dist_sha(dist_dir: &str) -> R<String> {
-    if !Path::new(dist_dir).is_dir() {
-        return Err(format!("dist not found at {}", dist_dir));
-    }
-    let cmd = format!(
-        "cd {} && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1",
-        dist_dir
-    );
-    let out = run("sh", &["-c", &cmd])?;
-    let sha = out.trim();
-    if sha.is_empty() || sha.len() < 32 {
-        return Err(format!("dist hash invalid ({:?}) for {}", sha, dist_dir));
-    }
-    Ok(sha.to_string())
+    tree_sha(dist_dir)
 }
 
 /// #3132 — source dir of a shared lib inside the werk, resolved structurally by
@@ -1139,6 +1060,17 @@ pub fn build(card: u64, role: &str, home: &Path, werk_base: &Path, target: &str,
         // to deploy to canonical".
         let reason = if only.is_empty() { "no-build-units" } else { "no-filter-match" };
         jsonl(home, role, card, &trace, "build.skipped", &format!(",\"reason\":\"{}\"", reason));
+        // #5060 — a commit with nothing to build still has its (empty) bundle, so the
+        // steps after it find one and know there is nothing to ship. Only a whole build
+        // of the commit writes it: an --only build that matched nothing says nothing
+        // about the commit, and an empty bundle from it would be kept for the commit.
+        if writes_bundle(target, only) {
+            let dir = write_commit_bundle(&build_root_s, &[], &[]).map_err(|e| {
+                jsonl(home, role, card, &trace, "build.refused", &fail_extra("bundle-unwritable"));
+                format!("bundle: {}", e)
+            })?;
+            jsonl(home, role, card, &trace, "bundle.written", &format!(",\"dir\":\"{}\",\"units\":0", dir));
+        }
         jsonl(home, role, card, &trace, "build.completed", ",\"built\":\"\"");
         return Ok(String::new());
     }
@@ -1190,11 +1122,62 @@ pub fn build(card: u64, role: &str, home: &Path, werk_base: &Path, target: &str,
         summary.push(format!("{}={}", name, identity));
     }
 
+    // #5060 AC1 — the werk's build is written once as a bundle keyed by its commit;
+    // the steps after it read the bundle and compile nothing. An --only build is part
+    // of the commit, so it writes none (a bundle is kept once written for a commit).
+    if writes_bundle(target, only) {
+        let dir = write_commit_bundle(&build_root_s, &units, &summary).map_err(|e| {
+            jsonl(home, role, card, &trace, "build.refused", &fail_extra("bundle-unwritable"));
+            format!("bundle: {}", e)
+        })?;
+        jsonl(home, role, card, &trace, "bundle.written", &format!(",\"dir\":\"{}\"", dir));
+        println!("bundle: {}", dir);
+    }
+
     let joined = summary.join(",");
     jsonl(home, role, card, &trace, "build.completed", &format!(
         ",\"built\":\"{}\",\"duration_ms\":{},\"units\":{}",
         joined, build_started.elapsed().as_millis(), units.len()));
     Ok(joined)
+}
+
+/// #5060 — only a whole build of the werk writes the commit's bundle. A canonical build
+/// is prod's, and an `--only` build covers part of the commit: a bundle from it would be
+/// kept for the commit (write_bundle keeps the first) and ship too little.
+pub fn writes_bundle(target: &str, only: &[String]) -> bool {
+    target == "werk" && only.is_empty()
+}
+
+/// #5060 AC1 — the shipped units this build produced (Rust binaries, TS dists),
+/// as the bundle's inputs. Shared libs are inputs to other units, not shipped.
+fn write_commit_bundle(checkout: &str, units: &[BuildUnit], summary: &[String]) -> R<String> {
+    let account = current_account();
+    let mut built = Vec::new();
+    for (unit, line) in units.iter().zip(summary) {
+        let hash = line.split_once('=').map(|(_, h)| h.to_string()).unwrap_or_default();
+        match unit {
+            BuildUnit::RustCrate(c) => {
+                // #5060 — every binary the crate emits ships, so every one goes in the
+                // bundle, the signed one first (its cdhash is the build's own report;
+                // the others are read from the files cargo just wrote).
+                let (_, binary) = crate_spec(c);
+                built.push(BuiltUnit { kind: "rust".into(), name: c.clone(), hash,
+                    src: built_binary(checkout, &account, &binary), file: binary.clone() });
+                let dir = Path::new(checkout).join(crate_rel_dir(Path::new(checkout), c));
+                for b in crate_binaries_in(&dir).into_iter().filter(|b| *b != binary) {
+                    let src = built_binary(checkout, &account, &b);
+                    let hash = signed_cdhash(&src).map_err(|e| format!("crate {} binary {}: {}", c, b, e))?;
+                    built.push(BuiltUnit { kind: "rust".into(), name: c.clone(), hash, src, file: b });
+                }
+            }
+            BuildUnit::TsService(s) => {
+                built.push(BuiltUnit { kind: "ts".into(), name: s.clone(), hash,
+                    src: format!("{}/dist", ts_service_dir(checkout, s)?), file: s.replace('/', "_") });
+            }
+            BuildUnit::SharedLib(_) => {}
+        }
+    }
+    write_bundle(checkout, &bundle_commit(checkout)?, &built)
 }
 
 // ── #3783 — change-scoped build: units from the DIFF + the declared dependency

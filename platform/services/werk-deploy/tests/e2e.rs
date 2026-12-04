@@ -66,7 +66,7 @@ fn canon_running_proof_fixture() -> (PathBuf, PathBuf) {
     write_exec(&bin.join("werk-build"), &format!("#!/bin/sh\necho \"$@\" >> {bs:?}\necho 'chorus-inject=DEADBEEF'\n"));
     write_exec(&bin.join("chorus-bin-install"), &format!("#!/bin/sh\necho \"$@\" >> {inst:?}\ntouch \"$CS_MARKER\"\nexit 0\n"));
     write_exec(&bin.join("launchctl"), &format!("#!/bin/sh\necho \"$@\" >> {lc:?}\nif [ \"$1\" = print ]; then echo 'state = running'; echo 'pid = 123'; fi\nexit 0\n"));
-    write_exec(&bin.join("codesign"), &format!("#!/bin/sh\ncase \"$*\" in\n  */target/*/release/*) echo \"CDHash=${{CS_BUILT:-DEADBEEF}}\" ;;\n  *) if [ -f \"$CS_MARKER\" ]; then echo \"CDHash=${{CS_CDHASH:-DEADBEEF}}\"; else echo \"CDHash=${{CS_PRE:-OLD000}}\"; fi ;;\nesac\n"));
+    write_exec(&bin.join("codesign"), &format!("#!/bin/sh\ncase \"$*\" in\n  */target/*/release/*|*/target/bundles/*) echo \"CDHash=${{CS_BUILT:-DEADBEEF}}\" ;;\n  *) if [ -f \"$CS_MARKER\" ]; then echo \"CDHash=${{CS_CDHASH:-DEADBEEF}}\"; else echo \"CDHash=${{CS_PRE:-OLD000}}\"; fi ;;\nesac\n"));
     // ps shim: real `date` parses its lstart (the LC_ALL=C parse stays exercised). OLD→-1y→Stale,
     // EMPTY→none→Unknown, default→+1y→restarted→Ok.
     write_exec(&bin.join("ps"), "#!/bin/sh\ncase \"$*\" in\n  *lstart*)\n    case \"${CHORUS_TEST_LSTART:-FUTURE}\" in\n      OLD) date -v-1y '+%a %b %d %H:%M:%S %Y' ;;\n      EMPTY) : ;;\n      *) date -v+1y '+%a %b %d %H:%M:%S %Y' ;;\n    esac ;;\n  *) exit 0 ;;\nesac\n");
@@ -84,6 +84,9 @@ fn canon_running_proof_fixture() -> (PathBuf, PathBuf) {
     // fallback is gated on it (#3431: lib-only crates emit no binaries).
     fs::write(origin.join("platform/services/chorus-inject/src/main.rs"), "fn main(){}").unwrap();
     fs::write(origin.join("platform/services/chorus-inject/src/lib.rs"), "// v0\n").unwrap();
+    // #5060 — every crate's inputs include shared/ (build_inputs); the land compares its tree
+    fs::create_dir_all(origin.join("platform/services/shared")).unwrap();
+    fs::write(origin.join("platform/services/shared/x.rs"), "// shared\n").unwrap();
     fs::create_dir_all(origin.join("config/launchagents")).unwrap();
     fs::write(origin.join("config/launchagents/com.chorus.inject.plist"), "<plist><string>chorus-inject</string></plist>").unwrap();
     git(&origin, &["add", "."]);
@@ -100,6 +103,7 @@ fn canon_running_proof_fixture() -> (PathBuf, PathBuf) {
     fs::write(werk.join("platform/services/chorus-inject/src/lib.rs"), "// w\n").unwrap();
     git(&werk, &["add", "."]);
     git(&werk, &["commit", "-q", "-m", "chorus-inject"]);
+    land(&werk, &home);
     let _ = fs::remove_file(&marker); // installed reads OLD until install → FULL deploy, not skip
     (home, werk_base)
 }
@@ -141,6 +145,44 @@ fn e2e_running_proof_unknown_pid_reds() {
 // `date` (the FUTURE-lstart shim → restarted), absent on the Linux CI runner. Pure verdict
 // logic is covered by lib.rs::running_verdict_tests; the platform-independent deploy guards
 // run in the other e2e tests.
+/// The card's commit squash-merged onto origin's main (a non-bare repo, so pulled
+/// there rather than pushed), and canonical brought up to it.
+fn merge_to_main(werk: &Path, home: &Path) {
+    let url = String::from_utf8(Command::new("git").args(["-C", home.to_str().unwrap(), "remote", "get-url", "origin"])
+        .output().unwrap().stdout).unwrap().trim().to_string();
+    let origin = PathBuf::from(url);
+    git(&origin, &["fetch", "-q", werk.to_str().unwrap(), "HEAD"]);
+    // squashed, as werk-merge's `gh pr merge --squash` lands it: main gets a new commit
+    // with the card's tree, and the werk's own commit stays off main
+    git(&origin, &["merge", "-q", "--squash", "FETCH_HEAD"]);
+    git(&origin, &["commit", "-q", "-m", "#7001 (silas) (#2) — landed"]);
+    git(home, &["pull", "-q", "--ff-only", "origin", "main"]);
+}
+
+/// #5060 — the land as deploy-prod sees it: the card's commit is on main (canonical
+/// fast-forwarded), and the werk holds the bundle its cicd run's build step wrote.
+fn land(werk: &Path, home: &Path) {
+    merge_to_main(werk, home);
+    bundle_fixture(werk, &[("rust", "chorus-inject", "DEADBEEF")]);
+}
+
+/// #5060 — the bundle werk-build's step writes for the werk's HEAD: one line per
+/// (kind, name, hash), each rust unit's file at rust/<name>. The demo reads this and
+/// builds nothing.
+fn bundle_fixture(werk: &Path, units: &[(&str, &str, &str)]) -> PathBuf {
+    let head = String::from_utf8(Command::new("git").args(["-C", werk.to_str().unwrap(), "rev-parse", "HEAD"])
+        .output().unwrap().stdout).unwrap().trim().to_string();
+    let dir = werk.join("target/bundles").join(&head);
+    fs::create_dir_all(dir.join("rust")).unwrap();
+    let mut m = format!("# commit\t{}\n", head);
+    for (kind, name, hash) in units {
+        fs::write(dir.join("rust").join(name), "bin").unwrap();
+        m.push_str(&format!("{}\t{}\t{}\trust/{}\n", kind, name, hash, name));
+    }
+    fs::write(dir.join("manifest.tsv"), m).unwrap();
+    dir
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn e2e_deploy_both_slots_and_guards() {
@@ -170,7 +212,7 @@ fn e2e_deploy_both_slots_and_guards() {
     // ($CS_CDHASH) vs pre-install/old ($CS_PRE). werk-deploy now verifies built==installed
     // per-file (not against the build summary's single per-crate hash), so the shim must
     // distinguish the two paths.
-    write_exec(&bin.join("codesign"), &format!("#!/bin/sh\necho \"$@\" >> {csl:?}\ncase \"$*\" in\n  */target/*/release/*) echo \"CDHash=${{CS_BUILT:-DEADBEEF}}\" ;;\n  *) if [ -f \"$CS_MARKER\" ]; then echo \"CDHash=${{CS_CDHASH:-DEADBEEF}}\"; else echo \"CDHash=${{CS_PRE:-OLD000}}\"; fi ;;\nesac\n"));
+    write_exec(&bin.join("codesign"), &format!("#!/bin/sh\necho \"$@\" >> {csl:?}\ncase \"$*\" in\n  */target/*/release/*|*/target/bundles/*) echo \"CDHash=${{CS_BUILT:-DEADBEEF}}\" ;;\n  *) if [ -f \"$CS_MARKER\" ]; then echo \"CDHash=${{CS_CDHASH:-DEADBEEF}}\"; else echo \"CDHash=${{CS_PRE:-OLD000}}\"; fi ;;\nesac\n"));
     write_exec(&bin.join("gh"), "#!/bin/sh\nexit 0\n");
     std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
     std::env::remove_var("CHORUS_TRACE_ID");
@@ -189,6 +231,9 @@ fn e2e_deploy_both_slots_and_guards() {
     // fallback is gated on it (#3431: lib-only crates emit no binaries).
     fs::write(origin.join("platform/services/chorus-inject/src/main.rs"), "fn main(){}").unwrap();
     fs::write(origin.join("platform/services/chorus-inject/src/lib.rs"), "// v0\n").unwrap();
+    // #5060 — every crate's inputs include shared/ (build_inputs); the land compares its tree
+    fs::create_dir_all(origin.join("platform/services/shared")).unwrap();
+    fs::write(origin.join("platform/services/shared/x.rs"), "// shared\n").unwrap();
     fs::create_dir_all(origin.join("config/launchagents")).unwrap();
     fs::write(origin.join("config/launchagents/com.chorus.inject.plist"),
         "<plist><string>chorus-inject</string></plist>").unwrap();
@@ -208,11 +253,18 @@ fn e2e_deploy_both_slots_and_guards() {
     fs::write(werk.join("platform/services/chorus-inject/src/lib.rs"), "// w\n").unwrap();
     git(&werk, &["add", "."]); git(&werk, &["commit", "-q", "-m", "chorus-inject"]);
 
-    // === TEST-IN-DEMO: target=werk → role slot, NO kickstart, NO verify ===
+    // === #5060 AC2 NEGATIVE: no bundle for HEAD → the demo fails, and never builds ===
     let _ = fs::remove_file(&marker);
+    let e = deploy(7001, "silas", "werk", &home, &werk_base).expect_err("no bundle => the demo must fail");
+    assert!(e.contains("no bundle for commit"), "names the missing bundle: {}", e);
+    assert!(read(&bs).is_empty(), "the demo must never build when the bundle is missing: {}", read(&bs));
+    assert!(read(&inst).is_empty(), "nothing installed without a bundle: {}", read(&inst));
+
+    // === TEST-IN-DEMO: target=werk → role slot from the commit's bundle, NO kickstart ===
+    bundle_fixture(&werk, &[("rust", "chorus-inject", "DEADBEEF")]);
     let r = deploy(7001, "silas", "werk", &home, &werk_base).expect("demo-slot deploy");
     assert!(r.contains("chorus-inject=DEADBEEF") && r.contains("target=werk"), "demo summary: {}", r);
-    assert!(read(&bs).contains("7001"), "werk-build ran (guaranteed rebuild)");
+    assert!(read(&bs).is_empty(), "#5060 AC2: the demo compiles nothing (werk-build not run): {}", read(&bs));
     assert!(read(&inst).contains("--target werk"), "installed to werk slot: {}", read(&inst));
     assert!(read(&lc).is_empty(), "DEMO must NOT kickstart: {}", read(&lc));
 
@@ -228,11 +280,22 @@ fn e2e_deploy_both_slots_and_guards() {
     fs::write(&bs, "").unwrap(); // reset werk-build call log
     let _ = fs::remove_file(&marker); // installed slot reads OLD until install runs
     fs::write(&inst, "").unwrap(); let _ = fs::write(&lc, "");
+    // === #5060 AC2 NEGATIVE: deploy-prod with no bundle for the commit refuses, builds nothing ===
+    let bundles = werk.join("target/bundles");
+    let held = werk.join("target/bundles.held");
+    merge_to_main(&werk, &home);
+    fs::rename(&bundles, &held).unwrap();
+    let e = deploy(7001, "silas", "canonical", &home, &werk_base).expect_err("no bundle => deploy-prod refuses");
+    assert!(e.contains("no bundle for commit"), "names the missing bundle: {}", e);
+    assert!(read(&bs).is_empty(), "deploy-prod must never build: {}", read(&bs));
+    assert!(read(&inst).is_empty(), "nothing installed without a bundle: {}", read(&inst));
+    fs::rename(&held, &bundles).unwrap();
+
     let r = deploy(7001, "silas", "canonical", &home, &werk_base).expect("native prod deploy");
     assert!(r.contains("target=canonical") && r.contains("chorus-inject"), "prod summary: {}", r);
-    // built from canonical, crate-scoped, via the one structural build tool
-    assert!(read(&bs).contains("--target canonical"), "werk-build built from canonical: {}", read(&bs));
-    assert!(read(&bs).contains("--only chorus-inject"), "crate-scoped to the card's crate: {}", read(&bs));
+    // #5060 AC2 — shipped from the commit's bundle; nothing built
+    assert!(read(&bs).is_empty(), "deploy-prod compiles nothing (werk-build not run): {}", read(&bs));
+    assert!(read(&home.join("ops/logs/werk-deploy.jsonl")).contains("deploy.promoted"), "promoted from the bundle");
     // installed natively via chorus-bin-install to canonical (no chorus-deploy delegation)
     assert!(read(&inst).contains("--target canonical") && read(&inst).contains("chorus-inject"),
         "native install via chorus-bin-install: {}", read(&inst));
@@ -249,6 +312,16 @@ fn e2e_deploy_both_slots_and_guards() {
     let r2 = deploy(7001, "silas", "canonical", &home, &werk_base)
         .expect("behind-werk canonical must NOT refuse werk-stale (#3222 removed the guard)");
     assert!(r2.contains("target=canonical"), "behind werk still deploys from main: {}", r2);
+
+    // === #5060 NEGATIVE: main moved UNDER the shipped crate → refused, never rebuilt ===
+    fs::write(origin.join("platform/services/chorus-inject/src/lib.rs"), "// peer\n").unwrap();
+    git(&origin, &["commit", "-q", "-am", "peer changes chorus-inject"]);
+    git(&home, &["pull", "-q", "--ff-only", "origin", "main"]);
+    fs::write(&bs, "").unwrap();
+    let e3 = deploy(7001, "silas", "canonical", &home, &werk_base)
+        .expect_err("main moved under the crate => the bundle is not main's build; refuse");
+    assert!(e3.contains("main-moved-under-the-crate") && e3.contains("never rebuilds"), "names why: {}", e3);
+    assert!(read(&bs).is_empty(), "refused, not rebuilt with a warning: {}", read(&bs));
     std::env::remove_var("CHORUS_HOME");
 
     // === branch mismatch → refuse (still guarded before the canonical dispatch) ===
@@ -282,6 +355,7 @@ fn e2e_config_only_deploy_is_explicit_noop() {
 
     let werk = werk_base.join("silas-7301");
     git(&home, &["worktree", "add", "-q", "-b", "silas/7301", werk.to_str().unwrap(), "origin/main"]);
+    bundle_fixture(&werk, &[]); // #5060 — a config-only commit's bundle is empty
 
     // #3904 re-point (#3736/#3881): an empty summary is a MODEL-ONLY / config-only
     // card and deploys as an explicit no-op — Ok("nothing to deploy"), never a
@@ -448,4 +522,77 @@ fn e2e_scheduled_job_deploys_without_a_kickstart_and_ignores_its_exit_code() {
     let calls = read(&lc);
     assert!(r.is_ok(), "a scheduled job's own exit code is not a deploy verdict: {:?}\nlaunchctl: {}", r, calls);
     assert!(!calls.contains("kickstart"), "a deploy must not kickstart a scheduled job:\n{}", calls);
+}
+
+/// #5060 AC4 — a land that ships a TS daemon (chorus-api) places the bundle's dist,
+/// promoted by sha256, and npm never builds it. NEGATIVE PROOF: a bundle whose dist no
+/// longer has its manifest's sha is refused, canonical's dist is left as it was, and npm
+/// still never builds. (The daemon restart/smoke after the placement is #4895's, shimmed
+/// to fail fast here: this test is about what was placed, not the restart.)
+#[cfg(target_os = "macos")]
+#[test]
+fn e2e_land_promotes_ts_dist_by_sha_and_never_npm_builds() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    for tamper in [false, true] {
+        let bin = tmp("ts5060bin");
+        let npm_log = tmp("ts5060log").join("npm");
+        write_exec(&bin.join("npm"), &format!("#!/bin/sh\necho \"$@\" >> {npm_log:?}\nexit 0\n"));
+        write_exec(&bin.join("launchctl"), "#!/bin/sh\nexit 0\n");
+        write_exec(&bin.join("gh"), "#!/bin/sh\nexit 0\n");
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        std::env::set_var("CHORUS_NPM", bin.join("npm").to_str().unwrap());
+        std::env::set_var("CHORUS_MCP_SMOKE_TIMEOUT_S", "1");
+        std::env::set_var("CHORUS_API_HEALTH_URL", "http://127.0.0.1:9/none");
+        std::env::remove_var("CHORUS_TRACE_ID");
+
+        let origin = tmp("ts5060origin");
+        git(&origin, &["init", "-q", "-b", "main", "."]);
+        fs::create_dir_all(origin.join("platform/api/src")).unwrap();
+        fs::write(origin.join("platform/api/package.json"), "{\n  \"name\": \"chorus-api\"\n}\n").unwrap();
+        fs::write(origin.join("platform/api/src/x.ts"), "export const v = 0;\n").unwrap();
+        fs::write(origin.join(".gitignore"), "dist/\ntarget/\nnode_modules/\n").unwrap();
+        git(&origin, &["add", "."]);
+        git(&origin, &["commit", "-q", "-m", "init"]);
+        let home = tmp("ts5060home");
+        assert!(Command::new("git").args(["clone", "-q", origin.to_str().unwrap(), home.to_str().unwrap()]).status().unwrap().success());
+        fs::create_dir_all(home.join("platform/api/dist")).unwrap();
+        fs::write(home.join("platform/api/dist/index.js"), "OLD\n").unwrap();
+        std::env::set_var("CHORUS_HOME", home.to_str().unwrap());
+        let werk_base = tmp("ts5060werk");
+        let werk = werk_base.join("silas-7060");
+        git(&home, &["worktree", "add", "-q", "-b", "silas/7060", werk.to_str().unwrap(), "origin/main"]);
+        fs::write(werk.join("platform/api/src/x.ts"), "export const v = 1;\n").unwrap();
+        git(&werk, &["add", "."]);
+        git(&werk, &["commit", "-q", "-m", "chorus-api change"]);
+        // the land: squash onto main, canonical fast-forwarded
+        git(&origin, &["fetch", "-q", werk.to_str().unwrap(), "HEAD"]);
+        git(&origin, &["merge", "-q", "--squash", "FETCH_HEAD"]);
+        git(&origin, &["commit", "-q", "-m", "#7060 (silas) (#2) — landed"]);
+        git(&home, &["pull", "-q", "--ff-only", "origin", "main"]);
+        // the cicd build step's bundle: chorus-api's dist with its sha
+        let head = String::from_utf8(Command::new("git").args(["-C", werk.to_str().unwrap(), "rev-parse", "HEAD"]).output().unwrap().stdout).unwrap();
+        let dir = werk.join("target/bundles").join(head.trim());
+        fs::create_dir_all(dir.join("ts/chorus-api/dist")).unwrap();
+        fs::write(dir.join("ts/chorus-api/dist/index.js"), "NEW\n").unwrap();
+        let sha = werk_deploy::tree_sha(dir.join("ts/chorus-api/dist").to_str().unwrap()).unwrap();
+        fs::write(dir.join("manifest.tsv"), format!("# commit\t{}\nts\tchorus-api\t{}\tts/chorus-api/dist\n", head.trim(), sha)).unwrap();
+        if tamper {
+            fs::write(dir.join("ts/chorus-api/dist/index.js"), "TAMPERED\n").unwrap();
+        }
+
+        let r = deploy(7060, "silas", "canonical", &home, &werk_base);
+        let npm = read(&npm_log);
+        assert!(!npm.contains("run build"), "the land never npm-builds a dist: {}", npm);
+        let placed = read(&home.join("platform/api/dist/index.js"));
+        if tamper {
+            let e = r.expect_err("a bundle dist that is not its manifest's sha is refused");
+            assert!(e.contains("does not match"), "names the mismatch: {}", e);
+            assert_eq!(placed, "OLD\n", "canonical's dist is left as it was");
+        } else {
+            assert_eq!(placed, "NEW\n", "the bundle's dist is what canonical now serves");
+            assert!(read(&home.join("ops/logs/werk-deploy.jsonl")).contains(&format!("\"sha256\":\"{}\"", sha)), "promoted by sha");
+            let _ = r; // the restart/smoke outcome is shimmed, not under test
+        }
+        for v in ["CHORUS_HOME", "CHORUS_NPM", "CHORUS_MCP_SMOKE_TIMEOUT_S", "CHORUS_API_HEALTH_URL"] { std::env::remove_var(v); }
+    }
 }

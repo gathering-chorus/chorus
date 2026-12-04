@@ -50,6 +50,7 @@ fn scenario(role: &str, card: u64) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let origin = tmp("origin");
     git(&origin, &["init", "-q", "-b", "main", "."]);
     fs::write(origin.join("README"), "x").unwrap();
+    fs::write(origin.join(".gitignore"), "target/\n").unwrap(); // #5060 — bundles live under target/
     git(&origin, &["add", "."]);
     git(&origin, &["commit", "-q", "-m", "init"]);
     git(&origin, &["config", "receive.denyCurrentBranch", "ignore"]);
@@ -69,7 +70,7 @@ fn commit_and_push(werk: &Path, branch: &str, file: &str, content: &str) -> Stri
     git(werk, &["add", "."]);
     git(werk, &["commit", "-q", "-m", &format!("add {}", file)]);
     git(werk, &["push", "-q", "origin", branch]);
-    git_out(werk, &["rev-parse", "HEAD"])
+    built(werk)
 }
 
 /// #3476 — commit WITHOUT pushing (the post-present werk-commit case): local HEAD
@@ -78,7 +79,17 @@ fn commit_no_push(werk: &Path, file: &str, content: &str) -> String {
     fs::write(werk.join(file), content).unwrap();
     git(werk, &["add", "."]);
     git(werk, &["commit", "-q", "-m", &format!("add {} (unpushed)", file)]);
-    git_out(werk, &["rev-parse", "HEAD"])
+    built(werk)
+}
+
+/// #5060 — the cicd run's build step for the werk's HEAD: these werks ship no Rust unit,
+/// so the bundle is empty. The land refuses a commit with no bundle. Returns HEAD.
+fn built(werk: &Path) -> String {
+    let head = git_out(werk, &["rev-parse", "HEAD"]);
+    let dir = werk.join("target/bundles").join(head.trim());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("manifest.tsv"), format!("# commit\t{}\n", head.trim())).unwrap();
+    head
 }
 
 fn origin_main_has(origin: &Path, file: &str) -> bool {
@@ -604,4 +615,99 @@ fn land_uses_the_deploy_credential_and_an_auth_failure_is_loud_and_names_the_fil
         assert!(!origin_main_has(&origin, "d.txt"));
     }
     std::env::remove_var("WERK_DEPLOY_CREDENTIAL_FILE");
+}
+
+/// #5060 AC3 — the werk's bundle holding a real signed binary for crate `widget`.
+fn bundle_widget(werk: &Path) {
+    let head = git_out(werk, &["rev-parse", "HEAD"]);
+    let dir = werk.join("target/bundles").join(head.trim());
+    fs::create_dir_all(dir.join("rust")).unwrap();
+    let bin = dir.join("rust/widget");
+    fs::copy("/usr/bin/true", &bin).unwrap();
+    let out = Command::new("codesign").args(["-dvvv", bin.to_str().unwrap()]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).to_string();
+    let cd = text.lines().find_map(|l| l.strip_prefix("CDHash=")).expect("true has a cdhash").trim().to_string();
+    fs::create_dir_all(dir.join("ts/chorus-api/dist")).unwrap();
+    fs::write(dir.join("ts/chorus-api/dist/index.js"), "x\n").unwrap();
+    let sha = String::from_utf8(Command::new("sh").arg("-c")
+        .arg(format!("cd '{}' && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1", dir.join("ts/chorus-api/dist").display()))
+        .output().unwrap().stdout).unwrap();
+    fs::write(dir.join("manifest.tsv"), format!("# commit\t{}\nrust\twidget\t{}\trust/widget\nts\tchorus-api\t{}\tts/chorus-api/dist\n", head.trim(), cd, sha.trim())).unwrap();
+}
+
+/// #5060 AC3 — at the land, main moved under a shipped crate: the land is refused before
+/// the merge and NOTHING lands (main is untouched, no PR merged). A main that moved
+/// elsewhere lands as before. NEGATIVE PROOF: the moved-main fixture lands nothing.
+#[cfg(target_os = "macos")]
+#[test]
+fn land_refuses_when_main_moved_under_a_shipped_crate() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    std::env::set_var("CHORUS_GO_OVERRIDE", "e2e-merge-mechanics");
+    let bin = tmp("bin5060");
+    let go = bin.join("chorus-go");
+    fs::write(&go, "#!/bin/sh\necho 'chorus-go: no passkey registered'\n").unwrap();
+    fs::set_permissions(&go, fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("CHORUS_GO_BIN", go.to_str().unwrap());
+    write_exec(&bin.join("gh"), GH_SHIM);
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+    arm_cred("deploy-cred-e2e", "deploy-cred-e2e");
+
+    for (card, peer_file, lands) in [(9501u64, "platform/services/widget/src/main.rs", false),
+                                     (9502, "platform/services/shared/x.rs", false),
+                                     (9505, "platform/api/src/x.ts", false),
+                                     (9506, "platform/chorus-sdk/src/x.ts", false),
+                                     (9503, "README", true)] {
+        let (origin, home, werk_base, werk) = scenario("kade", card);
+        // main holds the crate before the card forks
+        fs::create_dir_all(origin.join("platform/services/widget/src")).unwrap();
+        fs::create_dir_all(origin.join("platform/services/shared")).unwrap();
+        fs::write(origin.join("platform/services/widget/Cargo.toml"), "[package]\nname=\"widget\"\n").unwrap();
+        fs::write(origin.join("platform/services/widget/src/main.rs"), "fn main(){}\n").unwrap();
+        fs::write(origin.join("platform/services/shared/x.rs"), "// v0\n").unwrap();
+        fs::create_dir_all(origin.join("platform/api/src")).unwrap();
+        // chorus-api links the shared TS lib chorus-sdk by a file: dependency
+        fs::write(origin.join("platform/api/package.json"),
+            "{\n  \"name\": \"chorus-api\",\n  \"dependencies\": { \"chorus-sdk\": \"file:../chorus-sdk\" }\n}\n").unwrap();
+        fs::create_dir_all(origin.join("platform/chorus-sdk/src")).unwrap();
+        fs::write(origin.join("platform/chorus-sdk/package.json"), "{\n  \"name\": \"chorus-sdk\"\n}\n").unwrap();
+        fs::write(origin.join("platform/chorus-sdk/src/x.ts"), "export const s = 0;\n").unwrap();
+        fs::write(origin.join("platform/api/src/x.ts"), "export const v = 0;\n").unwrap();
+        git(&origin, &["add", "."]);
+        git(&origin, &["commit", "-q", "-m", "widget on main"]);
+        git(&werk, &["pull", "-q", "--ff-only", "origin", "main"]);
+        let branch = format!("kade/{}", card);
+        commit_and_push(&werk, &branch, "platform/services/widget/src/lib.rs", "// card\n");
+        bundle_widget(&werk);
+        // another card lands on main after this card's build
+        fs::write(origin.join(peer_file), "// peer\n").unwrap();
+        git(&origin, &["add", "."]);
+        git(&origin, &["commit", "-q", "-m", "peer lands"]);
+        let main_before = git_out(&origin, &["rev-parse", "main"]);
+        let state = tmp("ghstate5060");
+        std::env::set_var("ORIGIN", origin.to_str().unwrap());
+        std::env::set_var("GH_STATE", state.to_str().unwrap());
+        let r = merge(card, "kade", &home, &werk_base);
+        let main_after = git_out(&origin, &["rev-parse", "main"]);
+        if lands {
+            assert!(r.is_ok(), "main moved elsewhere: the card lands: {:?}", r);
+            assert!(origin_main_has(&origin, "platform/services/widget/src/lib.rs"), "the card's work is on main");
+        } else {
+            let e = r.expect_err("main moved under the crate: the land is refused");
+            assert!(e.contains("main-moved") && e.contains(peer_file), "names the moved file: {}", e);
+            assert!(e.contains("re-run"), "says to re-run, not rebuild: {}", e);
+            assert_eq!(main_before, main_after, "the moved-main fixture lands nothing");
+        }
+    }
+
+    // no bundle for the commit: refused, nothing lands
+    let (origin, home, werk_base, werk) = scenario("kade", 9504);
+    commit_and_push(&werk, "kade/9504", "b.txt", "beta");
+    fs::remove_dir_all(werk.join("target/bundles")).unwrap();
+    let main_before = git_out(&origin, &["rev-parse", "main"]);
+    std::env::set_var("ORIGIN", origin.to_str().unwrap());
+    std::env::set_var("GH_STATE", tmp("ghstate5060b").to_str().unwrap());
+    let e = merge(9504, "kade", &home, &werk_base).expect_err("no bundle: refused");
+    assert!(e.contains("no-bundle"), "{}", e);
+    assert_eq!(main_before, git_out(&origin, &["rev-parse", "main"]), "nothing landed");
+    std::env::remove_var("CHORUS_GO_OVERRIDE");
 }

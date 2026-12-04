@@ -1026,6 +1026,19 @@
         "trace_id": "Werk trace join key"
       }
     },
+    "bundle.written": {
+      "producer": "builds",
+      "category": "fact",
+      "version": "1",
+      "vertebra": "building",
+      "source": "werk",
+      "description": "Werk `build` verb — the build's commit-keyed bundle was written (#5060): dir is target/bundles/<commit>, units the shipped unit count when zero.",
+      "fields": {
+        "role": "Acting role",
+        "trace_id": "Werk trace join key",
+        "dir": "The bundle folder"
+      }
+    },
     "build.started": {
       "producer": "builds",
       "category": "fact",
@@ -2364,6 +2377,20 @@
       "fields": {
         "role": "Acting role",
         "trace_id": "Werk trace join key"
+      }
+    },
+    "deploy.bundle.read": {
+      "producer": "deploys",
+      "category": "fact",
+      "version": "1",
+      "vertebra": "building",
+      "source": "werk",
+      "description": "Werk `deploy` verb — `bundle.read` phase: the demo read and checked the commit's build bundle (#5060) and installs its units instead of building. `dir` is the bundle folder, `units` how many units it holds.",
+      "fields": {
+        "role": "Acting role",
+        "trace_id": "Werk trace join key",
+        "dir": "Bundle folder read",
+        "units": "Units in the bundle"
       }
     },
     "deploy.demo.bins": {

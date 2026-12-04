@@ -83,13 +83,17 @@ fn e2e_build_in_werk() {
     // ({root}/platform/scripts/build-signed.sh, #3168 — the build env's PATH excludes
     // platform/scripts), so the shim must live in the repo, not just on PATH. Commit it
     // to origin/main → every worktree AND the canonical clone inherit it at that path.
+    // #5060 — the shim leaves a real signed binary where cargo would (a copy of
+    // /usr/bin/true, which is signed) and reports its real cdhash, so the build's
+    // bundle can be checked the way a real one is.
     write_exec(
         &{ let p = origin.join("platform/scripts/build-signed.sh"); fs::create_dir_all(p.parent().unwrap()).unwrap(); p },
         "#!/bin/sh\n\
          echo \"$1\" >> \"$BS_LOG\"\n\
          [ \"$BUILD_SKIP_INSTALL\" = \"1\" ] || { echo 'build-signed: NOT build-only!' >&2; exit 9; }\n\
          echo \"build-signed: cargo build --release in $1\"\n\
-         echo \"build-signed: cdhash=${BS_CDHASH:-DEADBEEF}\"\n\
+         mkdir -p \"$CARGO_TARGET_DIR/release\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/release/$3\"\n\
+         echo \"build-signed: cdhash=$(codesign -dvvv \"$CARGO_TARGET_DIR/release/$3\" 2>&1 | sed -n 's/^CDHash=//p')\"\n\
          exit 0\n",
     );
     // Real canonical gitignores runtime dirs (ops/ witness jsonl, target/, node_modules);
@@ -123,7 +127,15 @@ fn e2e_build_in_werk() {
 
     // --- happy path: builds the werk crate, emits cdhash ---
     let summary = build(8001, "silas", &home, &werk_base, "werk", &[]).expect("happy build");
-    assert_eq!(summary, "widget=DEADBEEF", "summary carries crate=cdhash");
+    let true_cdhash = werk_build::signed_cdhash("/usr/bin/true").expect("cdhash of /usr/bin/true");
+    assert_eq!(summary, format!("widget={}", true_cdhash), "summary carries crate=cdhash");
+    // #5060 AC1 — the build wrote one bundle keyed by the werk's commit, and it checks.
+    let head = String::from_utf8(Command::new("git").args(["-C", werk.to_str().unwrap(), "rev-parse", "HEAD"])
+        .output().unwrap().stdout).unwrap().trim().to_string();
+    let bdir = werk_build::bundle_dir(werk.to_str().unwrap(), &head);
+    let units = werk_build::verify_bundle(&bdir, &head).expect("the build's bundle verifies");
+    assert_eq!(units.len(), 1, "one shipped unit: {:?}", units);
+    assert_eq!((units[0].kind.as_str(), units[0].name.as_str(), units[0].hash.as_str()), ("rust", "widget", true_cdhash.as_str()));
     let bs_calls = fs::read_to_string(&bs_log).unwrap_or_default();
     assert!(
         bs_calls.contains(werk.join("platform/services/widget").to_str().unwrap()),
@@ -144,6 +156,33 @@ fn e2e_build_in_werk() {
     commit_file(&werk2, "roles/silas/notes.md", "just docs\n");
     let no_cycle = build(8002, "silas", &home, &werk_base, "werk", &[]).expect("docs-only => no-op success");
     assert_eq!(no_cycle, "", "no-build-cycle returns empty summary");
+    let head2 = String::from_utf8(Command::new("git").args(["-C", werk2.to_str().unwrap(), "rev-parse", "HEAD"])
+        .output().unwrap().stdout).unwrap().trim().to_string();
+    let empty = werk_build::verify_bundle(&werk_build::bundle_dir(werk2.to_str().unwrap(), &head2), &head2)
+        .expect("a docs-only commit still has its bundle");
+    assert!(empty.is_empty(), "nothing to ship: {:?}", empty);
+
+    // --- #5060 (demo-gate-code, run 2) — an --only build of a werk is part of the commit:
+    // it writes no bundle. NEGATIVE PROOF: before, an --only that matched nothing pinned an
+    // empty bundle for the commit, the whole build then kept it (one commit, one bundle),
+    // and the demo would ship nothing for a commit that changed a crate.
+    let werk4 = werk_base.join("silas-8004");
+    git(&home, &["worktree", "add", "-q", "-b", "silas/8004", werk4.to_str().unwrap(), "origin/main"]);
+    fs::create_dir_all(werk4.join("platform/services/widget/src")).unwrap();
+    fs::write(werk4.join("platform/services/widget/Cargo.toml"), "[package]\nname=\"widget\"\n").unwrap();
+    commit_file(&werk4, "platform/services/widget/src/main.rs", "fn main(){}\n");
+    let head4 = String::from_utf8(Command::new("git").args(["-C", werk4.to_str().unwrap(), "rev-parse", "HEAD"])
+        .output().unwrap().stdout).unwrap().trim().to_string();
+    let bdir4 = werk_build::bundle_dir(werk4.to_str().unwrap(), &head4);
+    assert_eq!(build(8004, "silas", &home, &werk_base, "werk", &["nomatch".to_string()]).expect("filtered no-op"), "");
+    assert!(!Path::new(&bdir4).exists(), "an --only build that matched nothing wrote a bundle");
+    build(8004, "silas", &home, &werk_base, "werk", &["widget".to_string()]).expect("filtered build");
+    assert!(!Path::new(&bdir4).exists(), "an --only build wrote a bundle");
+    build(8004, "silas", &home, &werk_base, "werk", &[]).expect("whole build");
+    let units4 = werk_build::verify_bundle(&bdir4, &head4).expect("the whole build's bundle");
+    assert_eq!(units4.len(), 1, "the whole build's bundle holds the crate: {:?}", units4);
+    assert!(werk_build::writes_bundle("werk", &[]) && !werk_build::writes_bundle("canonical", &[])
+        && !werk_build::writes_bundle("werk", &["widget".to_string()]));
 
     // --- wrong branch -> refuse ---
     let werk3 = werk_base.join("silas-8003");
@@ -170,7 +209,7 @@ fn e2e_build_in_werk() {
     // Crate-scoped: --only prodgadget → builds JUST that crate from canonical, not otherlib.
     let canon_summary = build(8009, "silas", &home, &werk_base, "canonical", &["prodgadget".to_string()])
         .expect("canonical build from main");
-    assert_eq!(canon_summary, "prodgadget=DEADBEEF", "canonical summary = ONLY the scoped crate");
+    assert_eq!(canon_summary, format!("prodgadget={}", true_cdhash), "canonical summary = ONLY the scoped crate");
 
     // home was fast-forwarded to origin/main before building (never builds stale canonical).
     let head_of = |dir: &Path, refspec: &str| -> String {

@@ -1035,7 +1035,44 @@ pub fn rust_build_command(werk_root: &str, account: &str) -> (Vec<(String, Strin
 /// future Rust-built TS services would extend this. Cheap (~2s); env_up calls
 /// this per service before bootstrapping the variant.
 fn build_service_dist(svc: &EnvService, werk_root: &str, role: &str) -> R<()> {
+    let in_run = std::env::var("DAG_RUN_ID").is_ok_and(|v| !v.is_empty());
+    if let Some(r) = bundled_service(svc, werk_root, &crate::current_account(), in_run) {
+        return r;
+    }
     build_service_dist_with(svc, werk_root, role, &crate::current_account(), &mut |d, e, c, a| run_env(d, e, c, a))
+}
+
+/// #5060 AC2 — env-up compiles nothing the commit's bundle holds. A service whose unit
+/// is in the bundle is used as built: its file must still be the bundled build (same
+/// cdhash, same dist sha) or env-up fails. None = not bundled, build it as before (an
+/// unchanged service). In a cicd run a missing or failing bundle is an error.
+pub fn bundled_service(svc: &EnvService, werk_root: &str, account: &str, in_run: bool) -> Option<R<()>> {
+    let entries = match crate::head_bundle(werk_root) {
+        Ok((_, entries)) => entries,
+        Err(e) if in_run => return Some(Err(format!("env_up: #5060 the demo never builds — {}", e))),
+        Err(_) => return None,
+    };
+    let (e, used) = match &svc.program_args_template {
+        ProgramArgsTemplate::Node { .. } => (
+            {
+                // the bundle names a TS unit by its package name (pulse's is chorus-messaging)
+                let pkg = crate::package_name_at(&Path::new(werk_root).join(&svc.source_dir_rel));
+                entries.into_iter().find(|e| e.kind == "ts" && (e.name == pkg || e.name == svc.name))?
+            },
+            format!("{}/{}/dist", werk_root, svc.source_dir_rel),
+        ),
+        ProgramArgsTemplate::Rust { binary } => (
+            entries.into_iter().find(|e| e.kind == "rust" && e.rel == format!("rust/{}", binary))?,
+            crate::built_binary(werk_root, account, binary),
+        ),
+        _ => return None,
+    };
+    let now = if e.kind == "rust" { crate::signed_cdhash(&used) } else { crate::tree_sha(&used) };
+    Some(match now {
+        Ok(h) if h == e.hash => Ok(()),
+        Ok(h) => Err(format!("env_up: {} is not this commit's bundled build ({} here, {} in the bundle); the demo never rebuilds", used, h, e.hash)),
+        Err(err) => Err(format!("env_up: {}: {}", svc.name, err)),
+    })
 }
 
 /// The commands a runner is handed: (dir, environment, program, args) → output.
