@@ -1175,7 +1175,11 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
     }
     let out_dir = werk.join(PRODUCT_API_DIR);
     let _ = fs::remove_dir_all(&out_dir); // a stale generation never survives into this build
+    // the generator is an input of the binary (Kade 10:11/10:13): resolved once, before it
+    // runs, and the build is red when it cannot say which generator it used
     let athena_gen = env::var("ATHENA_GEN").unwrap_or_else(|_| "athena-gen".to_string());
+    let (athena_gen, gen_hash) = resolve_generator(&athena_gen)
+        .map_err(|e| fail("generator-unmeasured", format!("{product}: {e}")))?;
     let verifier = home.join("platform/services/chorus-oidc");
     let out_s = path(&out_dir)?.to_string();
     let verifier_s = path(&verifier)?.to_string();
@@ -1194,20 +1198,56 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
         .map_err(|e| fail("compile", format!("{product}: the generated API does not compile: {e}")))?;
     let src = built_binary(werk_s, &account, &binary);
     let hash = signed_cdhash(&src).map_err(|e| fail("cdhash", format!("{product}: {e}")))?;
-    let built = vec![BuiltUnit { kind: "product".into(), name: binary.clone(), hash: hash.clone(), src, file: binary.clone() }];
-    let dir = write_bundle(werk_s, &bundle_commit(werk_s)?, &built).map_err(|e| fail("bundle-unwritable", format!("bundle: {e}")))?;
-    jsonl(home, role, card, trace, "bundle.written", &format!(",\"dir\":\"{}\",\"units\":1", dir));
+    // the land reads which generator built the binary from the bundle itself, as an
+    // entry the bundle check hashes (Kade 10:14): an edited record fails verify_bundle
+    let gen_dir = lock_dir.join(format!("generator-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&gen_dir);
+    fs::create_dir_all(&gen_dir).map_err(|e| format!("cannot make {}: {e}", gen_dir.display()))?;
+    fs::write(gen_dir.join(PRODUCT_GENERATOR_FILE), format!("{athena_gen}\t{gen_hash}\n"))
+        .map_err(|e| fail("bundle-unwritable", format!("generator record: {e}")))?;
+    let gen_dir_s = path(&gen_dir)?.to_string();
+    let gen_tree = tree_sha(&gen_dir_s).map_err(|e| fail("generator-unmeasured", format!("{product}: {e}")))?;
+    let built = vec![
+        BuiltUnit { kind: "product".into(), name: binary.clone(), hash: hash.clone(), src, file: binary.clone() },
+        BuiltUnit { kind: "generator".into(), name: "athena-gen".into(), hash: gen_tree, src: gen_dir_s, file: "athena-gen".into() },
+    ];
+    let written = write_bundle(werk_s, &bundle_commit(werk_s)?, &built);
+    let _ = fs::remove_dir_all(&gen_dir);
+    let dir = written.map_err(|e| fail("bundle-unwritable", format!("bundle: {e}")))?;
+    jsonl(home, role, card, trace, "bundle.written", &format!(",\"dir\":\"{}\",\"units\":2", dir));
     println!("bundle: {}", dir);
     let summary = format!("{binary}={hash}");
-    // the generator is an input of the binary (Kade 10:11): record which one built it
-    let gen_path = run("bash", &["-c", &format!("command -v '{}'", athena_gen.replace('\'', ""))]).unwrap_or_default();
-    let gen_path = gen_path.trim();
-    let gen_hash = Command::new("shasum").args(["-a", "256", gen_path]).output().ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string()).unwrap_or_default();
+    let gen_path = athena_gen.as_str();
     jsonl(home, role, card, trace, "build.completed", &format!(
         ",\"built\":\"{}\",\"duration_ms\":{},\"units\":1,\"product\":\"{}\",\"generator\":\"{}\",\"generator_sha256\":\"{}\"",
         summary, started.elapsed().as_millis(), product, gen_path, gen_hash));
     Ok(summary)
+}
+
+/// #4522 — the file in a product bundle's generator entry naming the generator that
+/// built it: `path\tsha256` (bundle path `generator/athena-gen/generator.tsv`).
+pub const PRODUCT_GENERATOR_FILE: &str = "generator.tsv";
+
+/// The generator as an absolute file and its sha256. An error when it cannot be found or
+/// hashed: a build that cannot say what generated its binary is unmeasured, never green.
+pub fn resolve_generator(name: &str) -> R<(String, String)> {
+    let path = if name.contains('/') {
+        name.to_string()
+    } else {
+        env::var("PATH").unwrap_or_default().split(':')
+            .map(|d| Path::new(d).join(name))
+            .find(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned())
+            .ok_or_else(|| format!("generator {name} is not on PATH"))?
+    };
+    let abs = fs::canonicalize(&path).map_err(|e| format!("generator {path}: {e}"))?;
+    let abs = abs.to_string_lossy().into_owned();
+    let out = run("shasum", &["-a", "256", &abs]).map_err(|e| format!("cannot hash generator {abs}: {e}"))?;
+    let sha = out.split_whitespace().next().unwrap_or("").to_string();
+    if sha.len() != 64 {
+        return Err(format!("cannot hash generator {abs}: shasum said {:?}", out.trim()));
+    }
+    Ok((abs, sha))
 }
 
 /// The `[package] name` of a Cargo.toml (the first `name = "…"` line).

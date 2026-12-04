@@ -93,6 +93,16 @@ fn a_target_repo_werk_builds_its_generated_api_and_bundles_it_4522() {
     let hash = out.split_once('=').unwrap().1;
     assert!(manifest.lines().any(|l| l == format!("product\twine-diary-api\t{hash}\tproduct/wine-diary-api")), "{manifest}");
     assert!(!manifest.lines().any(|l| l.starts_with("rust\t")), "no chorus rust unit: {manifest}");
+    // the generator that built it is a hashed entry of the bundle (Kade 10:14)
+    let gen_rec = werk.join(format!("target/bundles/{}/generator/athena-gen/generator.tsv", head.trim()));
+    let rec = fs::read_to_string(&gen_rec).expect("the generator record");
+    let gen = fs::canonicalize(t.join("athena-gen")).unwrap();
+    assert!(rec.starts_with(&format!("{}\t", gen.display())) && rec.trim().len() > 64, "{rec}");
+    assert!(manifest.lines().any(|l| l.starts_with("generator\tathena-gen\t")), "{manifest}");
+    // NEGATIVE PROOF: an edited generator record fails the bundle check
+    fs::write(&gen_rec, "/somewhere/else\t0000\n").unwrap();
+    let rebuilt = build(94522, "silas", &home, &base, "werk", &[]).unwrap_err();
+    assert!(rebuilt.contains("does not match the manifest"), "{rebuilt}");
     // nothing the build wrote shows as a change in the werk
     let st = Command::new("git").arg("-C").arg(&werk).args(["status", "--porcelain"]).output().unwrap();
     assert!(String::from_utf8_lossy(&st.stdout).trim().is_empty(), "the werk is dirty: {}", String::from_utf8_lossy(&st.stdout));
@@ -127,5 +137,16 @@ fn negative_proof_an_api_folder_the_repo_does_not_ignore_is_refused_4522() {
     let e = build(94525, "silas", &home, &base, "werk", &[]).unwrap_err();
     assert!(e.contains("not ignored"), "{e}");
     assert!(!base.join("silas-94525/target/api").exists(), "nothing was generated into the werk");
+    let _ = fs::remove_dir_all(&t);
+}
+
+#[test]
+fn negative_proof_a_generator_that_cannot_be_found_is_red_never_unrecorded_4522() {
+    let (home, base, t) = world("nogen", "wine-diary", 94526, true, true);
+    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("ATHENA_GEN", t.join("no-such-athena-gen"));
+    let e = build(94526, "silas", &home, &base, "werk", &[]).unwrap_err();
+    assert!(e.contains("no-such-athena-gen"), "{e}");
+    assert!(!base.join("silas-94526/target/api").exists(), "nothing generated without a known generator");
     let _ = fs::remove_dir_all(&t);
 }
