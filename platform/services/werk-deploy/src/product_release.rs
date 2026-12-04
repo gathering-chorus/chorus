@@ -33,12 +33,10 @@ pub const INBOX: &str = "inbox";
 pub const RECEIPTS: &str = "receipts";
 pub const BIN: &str = "bin";
 
-/// The product account's root: `/Users/<product>`. CHORUS_PRODUCT_ROOT is the tests'
-/// fixture account and nothing else sets it.
-pub fn product_root(product: &str) -> String {
-    std::env::var("CHORUS_PRODUCT_ROOT").ok().filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("/Users/{product}"))
-}
+// #5065 AC8 — the account and receipt rules, one copy shared with borg-prove: product_root,
+// receipt_field, expected_account, account_seam, seam_applies(_at), account_refusal,
+// check_account, receipt_verdict, receipt_ms, running_from_receipts
+include!("../../shared/product_receipt.rs");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
@@ -53,13 +51,9 @@ pub fn release_tsv(r: &Release) -> String {
     format!("binary\t{}\ncdhash\t{}\ncommit\t{}\ncard\t{}\n", r.binary, r.cdhash, r.commit, r.card)
 }
 
-fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    text.lines().find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix('\t'))).map(str::trim)
-}
-
 /// Read a release. A binary name that is a path, or any missing field, is refused. Pure.
 pub fn parse_release(text: &str) -> R<Release> {
-    let need = |k: &str| field(text, k).filter(|v| !v.is_empty()).ok_or_else(|| format!("the release names no {k}"));
+    let need = |k: &str| receipt_field(text, k).filter(|v| !v.is_empty()).ok_or_else(|| format!("the release names no {k}"));
     let binary = need("binary")?.to_string();
     if binary.contains('/') || binary.starts_with('.') {
         return Err(format!("the release's binary '{binary}' is not a plain file name"));
@@ -128,81 +122,6 @@ pub fn stage_release(root: &str, id: &str, src_binary: &str, r: &Release) -> R<(
     write_whole(&inbox_file(root, id, "tsv"), release_tsv(r).as_bytes(), 0o644)
 }
 
-/// The account the product runs as at `root`: the product's name, or the tests' seam.
-pub fn expected_account(root: &str, product: &str) -> String {
-    account_seam(root, product).unwrap_or_else(|| product.to_string())
-}
-
-/// The tests' seam (CHORUS_PRODUCT_ACCOUNT: their fixture account is the test runner), honoured
-/// only on a fixture root. On the real root `/Users/<product>` it is ignored, so a seam left in a
-/// shell or set by `launchctl setenv` can never open the real diary (Kade/Wren 11:07).
-fn account_seam(root: &str, product: &str) -> Option<String> {
-    seam_applies(root, product, std::env::var("CHORUS_PRODUCT_ACCOUNT").ok())
-}
-
-/// Pure half of [`account_seam`]: the seam, unless `root` is the product's real root (as
-/// written, or once symlinks are resolved).
-pub fn seam_applies(root: &str, product: &str, seam: Option<String>) -> Option<String> {
-    seam_applies_at(root, &format!("/Users/{product}"), seam)
-}
-
-/// [`seam_applies`] against an explicit real root (the tests make one they can symlink to).
-pub fn seam_applies_at(root: &str, real: &str, seam: Option<String>) -> Option<String> {
-    let seam = seam.filter(|s| !s.trim().is_empty())?;
-    // the real root or anything under it (Kade 11:09: /Users/<product>/x is the real diary
-    // too), component-wise, as written and once symlinks are resolved
-    let under = |a: &Path, b: &Path| a.starts_with(b);
-    let is_real = under(Path::new(root), Path::new(real))
-        || matches!((fs::canonicalize(root), fs::canonicalize(real)), (Ok(a), Ok(b)) if under(&a, &b));
-    (!is_real).then_some(seam)
-}
-
-/// #4522 (Kade 10:46) — may bin/'s owner be taken as the product's account? Only the
-/// expected account passes. Root never does. Jeff's own account and a chorus role account
-/// (`chorus-*`, the deployer) only when `seam` names that exact account: the tests' fixture
-/// account is the test runner, which is jeffbridwell in the pipeline (run 2, 11:04) and a
-/// role account at a desk; no pipeline, launch file or config sets the seam (test below). Pure.
-pub fn account_refusal(owner: &str, expected: &str, seam: bool) -> Option<String> {
-    if owner == "root" {
-        return Some("bin/ is owned by root: a product never runs as root".to_string());
-    }
-    let seamed = seam && owner == expected;
-    if owner == "jeffbridwell" && !seamed {
-        return Some("bin/ is owned by jeffbridwell: a product never runs as Jeff".to_string());
-    }
-    if owner.starts_with("chorus-") && !seamed {
-        return Some(format!("bin/ is owned by {owner}: a product never runs as a chorus role account"));
-    }
-    (owner != expected).then(|| format!("bin/ is owned by {owner}, not the product's own account {expected}"))
-}
-
-/// bin/'s owner uid, once its owner is the product's account; Err otherwise.
-pub fn check_account(root: &str, product: &str) -> R<u32> {
-    let expected = expected_account(root, product);
-    let uid = fs::metadata(dir(root, BIN)).map(|m| m.uid())
-        .map_err(|e| format!("{root}/{BIN}: {e} — the product's account is not set up (its one root step)"))?;
-    let name = std::process::Command::new("/usr/bin/id").args(["-nu", &uid.to_string()]).output().ok()
-        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| uid.to_string());
-    match account_refusal(&name, &expected, account_seam(root, product).is_some()) {
-        Some(why) => Err(format!("{root}: {why}")),
-        None => Ok(uid),
-    }
-}
-
-/// Is an `installed` receipt a real install? Its cdhash must be the release's and the file
-/// must be owned by the account that owns bin/ (Kade 10:36). Pure.
-pub fn receipt_verdict(receipt: &str, receipt_uid: u32, account_uid: u32, want_cdhash: &str) -> R<()> {
-    if receipt_uid != account_uid {
-        return Err(format!("the receipt is owned by uid {receipt_uid}, not the product account (uid {account_uid}): not the installer's answer"));
-    }
-    match field(receipt, "cdhash") {
-        Some(h) if h == want_cdhash => Ok(()),
-        Some(h) => Err(format!("the installer installed cdhash {h}, the release was {want_cdhash}")),
-        None => Err("the receipt names no cdhash".to_string()),
-    }
-}
-
 /// Chorus's side, step 3 — wait for the installer's answer. Ok(receipt) only for a verified install.
 pub fn wait_receipt(root: &str, id: &str, want_cdhash: &str, account_uid: u32, timeout: Duration) -> R<String> {
     let t = Instant::now();
@@ -254,6 +173,19 @@ pub(crate) fn deploy_product_prod(home: &Path, werk_s: &str, role: &str, card: u
     let root = product_root(product);
     let r = Release { binary: name.clone(), cdhash: cdhash.clone(), commit: commit.clone(), card };
     let (id, _) = ship_release(&root, product, &binary, &r, install_timeout()).map_err(|e| die("product-install-refused", e))?;
+    // #5065 AC8 — the Deployment row borg-verify-in-prod reads, from the verified receipt's
+    // cdhash (the product's bin/ is its own account's: no chorus account can codesign it).
+    // A row that cannot be written fails the deploy (Borg Queen 16:54): a land must never
+    // read green with no manifest for what it shipped.
+    let door = std::env::var("CHORUS_DOOR").unwrap_or_else(|_| "http://127.0.0.1:3360".to_string());
+    let machine = std::env::var("CHORUS_MACHINE").unwrap_or_else(|_| "library".to_string());
+    let sha256 = crate::file_sha256(&binary).unwrap_or_default();
+    let previous = crate::latest_deployment_for_binary(&door, &name);
+    let dep = crate::post_deployment_manifest(&door, crate::resolve_deployer_token(home).as_deref(), card, &commit,
+        &name, &cdhash, &sha256, role, &machine, previous.as_deref(), None)
+        .map_err(|e| die("deployment-manifest-failed", format!("{name} is installed (release {id}) but its Deployment row was not written: {e}")))?;
+    crate::emit_spine(home, "deployment.manifest.posted", role, card, trace,
+        &[("crate", &name), ("deployment_id", &dep), ("cdhash", &cdhash), ("rollback", "false")]);
     // Kade 10:47 — a deploy under the tests' seam is never mistaken for a real one
     let seam = account_seam(&root, product).map(|a| format!(",\"seam\":\"{a}\"")).unwrap_or_default();
     crate::jsonl(home, role, card, trace, "deploy.completed", &format!(
