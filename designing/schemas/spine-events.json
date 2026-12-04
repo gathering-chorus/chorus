@@ -3444,6 +3444,20 @@
         "go": "chorus-go check output"
       }
     },
+    "merge.target.synced": {
+      "producer": "version-control",
+      "category": "fact",
+      "version": "1",
+      "vertebra": "building",
+      "source": "werk",
+      "description": "Werk `merge` verb — #4522: after a target repo's card (#3842 repo:<name>) merged, that repo's own checkout was fast-forwarded to its origin/main (werk-sync moves only chorus). A checkout that cannot follow is merge.refused with failureClass target-ff-fail.",
+      "fields": {
+        "role": "Acting role",
+        "trace_id": "Werk trace join key",
+        "product": "The target repo's name",
+        "root": "The checkout that was fast-forwarded"
+      }
+    },
     "merge.idempotent": {
       "producer": "version-control",
       "category": "fact",

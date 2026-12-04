@@ -58,12 +58,13 @@ fn each_step_exits_by_what_it_recorded() {
     // #4959 — every review runs its gate's policies; none carry a check here
     write_exec(&home.join("platform/scripts/policy-validate"), "#!/bin/sh\necho 'policy-validate: 0 checks, 0 above baseline, 0 could not run'\n");
     // the card's werk: origin/main, then one commit on top — a real branch diff
-    fs::create_dir_all(&werk).unwrap();
-    git(&werk, &["init", "-q"]);
-    fs::write(werk.join("a.txt"), "one\n").unwrap();
-    git(&werk, &["add", "a.txt"]);
-    git(&werk, &["commit", "-q", "-m", "base"]);
-    git(&werk, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    // #4522 — a worktree of the chorus home (any other werk is refused before the policies)
+    git(&home, &["init", "-q"]);
+    fs::write(home.join("a.txt"), "one\n").unwrap();
+    git(&home, &["add", "a.txt"]);
+    git(&home, &["commit", "-q", "-m", "base"]);
+    git(&home, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&home, &["worktree", "add", "-q", "-b", "wren/4502", werk.to_str().unwrap()]);
     fs::write(werk.join("a.txt"), "two\n").unwrap();
     git(&werk, &["commit", "-q", "-am", "card"]);
 

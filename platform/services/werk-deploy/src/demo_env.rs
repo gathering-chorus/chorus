@@ -1137,6 +1137,15 @@ pub fn plist_holds_fuseki_credential(plist: &str) -> bool {
 /// Returns a summary like `env_up role=silas chorus-api=:3343 clearing=:3481`.
 pub fn env_up(role: &str, werk_root: &str, canonical_root: &str, card: u64, trace: &str) -> R<String> {
     let home_p = Path::new(canonical_root);
+    // #4522 AC12 — a target repo's werk demos its own product, never chorus's services
+    // (Kade 10:03: on a wine-diary werk this built chorus's platform/api and failed).
+    match crate::werk_kind(Path::new(werk_root), home_p) {
+        crate::WerkKind::Chorus => {}
+        crate::WerkKind::Target(product) => {
+            return crate::product_env::product_env_up(role, werk_root, canonical_root, &product, card, trace);
+        }
+        crate::WerkKind::Refused(why) => return Err(format!("env_up refused: {why}")),
+    }
     let mut summary = Vec::new();
     // #4186 (Jeff, 2026-09-16 17:41: "our demo env must rely on our prod data") —
     // the variant reads the LIVE store. Nothing here creates, fills, checks or
@@ -1454,6 +1463,11 @@ pub fn env_down(role: &str, canonical_root: &str, card: u64, trace: &str) -> R<S
         // matching env.down.stopped is a LEAK, visible as a gap not a silence.
         crate::emit_spine(home_p, "env.down.stopped", role, card, trace,
             &[("svc", &svc.name), ("label", &label)]);
+        stopped.push(label);
+    }
+    // #4522 — and any product demo the role stood up for a target repo's card
+    for label in crate::product_env::product_env_down(role) {
+        crate::emit_spine(home_p, "env.down.stopped", role, card, trace, &[("svc", "product"), ("label", &label)]);
         stopped.push(label);
     }
     Ok(format!("env_down role={} stopped={}", role, stopped.join(",")))

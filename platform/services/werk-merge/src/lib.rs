@@ -38,6 +38,7 @@ include!("../../shared/build_bundle.rs"); // #5060 AC3 head_bundle, moved_under
 include!("../../shared/crate_dirs.rs"); // #5060 AC3 crate_rel_dir
 include!("../../shared/crate_bins.rs"); // #5060 AC3 build_inputs
 include!("../../shared/pkg_json.rs"); // #5060 AC3 ts_build_inputs
+include!("../../shared/target_werk.rs"); // #4522 a target repo's werk
 
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
@@ -430,6 +431,22 @@ pub fn land_bundle_gate(werk_s: &str) -> Result<(), (&'static str, String)> {
         .map_err(|e| ("main-moved", format!("cannot diff main since the fork: {}", e)))?
         .lines().map(String::from).filter(|l| !l.is_empty()).collect();
     let mut moved = Vec::new();
+    // #4522 — a kind this gate cannot judge is red, never skipped (Kade 10:30: a reader
+    // that filters rust/ts silently passes anything else)
+    if let Some(e) = entries.iter().find(|e| !matches!(e.kind.as_str(), "rust" | "ts" | "product" | "generator")) {
+        return Err(("main-moved", format!("bundle unit {} has kind {}, which the land cannot check", e.name, e.kind)));
+    }
+    // #4522 — a target repo's product is generated from the WHOLE repo's model: any change
+    // main took since the fork moved it; and the generator that built it must still be the
+    // one this land would use (Kade 10:09/10:13)
+    if entries.iter().any(|e| e.kind == "product") {
+        if !changed.is_empty() {
+            moved.push(format!("product ({})", changed.join(", ")));
+        }
+        if let Some(why) = generator_moved(&entries, werk_s) {
+            moved.push(why);
+        }
+    }
     let mut seen: Vec<&str> = Vec::new();
     for e in entries.iter().filter(|e| e.kind == "rust") {
         if seen.contains(&e.name.as_str()) { continue; }
@@ -461,6 +478,53 @@ pub fn land_bundle_gate(werk_s: &str) -> Result<(), (&'static str, String)> {
     if moved.is_empty() { Ok(()) } else {
         Err(("main-moved", format!("main changed what the bundle built since this werk forked: {}", moved.join("; "))))
     }
+}
+
+/// #4522 — Some(why) when the generator recorded in a product bundle is not the pinned one
+/// this land resolves now (pinned_generator), or either cannot be read: an unreadable
+/// record is a moved one, never a pass.
+pub fn generator_moved(entries: &[BundleEntry], werk_s: &str) -> Option<String> {
+    let Ok((dir, _)) = head_bundle(werk_s) else { return Some("generator: the bundle cannot be read".into()) };
+    let Some(e) = entries.iter().find(|e| e.kind == "generator") else {
+        return Some("generator: the product bundle records no generator".into());
+    };
+    let rec = fs::read_to_string(Path::new(&dir).join(&e.rel).join("generator.tsv")).unwrap_or_default();
+    let recorded_sha = rec.trim().split('\t').nth(1).unwrap_or("").to_string();
+    // Kade 10:45 — the one pinned generator the build used (shared/target_werk.rs)
+    let (path, now) = match pinned_generator() {
+        Ok(p) => p,
+        Err(e) => return Some(format!("generator: {e}")),
+    };
+    if recorded_sha.len() != 64 {
+        return Some(format!("generator: the bundle's record {:?} is not a sha256", recorded_sha));
+    }
+    (recorded_sha != now).then(|| format!("generator: built by {} but this land would use {} ({})", recorded_sha, now, path))
+}
+
+/// #4522 — after a target repo's card lands, its own canonical checkout (the worktree
+/// its git common dir belongs to) is fast-forwarded to origin/main, as werk-sync does for
+/// chorus: a checkout behind its main reads stale. Refuses (never forces) when it is
+/// dirty or holds commits origin/main does not.
+pub fn ff_target_checkout(werk_s: &str) -> R<String> {
+    let common = git_common_dir(Path::new(werk_s)).ok_or_else(|| format!("cannot read the git common dir of {werk_s}"))?;
+    let root = common.parent().ok_or_else(|| "the git common dir has no parent".to_string())?.to_string_lossy().into_owned();
+    run_in(&root, "git", &["fetch", "-q", "origin", "main"])?;
+    let count = |range: &str| run_in(&root, "git", &["rev-list", "--count", range]).ok().and_then(|s| s.trim().parse::<u64>().ok());
+    let (behind, ahead) = (count("HEAD..origin/main"), count("origin/main..HEAD"));
+    let (Some(behind), Some(ahead)) = (behind, ahead) else { return Err(format!("cannot count {root} against origin/main")) };
+    // Kade 10:45 — the checkout must be ON main: a ff of another branch moves nothing anyone reads
+    let on = run_in(&root, "git", &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
+    if on != "main" {
+        return Err(format!("{root} is on '{on}', not main; nothing forced"));
+    }
+    let dirty = !run_in(&root, "git", &["status", "--porcelain", "--untracked-files=no"])?.trim().is_empty();
+    if ahead > 0 || dirty {
+        return Err(format!("{root} cannot fast-forward to origin/main (ahead={ahead}, dirty={dirty}); nothing forced"));
+    }
+    if behind > 0 {
+        run_in(&root, "git", &["merge", "--ff-only", "-q", "origin/main"])?;
+    }
+    Ok(root)
 }
 
 pub fn run_merge() -> R<String> {
@@ -537,6 +601,14 @@ fn merge_steps(card: u64, role: &str, home: &Path, werk_base: &Path, atomic: boo
     if cur != branch {
         jsonl(home, role, card, &trace, "merge.refused", &fail_extra("branch-mismatch"));
         return Err(format!("werk is on '{}', not '{}' — refusing to merge", cur, branch));
+    }
+
+    // #4522 (Kade 10:45) — a werk that is neither chorus nor a target repo with its manifest
+    // is refused before anything lands: after the merge its checkout could not be synced.
+    let kind = werk_kind(&werk, home);
+    if let WerkKind::Refused(why) = &kind {
+        jsonl(home, role, card, &trace, "merge.refused", &fail_extra("werk-kind"));
+        return Err(format!("werk-kind: {why} — nothing landed"));
     }
 
     // #4771 AC4 — before any GitHub call: the deploy credential, or a loud refusal.
@@ -781,6 +853,15 @@ fn merge_steps(card: u64, role: &str, home: &Path, werk_base: &Path, atomic: boo
 
     jsonl(home, role, card, &trace, "merge.completed", &format!(",\"pr\":{},\"sha\":\"{}\"", pr, main_sha));
     emit_landed_trigger(home, role, card, &trace, &werk_s, &main_sha); // #3517 — real-merge land fires the deploy trigger
+    // #4522 — werk-sync fast-forwards chorus only (Kade 10:03: on a wine land it went green
+    // on the wrong repo). A target repo's card brings its own checkout up to its main here.
+    if let WerkKind::Target(product) = kind {
+        let root = ff_target_checkout(&werk_s).map_err(|e| {
+            jsonl(home, role, card, &trace, "merge.refused", &fail_extra("target-ff-fail"));
+            format!("target-ff-fail: #{card} merged into {product}'s main, but its checkout did not follow: {e}")
+        })?;
+        jsonl(home, role, card, &trace, "merge.target.synced", &format!(",\"product\":\"{}\",\"root\":\"{}\"", product, root));
+    }
     Ok(main_sha)
 }
 

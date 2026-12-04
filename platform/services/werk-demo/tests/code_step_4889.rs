@@ -52,13 +52,14 @@ fn the_code_step_runs_code_review_and_security_review_and_fails_on_their_finding
     exec(&home.join("platform/scripts/chorus-log"), "#!/bin/sh\nexit 0\n");
     // #4959 — every review runs its gate's policies; none carry a check in this fixture
     exec(&home.join("platform/scripts/policy-validate"), "#!/bin/sh\necho 'policy-validate: 0 checks, 0 above baseline, 0 could not run'\n");
-    fs::create_dir_all(&werk).unwrap();
-    git(&werk, &["init", "-q"]);
-    fs::write(werk.join("a.rs"), "fn a() {}\n").unwrap();
-    git(&werk, &["add", "a.rs"]);
-    git(&werk, &["commit", "-q", "-m", "base"]);
-    let main = git(&werk, &["rev-parse", "HEAD"]);
-    git(&werk, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    // #4522 — the card's werk is a worktree of the chorus home (any other werk is refused)
+    git(&home, &["init", "-q"]);
+    fs::write(home.join("a.rs"), "fn a() {}\n").unwrap();
+    git(&home, &["add", "a.rs"]);
+    git(&home, &["commit", "-q", "-m", "base"]);
+    let main = git(&home, &["rev-parse", "HEAD"]);
+    git(&home, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&home, &["worktree", "add", "-q", "-b", "silas/4889", werk.to_str().unwrap()]);
     fs::write(werk.join("a.rs"), "fn a() { b() }\n").unwrap();
     git(&werk, &["commit", "-q", "-am", "card"]);
 

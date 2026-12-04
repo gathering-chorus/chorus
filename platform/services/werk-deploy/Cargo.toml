@@ -11,3 +11,8 @@ serde_json = "1"
 [[bin]]
 name = "werk-deploy"
 path = "src/main.rs"
+
+# #4522 AC13 — the product's one-shot installer (runs as the product account, not chorus)
+[[bin]]
+name = "product-installer"
+path = "src/bin/product-installer.rs"
