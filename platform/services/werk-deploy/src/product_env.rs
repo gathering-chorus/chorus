@@ -245,16 +245,6 @@ mod tests {
         assert_eq!(product_env_leak(&env, "wine-diary"), None);
     }
 
-    /// NEGATIVE PROOF: the leak check sees each live surface it exists to refuse.
-    #[test]
-    fn the_leak_check_catches_the_live_diary_and_chorus_stores() {
-        for v in ["/Users/x/.wine-diary/data/store", "/Users/wine-diary/data", "/Users/x/.chorus/chorus.log",
-                  "http://localhost:3030/wine-diary", "http://127.0.0.1:3360"] {
-            let env = vec![("WINE_DIARY_STORE_PATH".to_string(), v.to_string())];
-            assert!(product_env_leak(&env, "wine-diary").is_some(), "{v} not caught");
-        }
-    }
-
     #[test]
     fn product_ports_collide_with_no_chorus_demo_service() {
         let mut seen = std::collections::HashSet::new();

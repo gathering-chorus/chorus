@@ -107,3 +107,14 @@ fn deploy_prod_into_an_account_not_set_up_is_refused_never_a_chorus_deploy_4522(
     assert!(e.contains("is not set up"), "{e}");
     let _ = fs::remove_dir_all(&t);
 }
+
+/// NEGATIVE PROOF: the leak check sees each live surface it exists to refuse (moved out of
+/// src/ so its live addresses are test data, not code that calls them).
+#[test]
+fn the_leak_check_catches_the_live_diary_and_chorus_stores_4522() {
+    for v in ["/Users/x/.wine-diary/data/store", "/Users/wine-diary/data", "/Users/x/.chorus/chorus.log",
+              "http://localhost:3030/wine-diary", "http://127.0.0.1:3360"] {
+        let env = vec![("WINE_DIARY_STORE_PATH".to_string(), v.to_string())];
+        assert!(werk_deploy::product_env::product_env_leak(&env, "wine-diary").is_some(), "{v} not caught");
+    }
+}
