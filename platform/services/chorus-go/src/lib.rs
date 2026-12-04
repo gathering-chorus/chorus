@@ -579,6 +579,15 @@ pub fn check_go_decision(pk: &Passkey, row: &str, action: &str, verdict: &str, p
         .map_err(|e| format!("the go for #{card} is not signed by Jeff's passkey: {e}"))
 }
 
+/// #4771 AC6 — the key that matches a decision's `decides` to its approval's `name`. The door
+/// serves `decides` as the Approval's IRI local name, `approval-<name>` (`approval-go-5060-…`),
+/// while the row's own `name` is `<name>` (`go-5060-…`); both sides drop an `approval-` prefix
+/// and any IRI namespace, so the two spellings of one row meet and two rows never do. Pure.
+pub fn approval_key(s: &str) -> &str {
+    let l = s.rsplit(|c| c == '#' || c == '/' || c == ':').next().unwrap_or(s);
+    l.strip_prefix("approval-").unwrap_or(l)
+}
+
 /// #4642 — the land's one go path: from the door's rows, Jeff's go for this card at this round.
 /// `approvals` and `decisions` are the door's /decisions/approvals and /approvaldecisions rows.
 /// The action is read from the Approval row the decision decides, never from the decision; only a
@@ -598,7 +607,7 @@ pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value],
         let Ok(g) = go_action(&action) else { continue };
         if g.card != card || g.round != round { continue; }
         let row = local(&s(a, "name"));
-        for d in decisions.iter().filter(|d| local(&s(d, "decides")) == row) {
+        for d in decisions.iter().filter(|d| approval_key(&s(d, "decides")) == approval_key(&row)) {
             if local(&s(d, "ownedBy")) != "principal-jeff" {
                 last = format!("a go decision for #{card} not owned by principal-jeff decides nothing");
                 continue;
@@ -659,7 +668,7 @@ pub fn land_step_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value
         let Ok(st) = step_action(&action) else { continue };
         if st.dag != dag || st.run != run || st.step != step { continue; }
         let row = local(&s(a, "name"));
-        for d in decisions.iter().filter(|d| local(&s(d, "decides")) == row) {
+        for d in decisions.iter().filter(|d| approval_key(&s(d, "decides")) == approval_key(&row)) {
             if local(&s(d, "ownedBy")) != "principal-jeff" {
                 last = format!("a step decision not owned by principal-jeff decides nothing ({run} {step})");
                 continue;

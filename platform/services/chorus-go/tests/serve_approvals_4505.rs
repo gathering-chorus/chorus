@@ -421,3 +421,59 @@ fn the_page_keeps_hidden_panels_hidden() {
     // the dead Go/No panel is gone, not hidden (Silas 17:56): Approve on a row is the only go
     assert!(!page.contains("id=\"buttons\"") && !page.contains(">Go</button>"), "the old Go/No panel is back");
 }
+
+/// #4771 AC6/AC7 — the door serves a decision's `decides` as the Approval's IRI local name,
+/// `approval-go-<card>-<run>`, while the row's own `name` is `go-<card>-<run>`. On 12-03 dagu's
+/// 30-day history dropped the 11-02..11-03 go runs, the dagu filter in offered() stopped hiding
+/// them, and 11 decided gos came back on Jeff's list. Here dagu is unreadable, as it is for those runs.
+/// NEGATIVE PROOF (AC7): with the old `local()` match the decided rows are listed (red); a decision
+/// for another run of a card never hides that card's go.
+const ROUND: &str = "5174a0592261bbd5b452ec1287cda4e5e2fda45a";
+#[test]
+fn serve_approvals_matches_prefixed_decisions_4771() {
+    let p = Phone::new();
+    let w = world("prefixed-4771");
+    let go = |card: u64, run: &str| json!({"name": format!("go-{card}-{}", run.to_lowercase()), "ownedBy": "principal-wren",
+        "approvalKind": "go", "approvalSubject": format!("#{card}"),
+        "approvalAction": format!(r#"{{"card":{card},"run":"{run}","round":"{ROUND}"}}"#), "createdAt": "2026-11-02T23:00:00Z"});
+    let dec = |decides: String| json!({"name": format!("decision-{decides}"), "ownedBy": "principal-jeff",
+        "decides": decides, "approvalVerdict": "approve"});
+    std::fs::write(w.root.join("approvals.json"), json!({"data": [
+        go(4801, "034qqru5NqdAsNYKZxBkfR"),   // decided, decides "approval-go-…" (the door today)
+        go(4802, "034rPMkTeUckyzBKaBKHx7"),   // undecided; a decision names another run of #4802
+        go(4803, "034r8vLl4EJ9qaeyD17TMo"),   // decided, decides bare "go-…" (still matches)
+    ]}).to_string()).unwrap();
+    std::fs::write(w.root.join("decisions.json"), json!({"data": [
+        dec("approval-go-4801-034qqru5nqdasnykzxbkfr".into()),
+        dec("approval-go-4802-034rm2frdatwxo1lclbqnj".into()),
+        dec("go-4803-034r8vll4ej9qaeyd17tmo".into()),
+    ]}).to_string()).unwrap();
+    std::fs::write(w.root.join("dagu-unreadable"), "").unwrap();
+    let srv = serve(&w, &p);
+    let (c, b) = http(&srv.addr, "GET", "/go/api/approvals", "");
+    assert_eq!(c, 200, "{b}");
+    let rows: Vec<&str> = b["approvals"].as_array().unwrap().iter().filter_map(|r| r["row"].as_str()).collect();
+    assert_eq!(rows, vec!["go-4802-034rpmkteuckyzbkabkhx7"], "only the undecided go is listed: {b}");
+}
+
+/// #4771 AC6 — the land's door path matches the prefixed `decides` too (it fell to the local
+/// break-glass record since #5002). Resend reads the door rows only, so it proves the door path;
+/// the signature stays over the row's own name. NEGATIVE PROOF: with the old match, resend
+/// answers 403 "no go signed by Jeff's passkey" and no run is answered.
+#[test]
+fn the_land_reads_a_prefixed_decision_from_the_door_4771() {
+    let mut p = Phone::new();
+    let w = world("prefixed-land-4771");
+    let action = format!(r#"{{"card":4642,"run":"{GO_RUN}","round":"{ROUND}"}}"#);
+    let row = "go-4642-034qfpoewc9prahjbg6syh";
+    let (ad, cd, sig) = p.sign(&approval_challenge(row, &action_sha(&action), "approve", "n-1"));
+    let proof = json!({"nonce": "n-1", "authData": ad, "clientDataJSON": cd, "signature": sig});
+    std::fs::write(w.root.join("approvals.json"), json!({"data": [{"name": row, "ownedBy": "principal-wren",
+        "approvalKind": "go", "approvalSubject": "#4642", "approvalAction": action, "createdAt": "2026-11-01T19:00:00Z"}]}).to_string()).unwrap();
+    std::fs::write(w.root.join("decisions.json"), json!({"data": [{"name": format!("decision-{row}"), "ownedBy": "principal-jeff",
+        "decides": format!("approval-{row}"), "approvalVerdict": "approve", "passkeyProof": proof.to_string()}]}).to_string()).unwrap();
+    let srv = serve(&w, &p);
+    let (c, b) = http(&srv.addr, "POST", "/go/api/approvals/resend", &json!({"row": row}).to_string());
+    assert_eq!(c, 200, "{b}");
+    assert!(w.read("dagu.log").contains("decision=go"), "{}", w.read("dagu.log"));
+}

@@ -268,9 +268,9 @@ fn local(s: &str) -> &str { s.rsplit(|c| c == '#' || c == '/' || c == ':').next(
 fn pending_approvals() -> Result<Vec<Value>, String> {
     let decided: std::collections::HashSet<String> = door_get("/decisions/approvaldecisions")?.iter()
         .filter(|d| local(&s_of(d, "ownedBy")) == "principal-jeff")
-        .map(|d| local(&s_of(d, "decides")).to_string()).collect();
+        .map(|d| approval_key(&s_of(d, "decides")).to_string()).collect();
     let mut rows: Vec<Value> = door_get("/decisions/approvals")?.into_iter()
-        .filter(|a| !decided.contains(local(&s_of(a, "name"))))
+        .filter(|a| !decided.contains(approval_key(&s_of(a, "name"))))
         .map(|a| json!({"row": s_of(&a, "name"), "asker": local(&s_of(&a, "ownedBy")),
             "kind": s_of(&a, "approvalKind"), "title": s_of(&a, "approvalSubject"),
             "action": s_of(&a, "approvalAction"), "at": s_of(&a, "createdAt")}))
@@ -480,11 +480,11 @@ pub fn land_go(store: &Store, card: u64, round: &str) -> Result<LandGo, String> 
 fn signed_not_sent() -> Result<Vec<Value>, String> {
     let decided_go: std::collections::HashSet<String> = door_get("/decisions/approvaldecisions")?.iter()
         .filter(|d| local(&s_of(d, "ownedBy")) == "principal-jeff" && s_of(d, "approvalVerdict") == "approve")
-        .map(|d| local(&s_of(d, "decides")).to_string()).collect();
+        .map(|d| approval_key(&s_of(d, "decides")).to_string()).collect();
     let mut out = Vec::new();
     for a in door_get("/decisions/approvals")?.into_iter().filter(|a| s_of(a, "approvalKind") == "go") {
         let row = local(&s_of(&a, "name")).to_string();
-        if !decided_go.contains(&row) { continue; }
+        if !decided_go.contains(approval_key(&row)) { continue; }
         let Ok(g) = go_action(&s_of(&a, "approvalAction")) else { continue };
         let (dag, id) = go_run(&g.run);
         if go_run_open(&run_status(dag, &id)).is_ok() {
