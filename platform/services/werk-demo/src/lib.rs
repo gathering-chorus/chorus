@@ -27,6 +27,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // #3513 — the ONE shared failure classifier (failure_class / fail_extra).
 include!("../../shared/failure_class.rs");
+// #4522 — which repo a werk is (chorus / a target repo / refused), shared with build, deploy, merge.
+include!("../../shared/target_werk.rs");
+
+/// #4522 (Kade 10:18/10:28) — a check built for the chorus tree (dependency-cruiser over its TS
+/// packages, policy-validate against chorus baselines) on another repo's werk: None for a chorus
+/// werk (the check runs as before), a pass that says it measured nothing for a target repo
+/// (its own checks are its werk-test.suites), and an error for a werk that is neither. The text
+/// starts with `label`: a `note:` keeps a skipped review out of the findings ledger's reds, a
+/// `policies:` keeps it out of the carried findings (without_policies). Pure.
+pub fn chorus_only_check(kind: &WerkKind, label: &str) -> Option<(String, String)> {
+    match kind {
+        WerkKind::Chorus => None,
+        WerkKind::Target(repo) => Some(("pass".to_string(),
+            format!("{label} not run — {repo} is a target repo; its checks are its own {TARGET_MANIFEST}"))),
+        WerkKind::Refused(why) => Some(("error".to_string(), format!("{label} {why}"))),
+    }
+}
 
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
@@ -2279,7 +2296,9 @@ fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
     // boundaries (platform/quality/depcruise/boundaries.cjs) hold on the whole tree
     if gate == "arch" {
         let cfg = Path::new(home).join("platform/quality/depcruise/boundaries.cjs");
-        let (r, f) = review_config_present(&cfg).unwrap_or_else(|| depcruise_review(&werk, &cfg));
+        let (r, f) = chorus_only_check(&werk_kind(Path::new(&werk), home), "note:")
+            .or_else(|| review_config_present(&cfg))
+            .unwrap_or_else(|| depcruise_review(&werk, &cfg));
         (result, findings) = combine_verdicts(&[(result.clone(), format!("gate-arch: {}", findings)), (r, format!("dependency-cruiser: {}", f))], &[]);
     }
     if gate == "code" {
@@ -2614,6 +2633,14 @@ pub fn policy_verdict(code: Option<i32>, out: &str) -> (String, String) {
 /// never rewrites the check run on it; only while canonical has none (the card that adds
 /// it) does the werk's copy run, and the finding says so. Neither = error, never a pass (#3734).
 pub fn policy_review(home: &Path, werk: Option<&Path>, gate: &str) -> (String, String) {
+    // #4522 — chorus baselines measure nothing on a target repo's tree. Only a Target skips:
+    // any other werk runs the checker as before, which errors when it cannot measure.
+    if let Some(w) = werk {
+        let kind = werk_kind(w, home);
+        if matches!(kind, WerkKind::Target(_)) {
+            return chorus_only_check(&kind, "policies:").unwrap_or_default();
+        }
+    }
     let canon = home.join("platform/scripts/policy-validate");
     let local = werk.map(|w| w.join("platform/scripts/policy-validate")).filter(|p| p.is_file());
     let (pv, from) = if canon.is_file() { (canon, "") }
