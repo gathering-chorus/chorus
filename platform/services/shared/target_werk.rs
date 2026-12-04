@@ -30,6 +30,38 @@ pub fn git_common_dir(tree: &std::path::Path) -> Option<std::path::PathBuf> {
     std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()).canonicalize().ok()
 }
 
+/// #4522 (Kade 10:45) — the ONE generator a target repo's product is built and landed
+/// with: `ATHENA_GEN` when set, else the installed binary `$CHORUS_BIN/athena-gen-bin`
+/// (`~/.chorus/bin` without CHORUS_BIN). The `athena-gen` beside it is a wrapper that
+/// routes to a role's slot, so its bytes say nothing about which generator ran: the real
+/// binary is pinned and hashed. Returns (absolute path, sha256); Err when either is
+/// unreadable — a build or land that cannot say what generated the binary is red.
+pub fn pinned_generator() -> Result<(String, String), String> {
+    // ATHENA_GEN is the tests' seam only: no pipeline env sets it (cicd.yaml and
+    // cicd-land.yaml carry CHORUS_BIN, never it), so a build and its land read one pin.
+    // Kade 10:26 — no fallback: an unset or relative CHORUS_BIN is red, never a guess.
+    let path = match std::env::var("ATHENA_GEN").ok().filter(|s| !s.trim().is_empty()) {
+        Some(p) => p,
+        None => {
+            let bin = std::env::var("CHORUS_BIN").ok().filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "generator: CHORUS_BIN is not set, so no generator is pinned".to_string())?;
+            format!("{}/athena-gen-bin", bin.trim_end_matches('/'))
+        }
+    };
+    if !path.starts_with('/') {
+        return Err(format!("generator: {path} is not an absolute path, so it is not a pin"));
+    }
+    let abs = std::fs::canonicalize(&path).map_err(|e| format!("generator {path}: {e}"))?;
+    let abs = abs.to_string_lossy().into_owned();
+    let out = std::process::Command::new("shasum").args(["-a", "256", &abs]).output()
+        .map_err(|e| format!("cannot hash generator {abs}: {e}"))?;
+    let sha = String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap_or("").to_string();
+    if !out.status.success() || sha.len() != 64 {
+        return Err(format!("cannot hash generator {abs}"));
+    }
+    Ok((abs, sha))
+}
+
 /// Which werk this is, against the chorus repo at `home`.
 pub fn werk_kind(werk: &std::path::Path, home: &std::path::Path) -> WerkKind {
     let manifest = werk.join(TARGET_MANIFEST).is_file();

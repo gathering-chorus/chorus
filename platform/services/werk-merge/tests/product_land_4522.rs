@@ -128,3 +128,31 @@ fn the_target_checkout_follows_its_main_and_a_dirty_one_is_refused_4522() {
     assert!(e.contains("dirty=true"), "{e}");
     let _ = fs::remove_dir_all(&t);
 }
+
+/// NEGATIVE PROOF (Kade 10:45): a checkout not on main is refused, never fast-forwarded.
+#[test]
+fn negative_proof_a_checkout_off_main_is_refused_4522() {
+    let (t, canon, werk) = world("offmain");
+    git(&canon, &["checkout", "-q", "-b", "someone-elses-branch"]);
+    let e = ff_target_checkout(werk.to_str().unwrap()).unwrap_err();
+    assert!(e.contains("not main"), "{e}");
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// NEGATIVE PROOF (Kade 10:26): with no ATHENA_GEN and no CHORUS_BIN nothing is pinned, and
+/// the land reads that as moved (red), never as a guess at some athena-gen on PATH.
+#[test]
+fn negative_proof_an_unpinned_generator_refuses_the_land_4522() {
+    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let (t, _canon, werk) = world("nopin");
+    bundle(&t, &werk);
+    std::env::remove_var("ATHENA_GEN");
+    let saved = std::env::var("CHORUS_BIN").ok();
+    std::env::remove_var("CHORUS_BIN");
+    let r = land_bundle_gate(werk.to_str().unwrap());
+    if let Some(b) = saved { std::env::set_var("CHORUS_BIN", b); }
+    let (reason, why) = r.unwrap_err();
+    assert_eq!(reason, "main-moved");
+    assert!(why.contains("CHORUS_BIN is not set"), "{why}");
+    let _ = fs::remove_dir_all(&t);
+}

@@ -1177,8 +1177,8 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
     let _ = fs::remove_dir_all(&out_dir); // a stale generation never survives into this build
     // the generator is an input of the binary (Kade 10:11/10:13): resolved once, before it
     // runs, and the build is red when it cannot say which generator it used
-    let athena_gen = env::var("ATHENA_GEN").unwrap_or_else(|_| "athena-gen".to_string());
-    let (athena_gen, gen_hash) = resolve_generator(&athena_gen)
+    // Kade 10:45 — one pinned generator (shared/target_werk.rs), the same one the land hashes
+    let (athena_gen, gen_hash) = pinned_generator()
         .map_err(|e| fail("generator-unmeasured", format!("{product}: {e}")))?;
     let verifier = home.join("platform/services/chorus-oidc");
     let out_s = path(&out_dir)?.to_string();
@@ -1227,28 +1227,6 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
 /// #4522 — the file in a product bundle's generator entry naming the generator that
 /// built it: `path\tsha256` (bundle path `generator/athena-gen/generator.tsv`).
 pub const PRODUCT_GENERATOR_FILE: &str = "generator.tsv";
-
-/// The generator as an absolute file and its sha256. An error when it cannot be found or
-/// hashed: a build that cannot say what generated its binary is unmeasured, never green.
-pub fn resolve_generator(name: &str) -> R<(String, String)> {
-    let path = if name.contains('/') {
-        name.to_string()
-    } else {
-        env::var("PATH").unwrap_or_default().split(':')
-            .map(|d| Path::new(d).join(name))
-            .find(|p| p.is_file())
-            .map(|p| p.to_string_lossy().into_owned())
-            .ok_or_else(|| format!("generator {name} is not on PATH"))?
-    };
-    let abs = fs::canonicalize(&path).map_err(|e| format!("generator {path}: {e}"))?;
-    let abs = abs.to_string_lossy().into_owned();
-    let out = run("shasum", &["-a", "256", &abs]).map_err(|e| format!("cannot hash generator {abs}: {e}"))?;
-    let sha = out.split_whitespace().next().unwrap_or("").to_string();
-    if sha.len() != 64 {
-        return Err(format!("cannot hash generator {abs}: shasum said {:?}", out.trim()));
-    }
-    Ok((abs, sha))
-}
 
 /// The `[package] name` of a Cargo.toml (the first `name = "…"` line).
 pub fn cargo_package_name_of(manifest: &str) -> Option<String> {

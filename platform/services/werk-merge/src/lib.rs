@@ -480,9 +480,9 @@ pub fn land_bundle_gate(werk_s: &str) -> Result<(), (&'static str, String)> {
     }
 }
 
-/// #4522 — Some(why) when the generator recorded in a product bundle is not the one this
-/// land resolves now (ATHENA_GEN, else athena-gen on PATH), or either cannot be read: an
-/// unreadable record is a moved one, never a pass.
+/// #4522 — Some(why) when the generator recorded in a product bundle is not the pinned one
+/// this land resolves now (pinned_generator), or either cannot be read: an unreadable
+/// record is a moved one, never a pass.
 pub fn generator_moved(entries: &[BundleEntry], werk_s: &str) -> Option<String> {
     let Ok((dir, _)) = head_bundle(werk_s) else { return Some("generator: the bundle cannot be read".into()) };
     let Some(e) = entries.iter().find(|e| e.kind == "generator") else {
@@ -490,16 +490,13 @@ pub fn generator_moved(entries: &[BundleEntry], werk_s: &str) -> Option<String> 
     };
     let rec = fs::read_to_string(Path::new(&dir).join(&e.rel).join("generator.tsv")).unwrap_or_default();
     let recorded_sha = rec.trim().split('\t').nth(1).unwrap_or("").to_string();
-    let name = env::var("ATHENA_GEN").unwrap_or_else(|_| "athena-gen".to_string());
-    let path = if name.contains('/') { name.clone() } else {
-        env::var("PATH").unwrap_or_default().split(':').map(|d| format!("{d}/{name}")).find(|p| Path::new(p).is_file()).unwrap_or_default()
+    // Kade 10:45 — the one pinned generator the build used (shared/target_werk.rs)
+    let (path, now) = match pinned_generator() {
+        Ok(p) => p,
+        Err(e) => return Some(format!("generator: {e}")),
     };
-    let now = Command::new("shasum").args(["-a", "256", &path]).output().ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string())
-        .unwrap_or_default();
-    if recorded_sha.len() != 64 || now.len() != 64 {
-        return Some(format!("generator: cannot compare (recorded {:?}, now {:?} at {:?})", recorded_sha, now, path));
+    if recorded_sha.len() != 64 {
+        return Some(format!("generator: the bundle's record {:?} is not a sha256", recorded_sha));
     }
     (recorded_sha != now).then(|| format!("generator: built by {} but this land would use {} ({})", recorded_sha, now, path))
 }
@@ -515,6 +512,11 @@ pub fn ff_target_checkout(werk_s: &str) -> R<String> {
     let count = |range: &str| run_in(&root, "git", &["rev-list", "--count", range]).ok().and_then(|s| s.trim().parse::<u64>().ok());
     let (behind, ahead) = (count("HEAD..origin/main"), count("origin/main..HEAD"));
     let (Some(behind), Some(ahead)) = (behind, ahead) else { return Err(format!("cannot count {root} against origin/main")) };
+    // Kade 10:45 — the checkout must be ON main: a ff of another branch moves nothing anyone reads
+    let on = run_in(&root, "git", &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
+    if on != "main" {
+        return Err(format!("{root} is on '{on}', not main; nothing forced"));
+    }
     let dirty = !run_in(&root, "git", &["status", "--porcelain", "--untracked-files=no"])?.trim().is_empty();
     if ahead > 0 || dirty {
         return Err(format!("{root} cannot fast-forward to origin/main (ahead={ahead}, dirty={dirty}); nothing forced"));
@@ -599,6 +601,14 @@ fn merge_steps(card: u64, role: &str, home: &Path, werk_base: &Path, atomic: boo
     if cur != branch {
         jsonl(home, role, card, &trace, "merge.refused", &fail_extra("branch-mismatch"));
         return Err(format!("werk is on '{}', not '{}' — refusing to merge", cur, branch));
+    }
+
+    // #4522 (Kade 10:45) — a werk that is neither chorus nor a target repo with its manifest
+    // is refused before anything lands: after the merge its checkout could not be synced.
+    let kind = werk_kind(&werk, home);
+    if let WerkKind::Refused(why) = &kind {
+        jsonl(home, role, card, &trace, "merge.refused", &fail_extra("werk-kind"));
+        return Err(format!("werk-kind: {why} — nothing landed"));
     }
 
     // #4771 AC4 — before any GitHub call: the deploy credential, or a loud refusal.
@@ -845,7 +855,7 @@ fn merge_steps(card: u64, role: &str, home: &Path, werk_base: &Path, atomic: boo
     emit_landed_trigger(home, role, card, &trace, &werk_s, &main_sha); // #3517 — real-merge land fires the deploy trigger
     // #4522 — werk-sync fast-forwards chorus only (Kade 10:03: on a wine land it went green
     // on the wrong repo). A target repo's card brings its own checkout up to its main here.
-    if let WerkKind::Target(product) = werk_kind(&werk, home) {
+    if let WerkKind::Target(product) = kind {
         let root = ff_target_checkout(&werk_s).map_err(|e| {
             jsonl(home, role, card, &trace, "merge.refused", &fail_extra("target-ff-fail"));
             format!("target-ff-fail: #{card} merged into {product}'s main, but its checkout did not follow: {e}")
