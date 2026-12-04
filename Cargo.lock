@@ -78,6 +78,7 @@ name = "athena-gen"
 version = "0.1.0"
 dependencies = [
  "oxigraph",
+ "regex",
  "serde_json",
 ]
 
@@ -1942,6 +1943,7 @@ version = "1.0.0"
 dependencies = [
  "chorus-oidc",
  "oxigraph",
+ "regex",
  "serde_json",
  "tiny_http",
  "ureq",
@@ -1966,6 +1968,7 @@ version = "1.0.0"
 dependencies = [
  "chorus-oidc",
  "oxigraph",
+ "regex",
  "serde_json",
  "tiny_http",
  "ureq",

@@ -43,6 +43,37 @@ pub struct Field {
     pub many: bool,
     /// sh:in — the only values a field may hold, in model order.
     pub allowed: Vec<String>,
+    /// #5065 AC6 — the value rules the shape puts on the field (bounds, lengths, pattern)
+    pub checks: Checks,
+}
+
+/// #5065 AC6 (Abby's model audit) — sh:minInclusive, sh:maxInclusive, sh:minLength,
+/// sh:maxLength and sh:pattern on a property, as the model writes them. The generated API
+/// refuses a value that breaks one; before this the generator dropped them all, so
+/// `priceUsd: "-5.00"` was written although the model says `sh:minInclusive 0`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Checks {
+    pub min_inclusive: Option<String>,
+    pub max_inclusive: Option<String>,
+    pub min_length: Option<u32>,
+    pub max_length: Option<u32>,
+    pub pattern: Option<String>,
+}
+
+impl Checks {
+    pub fn is_empty(&self) -> bool {
+        *self == Checks::default()
+    }
+    /// The first rule each of `self` and `other` holds (a field named by two paths keeps both).
+    fn or(self, other: Checks) -> Checks {
+        Checks {
+            min_inclusive: self.min_inclusive.or(other.min_inclusive),
+            max_inclusive: self.max_inclusive.or(other.max_inclusive),
+            min_length: self.min_length.or(other.min_length),
+            max_length: self.max_length.or(other.max_length),
+            pattern: self.pattern.or(other.pattern),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -364,10 +395,13 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
     };
     let props = select_iri(store, &format!(
         "SELECT ?path (SAMPLE(?dt) AS ?datatype) (SAMPLE(?cl) AS ?class) (SAMPLE(?nk) AS ?nodeKind) \
-         (MAX(?mn) AS ?min) (MIN(?mx) AS ?max) WHERE {{ \
+         (MAX(?mn) AS ?min) (MIN(?mx) AS ?max) (SAMPLE(?lo) AS ?minIncl) (SAMPLE(?hi) AS ?maxIncl) \
+         (SAMPLE(?mnl) AS ?minLen) (SAMPLE(?mxl) AS ?maxLen) (SAMPLE(?pat) AS ?pattern) WHERE {{ \
            <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:property ?p . ?p sh:path ?path . \
            OPTIONAL {{ ?p sh:datatype ?dt }} OPTIONAL {{ ?p sh:class ?cl }} OPTIONAL {{ ?p sh:nodeKind ?nk }} \
            OPTIONAL {{ ?p sh:minCount ?mn }} OPTIONAL {{ ?p sh:maxCount ?mx }} \
+           OPTIONAL {{ ?p sh:minInclusive ?lo }} OPTIONAL {{ ?p sh:maxInclusive ?hi }} \
+           OPTIONAL {{ ?p sh:minLength ?mnl }} OPTIONAL {{ ?p sh:maxLength ?mxl }} OPTIONAL {{ ?p sh:pattern ?pat }} \
          }} GROUP BY ?path ORDER BY ?path"))?;
     let mut fields = Vec::new();
     for p in props {
@@ -400,6 +434,13 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
             // an uncapped literal is served as one value
             many: is_link && p.get("max").and_then(|m| m.parse::<u32>().ok()).is_none_or(|m| m > 1),
             allowed,
+            checks: Checks {
+                min_inclusive: p.get("minIncl").cloned(),
+                max_inclusive: p.get("maxIncl").cloned(),
+                min_length: p.get("minLen").and_then(|v| v.parse().ok()),
+                max_length: p.get("maxLen").and_then(|v| v.parse().ok()),
+                pattern: p.get("pattern").cloned(),
+            },
         });
     }
     // #4995 — one field per local name (rdfs:label and chorus:label are both `label`):
@@ -413,6 +454,7 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
                 m.required |= f.required;
                 m.many |= f.many;
                 if m.allowed.is_empty() { m.allowed = f.allowed; }
+                m.checks = std::mem::take(&mut m.checks).or(f.checks);
             }
             None => merged.push(f),
         }

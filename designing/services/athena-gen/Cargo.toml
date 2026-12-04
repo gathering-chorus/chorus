@@ -8,6 +8,10 @@ description = "#4490: athena-make v2. Reads the OWL/SHACL model and writes one c
 oxigraph = { version = "=0.5.11", default-features = false }
 serde_json = "1"
 
+[dev-dependencies]
+# #5065 AC6 — the generated checks.rs template is tested here as written (it uses regex)
+regex = "1"
+
 [[bin]]
 name = "athena-gen"
 path = "src/main.rs"

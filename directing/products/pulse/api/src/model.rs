@@ -256,3 +256,7 @@ pub const CLASSES: &[ClassDef] = &[
         ],
     },
 ];
+
+/// #5065 AC6 — the value rules the model puts on fields (checks.rs applies them on every write).
+pub const CHECKS: &[crate::checks::Check] = &[
+];

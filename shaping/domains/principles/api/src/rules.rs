@@ -57,6 +57,10 @@ pub fn cells(store: &dyn RowStore, class: &ClassDef, body: &Map<String, Value>, 
         }
         if k == "label" {
             let s = v.as_str().ok_or_else(|| refuse(422, "bad-value", format!("{k} must be text")))?;
+            // #5065 AC6 (Borg Queen 17:02) — a label's rules (sh:minLength 1 on rdfs:label) are
+            // the label's too: this early path used to skip them, so "" was written
+            crate::checks::check_value(crate::checks::find(crate::model::CHECKS, class.name, "label"), k, "string", s)
+                .map_err(|(kind, m)| refuse(422, kind, m))?;
             out.push((k.clone(), vec![Cell::Literal(s.to_string(), "string")]));
             continue;
         }
@@ -73,6 +77,11 @@ pub fn cells(store: &dyn RowStore, class: &ClassDef, body: &Map<String, Value>, 
         for val in values {
             if !f.allowed.is_empty() && !f.allowed.contains(&val.as_str()) {
                 return Err(refuse(422, "not-allowed", format!("{k}: '{val}' is not one of {:?}", f.allowed)));
+            }
+            // #5065 AC6 — the model's bounds, lengths and pattern, and an integer that parses
+            if !f.link {
+                crate::checks::check_value(crate::checks::find(crate::model::CHECKS, class.name, f.name), k, f.datatype, &val)
+                    .map_err(|(kind, m)| refuse(422, kind, m))?;
             }
             let val = if f.datatype == "decimal" && !f.link {
                 canonical_decimal(&val).ok_or_else(|| refuse(422, "bad-value", format!("{k}: '{val}' is not a decimal")))?

@@ -78,3 +78,11 @@ pub const CLASSES: &[ClassDef] = &[
         ],
     },
 ];
+
+/// #5065 AC6 — the value rules the model puts on fields (checks.rs applies them on every write).
+pub const CHECKS: &[crate::checks::Check] = &[
+    crate::checks::Check { class: "Principle", field: "jeffReading", min_inclusive: None, max_inclusive: None, min_length: Some(20), max_length: None, pattern: None },
+    crate::checks::Check { class: "Principle", field: "order", min_inclusive: Some("1"), max_inclusive: Some("14"), min_length: None, max_length: None, pattern: None },
+    crate::checks::Check { class: "Principle", field: "source", min_inclusive: None, max_inclusive: None, min_length: None, max_length: None, pattern: Some("^Hemenway, T\\. Gaia's Garden, 2nd ed\\., p\\. [0-9]+\\.$") },
+    crate::checks::Check { class: "Principle", field: "techReading", min_inclusive: None, max_inclusive: None, min_length: Some(20), max_length: None, pattern: None },
+];
