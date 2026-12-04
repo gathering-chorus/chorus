@@ -139,14 +139,19 @@ fn account_seam() -> Option<String> {
 }
 
 /// #4522 (Kade 10:46) — may bin/'s owner be taken as the product's account? Only the
-/// expected account passes. Root and Jeff's own account never do, seam or not; a chorus
-/// role account (`chorus-*`, the deployer) only when `seam` names it exactly — the tests'
-/// fixture account is the test runner, and no pipeline sets the seam (test below). Pure.
+/// expected account passes. Root never does. Jeff's own account and a chorus role account
+/// (`chorus-*`, the deployer) only when `seam` names that exact account: the tests' fixture
+/// account is the test runner, which is jeffbridwell in the pipeline (run 2, 11:04) and a
+/// role account at a desk; no pipeline, launch file or config sets the seam (test below). Pure.
 pub fn account_refusal(owner: &str, expected: &str, seam: bool) -> Option<String> {
-    if owner == "root" || owner == "jeffbridwell" {
-        return Some(format!("bin/ is owned by {owner}: a product never runs as root or as Jeff"));
+    if owner == "root" {
+        return Some("bin/ is owned by root: a product never runs as root".to_string());
     }
-    if owner.starts_with("chorus-") && !(seam && owner == expected) {
+    let seamed = seam && owner == expected;
+    if owner == "jeffbridwell" && !seamed {
+        return Some("bin/ is owned by jeffbridwell: a product never runs as Jeff".to_string());
+    }
+    if owner.starts_with("chorus-") && !seamed {
         return Some(format!("bin/ is owned by {owner}: a product never runs as a chorus role account"));
     }
     (owner != expected).then(|| format!("bin/ is owned by {owner}, not the product's own account {expected}"))
@@ -384,9 +389,10 @@ mod tests {
     fn only_the_products_own_account_may_own_bin() {
         assert_eq!(account_refusal("wine-diary", "wine-diary", false), None);
         assert!(account_refusal("someone", "wine-diary", false).unwrap().contains("not the product's own account"));
-        for who in ["root", "jeffbridwell"] {
-            assert!(account_refusal(who, who, true).unwrap().contains("never runs as root or as Jeff"), "{who}");
-        }
+        assert!(account_refusal("root", "root", true).unwrap().contains("never runs as root"));
+        assert!(account_refusal("jeffbridwell", "wine-diary", false).unwrap().contains("never runs as Jeff"));
+        assert!(account_refusal("jeffbridwell", "jeffbridwell", false).unwrap().contains("never runs as Jeff"));
+        assert_eq!(account_refusal("jeffbridwell", "jeffbridwell", true), None, "the tests' runner in the pipeline");
         // a chorus role account: refused unless the seam names exactly it
         assert!(account_refusal("chorus-silas", "wine-diary", false).unwrap().contains("chorus role account"));
         assert!(account_refusal("chorus-silas", "chorus-silas", false).unwrap().contains("chorus role account"));

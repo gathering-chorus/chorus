@@ -127,7 +127,7 @@ fn deploy_prod_ships_the_bundled_product_and_its_own_account_installs_it_4522() 
     // before anything is dropped into it
     std::env::remove_var("CHORUS_PRODUCT_ACCOUNT");
     let e = deploy(94530, "silas", "canonical", &home, &base).unwrap_err();
-    assert!(e.contains("a product never runs as a chorus role account"), "{e}");
+    assert!(e.contains("a product never runs as"), "the runner (Jeff or a role) is refused without the seam: {e}");
     assert_eq!(fs::read_dir(root.join("inbox")).unwrap().count(), 0, "nothing dropped");
 
     std::env::set_var("CHORUS_PRODUCT_ACCOUNT", me());
