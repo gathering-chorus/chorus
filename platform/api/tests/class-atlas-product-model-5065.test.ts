@@ -1,0 +1,95 @@
+// @test-type: integration — the Class Atlas handler over a fixture product repo, read by the real
+// athena-gen binary (ATHENA_GEN_BIN); Chorus's store is never asked (fetch throws if it is)
+// @domain: domains
+// @card: #5065
+// #5065 AC7 (Jeff 16:28) — the Class Atlas shows a product's domains from that product's own
+// model files, with their classes and rules, and writes nothing into Chorus's graph.
+// NEGATIVE PROOF: with the product's model path missing, the atlas says so (404, store not
+// reachable), never an empty list.
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { execFileSync } from 'child_process';
+import { classAtlasHandler, productAtlas, athenaGenReader } from '../src/handlers/class-atlas';
+
+// the athena-gen of this tree: ATHENA_GEN_BIN, else built here (two jobs, the shared target)
+function athenaGen(): string {
+  if (process.env.ATHENA_GEN_BIN) return process.env.ATHENA_GEN_BIN;
+  const root = path.resolve(__dirname, '../../..');
+  execFileSync('cargo', ['build', '--offline', '--quiet', '-p', 'athena-gen'], { cwd: root, env: { ...process.env, CARGO_BUILD_JOBS: '2' }, stdio: 'inherit' });
+  return path.join(process.env.CARGO_TARGET_DIR || path.join(root, 'target'), 'debug/athena-gen');
+}
+let BIN = '';
+const MODEL = `
+@prefix c: <https://jeffbridwell.com/chorus#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix wd: <https://wine.example/diary#> .
+c:wine-fixture a c:Product ; c:hasDomain c:purchases, c:tastings .
+c:purchases c:definesVocabulary wd:Purchase .
+c:tastings c:definesVocabulary wd:Rating .
+wd:PurchaseShape a sh:NodeShape ; sh:targetClass wd:Purchase ;
+  sh:property [ sh:path wd:priceUsd ; sh:maxCount 1 ; sh:datatype xsd:decimal ; sh:minInclusive 0 ] .
+wd:RatingShape a sh:NodeShape ; sh:targetClass wd:Rating ;
+  sh:property [ sh:path wd:verdict ; sh:minCount 1 ; sh:in ( "again" "fine" ) ] ;
+  sh:sparql [ sh:message "one rating per person per bottle" ; sh:select "SELECT $this WHERE { }" ] .
+`;
+
+let base = '';
+const realFetch = global.fetch;
+
+beforeAll(() => {
+  BIN = athenaGen();
+  base = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-5065-'));
+  fs.mkdirSync(path.join(base, 'wine-fixture/designing/ontology'), { recursive: true });
+  fs.writeFileSync(path.join(base, 'wine-fixture/designing/ontology/m.ttl'), MODEL);
+  process.env.PRODUCT_REPOS_DIR = base;
+  // the product's atlas never asks Chorus's store
+  global.fetch = (async () => { throw new Error('the product atlas asked a store'); }) as unknown as typeof fetch;
+});
+afterAll(() => {
+  global.fetch = realFetch;
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+/** A response that records its status and body. */
+function recorder(): { res: any; got: { code: number; body: any } } {
+  const got = { code: 200, body: undefined as any };
+  const res: any = { status: (c: number) => { got.code = c; return res; }, json: (b: unknown) => { got.body = b; return res; } };
+  return { res, got };
+}
+
+jest.setTimeout(300000);
+
+describe('#5065 AC7 the Class Atlas reads a product from its own model', () => {
+  it('shows the product, its domains, classes and rules, from its files', async () => {
+    expect(BIN).not.toBe('');
+    const { res, got } = recorder();
+    await classAtlasHandler(athenaGenReader(BIN))({ query: { product: 'wine-fixture' } } as any, res);
+    expect(got.code).toBe(200);
+    expect(got.body.storeReachable).toBe(true);
+    expect(got.body.graph).toBe(`file:${path.join(base, 'wine-fixture')}`);
+    expect(got.body.domains.map((d: any) => d.name)).toEqual(['purchases', 'tastings']);
+    expect(got.body.domains.every((d: any) => d.product === 'wine-fixture')).toBe(true);
+    const price = got.body.domains[0].classes[0].attributes.find((a: any) => a.name === 'priceUsd');
+    expect(price.minInclusive).toBe('0');
+    const rating = got.body.domains[1].classes[0];
+    expect(rating.rules).toEqual(['one rating per person per bottle']);
+    expect([...rating.attributes.find((a: any) => a.name === 'verdict').allowed].sort()).toEqual(['again', 'fine']);
+  });
+
+  it('NEGATIVE PROOF: a missing model path is said, never an empty list', async () => {
+    const { res, got } = recorder();
+    await classAtlasHandler(athenaGenReader(BIN))({ query: { product: 'no-such-product' } } as any, res);
+    expect(got.code).toBe(404);
+    expect(got.body.storeReachable).toBe(false);
+    expect(got.body.error).toBe('product-model-missing');
+    expect(got.body.message).toContain('no model files');
+    expect(got.body.domains).toBeUndefined();
+  });
+
+  it('NEGATIVE PROOF: a product name that is a path is refused before anything is read', async () => {
+    const r = await productAtlas('../etc', async () => { throw new Error('read'); });
+    expect(r.code).toBe(400);
+  });
+});

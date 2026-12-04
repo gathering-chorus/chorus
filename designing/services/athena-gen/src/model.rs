@@ -221,6 +221,31 @@ pub(crate) fn select_iri(store: &Store, q: &str) -> Result<Vec<BTreeMap<String, 
     Ok(rows)
 }
 
+/// #5065 AC7 — any SELECT over the loaded model, as a SPARQL-JSON results body (the shape a
+/// store's endpoint answers), so a reader written for the store reads a product's files too.
+pub fn select_json(store: &Store, query: &str) -> Result<String, ModelError> {
+    let results = SparqlEvaluator::new().parse_query(query).map_err(err)?.on_store(store).execute().map_err(err)?;
+    let QueryResults::Solutions(solutions) = results else { return Err(ModelError("only a SELECT is answered".into())) };
+    let vars: Vec<String> = solutions.variables().iter().map(|v| v.as_str().to_string()).collect();
+    let mut bindings = Vec::new();
+    for s in solutions {
+        let s = s.map_err(err)?;
+        let mut row = serde_json::Map::new();
+        for (v, t) in s.iter() {
+            let term = match t {
+                Term::NamedNode(n) => serde_json::json!({ "type": "uri", "value": n.as_str() }),
+                Term::BlankNode(b) => serde_json::json!({ "type": "bnode", "value": b.as_str() }),
+                Term::Literal(l) => serde_json::json!({ "type": "literal", "value": l.value(), "datatype": l.datatype().as_str() }),
+                #[allow(unreachable_patterns)]
+                other => serde_json::json!({ "type": "literal", "value": other.to_string() }),
+            };
+            row.insert(v.as_str().to_string(), term);
+        }
+        bindings.push(serde_json::Value::Object(row));
+    }
+    Ok(serde_json::json!({ "head": { "vars": vars }, "results": { "bindings": bindings } }).to_string())
+}
+
 fn local_name(iri: &str) -> String {
     iri.rsplit(['#', '/']).next().unwrap_or(iri).to_string()
 }

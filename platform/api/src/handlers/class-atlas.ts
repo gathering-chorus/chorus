@@ -6,6 +6,8 @@
  * the query walks definesVocabulary, not a list in this file.
  */
 import type { Request, Response } from 'express';
+import { spawn } from 'child_process';
+import path from 'path';
 import { generatedApis, routeOwl, servedKinds, type FetchLike } from './owl-generated-apis';
 
 export interface SparqlTerm { type: string; value: string; datatype?: string }
@@ -34,6 +36,10 @@ export interface SparqlBinding {
    *  THIS class. It wins over the property's rdfs:comment, which is global and
    *  absent for shared predicates such as rdfs:label and rdfs:comment. */
   shapeDef?: SparqlTerm;
+  /** #5065 AC7 — the value rules a field carries (Abby's model audit, Borg Queen 17:50). */
+  lo?: SparqlTerm; hi?: SparqlTerm; minLen?: SparqlTerm;
+  /** #5065 AC7 — the sh:message of a class's sh:sparql rule. */
+  rule?: SparqlTerm;
 }
 
 export interface AtlasAttribute {
@@ -43,6 +49,8 @@ export interface AtlasAttribute {
   pattern?: string;
   /** rdfs:comment on the property. Absent when the model never defined it. */
   definition?: string;
+  /** #5065 AC7 — sh:minInclusive / sh:maxInclusive / sh:minLength. */
+  minInclusive?: string; maxInclusive?: string; minLength?: number;
 }
 export interface AtlasEdge {
   name: string; to: string; multiplicity: string; crossDomain: boolean;
@@ -69,6 +77,8 @@ export interface AtlasClass {
   definedCount?: number;
   memberCount?: number;
   served?: boolean;
+  /** #5065 AC7 — the class's cross-row rules (sh:sparql), by their message. */
+  rules?: string[];
   // Present only when a count actually resolved. 0 means asked-and-empty;
   // undefined means could-not-ask. Collapsing them rebuilds the ambiguity.
   rowCount?: number;
@@ -180,6 +190,9 @@ function addAttributeRow(
     ...(member !== undefined ? { allowed: [member] } : {}),
     ...(row.pattern?.value ? { pattern: row.pattern.value } : {}),
     ...(definition ? { definition } : {}),
+    ...(row.lo?.value ? { minInclusive: row.lo.value } : {}),
+    ...(row.hi?.value ? { maxInclusive: row.hi.value } : {}),
+    ...(row.minLen?.value ? { minLength: Number(row.minLen.value) } : {}),
   });
 }
 
@@ -255,6 +268,9 @@ export function buildClassAtlas(
     // Subclass edge (may ride any row for the class).
     const parent = local(row.parent?.value);
     if (parent && !entry.parents.includes(parent)) entry.parents.push(parent);
+    // #5065 AC7 — a cross-row rule rides any row of its class
+    const rule = row.rule?.value;
+    if (rule && !(entry.rules ?? []).includes(rule)) entry.rules = [...(entry.rules ?? []), rule];
 
     addPropertyRow(entry, row, dom, classHomes);
   }
@@ -279,11 +295,15 @@ function countDefinitions(domains: ReadonlyMap<string, Map<string, AtlasClass>>)
   }
 }
 
-const ATLAS_QUERY = `PREFIX chorus: <https://jeffbridwell.com/chorus#>
+/** #5065 AC7 — the one atlas query. `graphs`: read Chorus's store (its named graphs); without,
+ *  read a product's own model files, where every triple sits in one default graph. */
+export function atlasQuery(graphs: boolean): string {
+  const g = (name: string, body: string): string => (graphs ? `GRAPH <${name}> { ${body} }` : body);
+  return `PREFIX chorus: <https://jeffbridwell.com/chorus#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
 PREFIX sh: <http://www.w3.org/ns/shacl#>
-SELECT ?product ?domain ?class ?prop ?min ?max ?dt ?rc ?parent ?inValue ?orClass ?invOf ?pattern ?classDef ?propDef ?invDef ?shapeDef WHERE { GRAPH <urn:chorus:domains:domains> { ?domain chorus:definesVocabulary ?class } OPTIONAL { GRAPH <urn:chorus:domains:products> { ?product a chorus:Product ; chorus:hasDomain ?domain } } GRAPH <urn:chorus:ontology> {
+SELECT ?product ?domain ?class ?prop ?min ?max ?dt ?rc ?parent ?inValue ?orClass ?invOf ?pattern ?classDef ?propDef ?invDef ?shapeDef ?lo ?hi ?minLen ?rule WHERE { ${g('urn:chorus:domains:domains', '?domain chorus:definesVocabulary ?class')} OPTIONAL { ${g('urn:chorus:domains:products', '?product a chorus:Product ; chorus:hasDomain ?domain')} } ${g('urn:chorus:ontology', `
   OPTIONAL { ?class rdfs:comment ?classDef }
   OPTIONAL { ?shp sh:targetClass ?class ; sh:property ?b . ?b sh:path ?prop .
     OPTIONAL { ?prop sh:inversePath ?invOf . OPTIONAL { ?invOf rdfs:comment ?invDef } }
@@ -292,10 +312,15 @@ SELECT ?product ?domain ?class ?prop ?min ?max ?dt ?rc ?parent ?inValue ?orClass
     OPTIONAL { ?b sh:description ?shapeDef }
     OPTIONAL { ?b sh:minCount ?min } OPTIONAL { ?b sh:maxCount ?max }
     OPTIONAL { ?b sh:datatype ?dt } OPTIONAL { ?b sh:class ?rc }
+    OPTIONAL { ?b sh:minInclusive ?lo } OPTIONAL { ?b sh:maxInclusive ?hi } OPTIONAL { ?b sh:minLength ?minLen }
     OPTIONAL { ?b sh:in ?inList . ?inList rdf:rest*/rdf:first ?inValue }
     OPTIONAL { ?b sh:or ?orList . ?orList rdf:rest*/rdf:first ?alt . ?alt sh:class ?orClass } }
+  OPTIONAL { ?rs sh:targetClass ?class ; sh:sparql ?sr . ?sr sh:message ?rule }
   OPTIONAL { ?class rdfs:subClassOf ?parent FILTER(!isBlank(?parent)) }
-} }`;
+`)} }`;
+}
+
+const ATLAS_QUERY = atlasQuery(true);
 
 /**
  * #4053 — ask what is actually served, and how many rows each collection holds.
@@ -344,8 +369,72 @@ async function withCount(p: ServedInfo, url: string, fetchImpl: FetchLike): Prom
 const ownPortOf = (req: { socket?: { localPort?: number } }): number =>
   req.socket?.localPort ?? Number.parseInt(process.env.CHORUS_API_PORT || '3340', 10);
 
-export function classAtlasHandler() {
+/** Runs one SELECT over a product repo's model files; resolves the bindings, rejects with
+ *  the reader's own words (e.g. "no model files under …"). */
+export type ModelReader = (root: string, query: string) => Promise<SparqlBinding[]>;
+
+/** #5065 AC7 — the one model reader (athena-gen select), over the repo's files. Nothing is
+ *  written anywhere: a product's model is read where it lives, never loaded into Chorus. */
+export const athenaGenReader = (bin: string): ModelReader => (root, query) =>
+  new Promise((resolve, reject) => {
+    const p = spawn(bin, ['select', '--root', root], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    const t = setTimeout(() => p.kill(), 20000);
+    p.stdout.on('data', (d) => { out += d; });
+    p.stderr.on('data', (d) => { err += d; });
+    p.on('error', (e) => { clearTimeout(t); reject(new Error(`${bin}: ${e.message}`)); });
+    p.on('close', (code) => {
+      clearTimeout(t);
+      if (code !== 0) { reject(new Error(err.trim() || `${bin} exited ${code}`)); return; }
+      try {
+        resolve(((JSON.parse(out) as { results?: { bindings?: SparqlBinding[] } }).results?.bindings) ?? []);
+      } catch (e) {
+        reject(new Error(`${bin}: unreadable answer: ${(e as Error).message}`));
+      }
+    });
+    p.stdin.end(query);
+  });
+
+/** Where a product's repo is: a sibling of Chorus's (PRODUCT_REPOS_DIR overrides). */
+export function productRoot(product: string): string | undefined {
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(product)) return undefined;
+  const base = process.env.PRODUCT_REPOS_DIR || path.dirname(process.env.CHORUS_HOME || path.resolve(process.cwd(), '../..'));
+  return path.join(base, product);
+}
+
+/** #5065 AC7 (Jeff 16:28) — the atlas of a product from its own model: no Chorus graph is
+ *  read or written. A model that cannot be read is said (404, storeReachable false), never
+ *  an empty list that looks fine. */
+export async function productAtlas(product: string, read: ModelReader): Promise<{ code: number; body: Record<string, unknown> }> {
+  const root = productRoot(product);
+  if (!root) return { code: 400, body: { error: 'bad-product', storeReachable: false, product } };
+  try {
+    const rows = await read(root, atlasQuery(false));
+    const homes = new Map<string, string>();
+    for (const row of rows) {
+      const cls = local(row.class?.value);
+      if (cls && !homes.has(cls)) homes.set(cls, local(row.domain?.value));
+    }
+    const atlas = buildClassAtlas(rows, homes);
+    if (atlas.domains.length === 0) {
+      return { code: 404, body: { error: 'product-model-empty', storeReachable: false, product, message: `${root} defines no domain` } };
+    }
+    return { code: 200, body: { storeReachable: true, product, graph: `file:${root}`, servedReachable: false, ...atlas } };
+  } catch (e) {
+    return { code: 404, body: { error: 'product-model-missing', storeReachable: false, product, message: (e as Error).message } };
+  }
+}
+
+export function classAtlasHandler(read: ModelReader = athenaGenReader(process.env.ATHENA_GEN_BIN
+    || path.join(process.env.HOME || '', '.chorus/bin/athena-gen'))) {
   return async (req: Request, res: Response): Promise<void> => {
+    const product = typeof req.query?.product === 'string' ? req.query.product : '';
+    if (product) {
+      const r = await productAtlas(product, read);
+      res.status(r.code).json(r.body);
+      return;
+    }
     const endpoint = (process.env.CHORUS_FUSEKI || 'http://localhost:3030/pods') + '/query';
     try {
       const r = await fetch(endpoint, {
