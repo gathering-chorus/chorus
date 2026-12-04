@@ -86,6 +86,11 @@ impl RowStore for Mem {
     fn list_where(&self, class: &ClassDef, l: usize, o: usize, viewer: Option<&str>, _w: &crate::store::Where) -> Result<(Vec<Row>, usize), String> {
         match viewer { Some(v) => self.list_seen_by(class, l, o, v), None => self.list(class, l, o) }
     }
+    // #5065 AC4 (Borg Queen 18:13) — this map runs no SPARQL: the cross-row rules are proven on
+    // the real store (athena-gen's sparql_rule_5065 builds a crate and runs them there)
+    fn rule_hits(&self, _select: &str) -> Result<usize, String> {
+        Ok(0)
+    }
 }
 
 /// A class with a link field: the crate's own, or (#4995 — a domain like principles has
@@ -119,7 +124,8 @@ fn seed(store: &Mem, class: &ClassDef, name: &str, owner: &str) {
             store.put("urn:test:targets", &t, "Target", &[]);
             format!("<{t}>")
         } else {
-            f.allowed.first().map(|a| a.to_string()).unwrap_or_else(|| "2026-10-10T00:00:00Z".into())
+            // #5065 AC6 — a value the field's rules accept
+            f.allowed.first().map(|a| a.to_string()).unwrap_or_else(|| crate::checks::sample(crate::model::CHECKS, class.name, f.name, f.datatype))
         };
         fields.push((f.name.into(), vec![v]));
     }
@@ -187,7 +193,7 @@ fn req5_a_row_with_no_owner_opens_only_to_a_write_permission_on_its_graph() {
     seed(&store, c, "r5", "wren");
     store.0.lock().unwrap().get_mut(&iri(c, "r5")).unwrap().2.remove("ownedBy");
     let opt = c.fields.iter().find(|f| !f.link && !f.allowed.is_empty()).or_else(|| c.fields.iter().find(|f| !f.link)).unwrap();
-    let body = json!({ opt.name: opt.allowed.first().copied().unwrap_or("2026-10-11T00:00:00Z") }).to_string();
+    let body = json!({ opt.name: opt.allowed.first().map(|a| a.to_string()).unwrap_or_else(|| crate::checks::sample(crate::model::CHECKS, c.name, opt.name, opt.datatype)) }).to_string();
     let (code, out) = write(&ctx(&store), &caller("kade", &[]), "PATCH", c, Some("r5"), &body);
     assert_eq!((code, out["error"].as_str()), (403, Some("no-permission")), "{out}");
     let (code, out) = write(&ctx(&store), &caller("kade", &[c.graph]), "PATCH", c, Some("r5"), &body);
@@ -224,7 +230,7 @@ fn every_change_keeps_the_version_it_displaces() {
     let c = class_with_link();
     seed(&store, c, "rv", "wren");
     let f = c.fields.iter().find(|f| !f.link).unwrap();
-    let body = json!({ f.name: f.allowed.last().copied().unwrap_or("2026-10-12T00:00:00Z") }).to_string();
+    let body = json!({ f.name: f.allowed.last().map(|a| a.to_string()).unwrap_or_else(|| crate::checks::sample(crate::model::CHECKS, c.name, f.name, f.datatype)) }).to_string();
     let (code, _) = write(&ctx(&store), &caller("wren", &[]), "PATCH", c, Some("rv"), &body);
     assert_eq!(code, 200);
     assert_eq!(store.version_count(&format!("{}/rv", c.plural)).unwrap(), 1);
