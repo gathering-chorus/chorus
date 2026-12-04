@@ -163,8 +163,8 @@ fn a_release_that_fails_health_is_rolled_back_and_refused_4522() {
     let bad = product(&t, "/usr/bin/false", "bad");
     std::env::set_var("CHORUS_PRODUCT_ACCOUNT", me());
     let (stop, h) = watch(&t, &root);
-    let first = ship_release(root.to_str().unwrap(), &me(), &good.0, &release(&good), Duration::from_secs(20));
-    let second = ship_release(root.to_str().unwrap(), &me(), &bad.0, &release(&bad), Duration::from_secs(20));
+    let first = ship_release(root.to_str().unwrap(), "wine-diary", &good.0, &release(&good), Duration::from_secs(20));
+    let second = ship_release(root.to_str().unwrap(), "wine-diary", &bad.0, &release(&bad), Duration::from_secs(20));
     stop.store(true, Ordering::SeqCst);
     h.join().unwrap();
     first.expect("the healthy release installs");
@@ -185,7 +185,7 @@ fn a_release_whose_binary_is_not_its_cdhash_is_refused_untouched_4522() {
     let bad = product(&t, "/usr/bin/false", "bad");
     std::env::set_var("CHORUS_PRODUCT_ACCOUNT", me());
     let (stop, h) = watch(&t, &root);
-    let e = ship_release(root.to_str().unwrap(), &me(), &bad.0, &release(&good), Duration::from_secs(20)).unwrap_err();
+    let e = ship_release(root.to_str().unwrap(), "wine-diary", &bad.0, &release(&good), Duration::from_secs(20)).unwrap_err();
     stop.store(true, Ordering::SeqCst);
     h.join().unwrap();
     assert!(e.contains("cdhash mismatch"), "{e}");
@@ -202,7 +202,7 @@ fn no_installer_answer_is_red_4522() {
     let root = account(&t);
     let good = product(&t, "/usr/bin/true", "good");
     std::env::set_var("CHORUS_PRODUCT_ACCOUNT", me());
-    let e = ship_release(root.to_str().unwrap(), &me(), &good.0, &release(&good), Duration::from_millis(600)).unwrap_err();
+    let e = ship_release(root.to_str().unwrap(), "wine-diary", &good.0, &release(&good), Duration::from_millis(600)).unwrap_err();
     assert!(e.contains("no answer from the product installer"), "{e}");
     let _ = fs::remove_dir_all(&t);
 }

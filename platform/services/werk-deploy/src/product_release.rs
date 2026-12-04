@@ -128,14 +128,31 @@ pub fn stage_release(root: &str, id: &str, src_binary: &str, r: &Release) -> R<(
     write_whole(&inbox_file(root, id, "tsv"), release_tsv(r).as_bytes(), 0o644)
 }
 
-/// The account the product runs as: the product's name. CHORUS_PRODUCT_ACCOUNT is the
-/// tests' seam (their fixture account is the test runner) and no pipeline sets it.
-pub fn expected_account(product: &str) -> String {
-    account_seam().unwrap_or_else(|| product.to_string())
+/// The account the product runs as at `root`: the product's name, or the tests' seam.
+pub fn expected_account(root: &str, product: &str) -> String {
+    account_seam(root, product).unwrap_or_else(|| product.to_string())
 }
 
-fn account_seam() -> Option<String> {
-    std::env::var("CHORUS_PRODUCT_ACCOUNT").ok().filter(|s| !s.trim().is_empty())
+/// The tests' seam (CHORUS_PRODUCT_ACCOUNT: their fixture account is the test runner), honoured
+/// only on a fixture root. On the real root `/Users/<product>` it is ignored, so a seam left in a
+/// shell or set by `launchctl setenv` can never open the real diary (Kade/Wren 11:07).
+fn account_seam(root: &str, product: &str) -> Option<String> {
+    seam_applies(root, product, std::env::var("CHORUS_PRODUCT_ACCOUNT").ok())
+}
+
+/// Pure half of [`account_seam`]: the seam, unless `root` is the product's real root (as
+/// written, or once symlinks are resolved).
+pub fn seam_applies(root: &str, product: &str, seam: Option<String>) -> Option<String> {
+    seam_applies_at(root, &format!("/Users/{product}"), seam)
+}
+
+/// [`seam_applies`] against an explicit real root (the tests make one they can symlink to).
+pub fn seam_applies_at(root: &str, real: &str, seam: Option<String>) -> Option<String> {
+    let seam = seam.filter(|s| !s.trim().is_empty())?;
+    let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+    let resolved = |p: &str| fs::canonicalize(p).ok().map(|c| c.to_string_lossy().into_owned());
+    let is_real = same(root, real) || matches!((resolved(root), resolved(real)), (Some(a), Some(b)) if a == b);
+    (!is_real).then_some(seam)
 }
 
 /// #4522 (Kade 10:46) — may bin/'s owner be taken as the product's account? Only the
@@ -158,13 +175,14 @@ pub fn account_refusal(owner: &str, expected: &str, seam: bool) -> Option<String
 }
 
 /// bin/'s owner uid, once its owner is the product's account; Err otherwise.
-pub fn check_account(root: &str, expected: &str) -> R<u32> {
+pub fn check_account(root: &str, product: &str) -> R<u32> {
+    let expected = expected_account(root, product);
     let uid = fs::metadata(dir(root, BIN)).map(|m| m.uid())
         .map_err(|e| format!("{root}/{BIN}: {e} — the product's account is not set up (its one root step)"))?;
     let name = std::process::Command::new("/usr/bin/id").args(["-nu", &uid.to_string()]).output().ok()
         .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| uid.to_string());
-    match account_refusal(&name, expected, account_seam().as_deref() == Some(expected)) {
+    match account_refusal(&name, &expected, account_seam(root, product).is_some()) {
         Some(why) => Err(format!("{root}: {why}")),
         None => Ok(uid),
     }
@@ -209,8 +227,8 @@ pub fn install_timeout() -> Duration {
 
 /// The whole of Chorus's side: check the root is the product's own account, drop the
 /// bundled binary as a release, wait for the verified receipt. Returns (release id, receipt).
-pub fn ship_release(root: &str, account: &str, src_binary: &str, r: &Release, timeout: Duration) -> R<(String, String)> {
-    let account_uid = check_account(root, account)?;
+pub fn ship_release(root: &str, product: &str, src_binary: &str, r: &Release, timeout: Duration) -> R<(String, String)> {
+    let account_uid = check_account(root, product)?;
     let id = release_id(&r.commit);
     stage_release(root, &id, src_binary, r)?;
     let receipt = wait_receipt(root, &id, &r.cdhash, account_uid, timeout)?;
@@ -233,9 +251,9 @@ pub(crate) fn deploy_product_prod(home: &Path, werk_s: &str, role: &str, card: u
     };
     let root = product_root(product);
     let r = Release { binary: name.clone(), cdhash: cdhash.clone(), commit: commit.clone(), card };
-    let (id, _) = ship_release(&root, &expected_account(product), &binary, &r, install_timeout()).map_err(|e| die("product-install-refused", e))?;
+    let (id, _) = ship_release(&root, product, &binary, &r, install_timeout()).map_err(|e| die("product-install-refused", e))?;
     // Kade 10:47 — a deploy under the tests' seam is never mistaken for a real one
-    let seam = account_seam().map(|a| format!(",\"seam\":\"{a}\"")).unwrap_or_default();
+    let seam = account_seam(&root, product).map(|a| format!(",\"seam\":\"{a}\"")).unwrap_or_default();
     crate::jsonl(home, role, card, trace, "deploy.completed", &format!(
         ",\"target\":\"canonical\",\"deployed\":\"{name}={cdhash}\",\"product\":\"{product}\",\"release\":\"{id}\",\"commit\":\"{commit}\"{seam}"));
     Ok(format!("{name}={cdhash} target=canonical (product {product}, release {id}, installed by its own account at {root})"))
@@ -381,6 +399,27 @@ mod tests {
         assert!(receipt_verdict(r, 502, 501, "abc").unwrap_err().contains("not the product account"));
         assert!(receipt_verdict(r, 501, 501, "zzz").unwrap_err().contains("installed cdhash abc"));
         assert!(receipt_verdict("binary\tx\n", 501, 501, "abc").is_err());
+    }
+
+    /// NEGATIVE PROOF (Kade/Wren 11:07): a seam on the real root is ignored, however written.
+    #[test]
+    fn the_seam_never_applies_to_the_real_root() {
+        let seam = || Some("jeffbridwell".to_string());
+        assert_eq!(seam_applies("/tmp/fixture/acct", "wine-diary", seam()).as_deref(), Some("jeffbridwell"));
+        assert_eq!(seam_applies("/Users/wine-diary", "wine-diary", seam()), None);
+        assert_eq!(seam_applies("/Users/wine-diary/", "wine-diary", seam()), None);
+        assert_eq!(seam_applies("/tmp/fixture/acct", "wine-diary", Some(" ".into())), None, "blank is no seam");
+        // a symlink to the real root is the real root
+        let real = std::env::temp_dir().join(format!("seam-real-{}", std::process::id()));
+        fs::create_dir_all(&real).unwrap();
+        let link = real.with_extension("link");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let r = real.to_str().unwrap();
+        assert_eq!(seam_applies_at(link.to_str().unwrap(), r, seam()), None, "a symlink to the real root");
+        assert!(seam_applies_at("/tmp/elsewhere", r, seam()).is_some(), "control: another root keeps the seam");
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_dir_all(&real);
     }
 
     /// NEGATIVE PROOF (Kade 10:46): only the product's own account owns its bin/; root and
