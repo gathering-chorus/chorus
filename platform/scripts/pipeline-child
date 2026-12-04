@@ -24,7 +24,7 @@ shift 4
 : "${CHORUS_WERK_BASE:?pipeline-child: CHORUS_WERK_BASE not set}"
 werk="$CHORUS_WERK_BASE/$role-$card"
 if [ ! -d "$werk" ]; then
-  echo "pipeline-child: no werk at $werk" >&2
+  echo "pipeline-child: no werk at $werk, so no workflow for $pipeline; nothing started" >&2
   exit 1
 fi
 if [ -f "$werk/werk-test.suites" ]; then

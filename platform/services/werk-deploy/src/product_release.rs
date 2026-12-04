@@ -358,7 +358,8 @@ mod tests {
     /// no chorus launch file (chorus-runner's env) and no platform config (dagu.yaml) sets them.
     #[test]
     fn no_pipeline_runner_or_config_sets_the_product_seams() {
-        let platform = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // #4030 — read at run time (cargo sets it for tests), never baked in at compile time
+        let platform = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR")).join("../..");
         for sub in ["pipelines", "scripts/launchagents-canonical", "config"] {
             let mut files = Vec::new();
             files_in(&platform.join(sub), &mut files);
