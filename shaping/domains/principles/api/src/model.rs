@@ -86,3 +86,11 @@ pub const CHECKS: &[crate::checks::Check] = &[
     crate::checks::Check { class: "Principle", field: "source", min_inclusive: None, max_inclusive: None, min_length: None, max_length: None, pattern: Some("^Hemenway, T\\. Gaia's Garden, 2nd ed\\., p\\. [0-9]+\\.$") },
     crate::checks::Check { class: "Principle", field: "techReading", min_inclusive: None, max_inclusive: None, min_length: Some(20), max_length: None, pattern: None },
 ];
+
+/// #5065 AC4 — each class's sh:sparql rules: a write the SELECT answers for is refused and undone.
+pub const SPARQL_RULES: &[(&str, &str, &str)] = &[
+];
+
+/// #5065 AC4 — sh:inversePath caps: (class, predicate, most rows that may point at one row through it).
+pub const INVERSE_MAX: &[(&str, &str, usize)] = &[
+];

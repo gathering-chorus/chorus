@@ -106,3 +106,24 @@ fn negative_proof_a_value_breaking_each_rule_is_refused_5065() {
     // a field with no rules is not checked, and a class's rule does not reach another class
     assert_eq!(kind(&t, "Wine", "priceUsd", "decimal", "-5.00"), Ok(()));
 }
+
+/// Borg Queen 17:53 — the generated tests' rows obey the rules too: the sample a test writes
+/// fits each field. NEGATIVE PROOF: the old fixed sample breaks the email, sha and order rules.
+#[test]
+fn the_generated_tests_write_values_the_rules_accept_5065() {
+    let mut t = wine();
+    t.push(Check { class: "LabelRead", field: "fileSha256", min_inclusive: None, max_inclusive: None, min_length: None, max_length: None, pattern: Some("^[0-9a-f]{64}$") });
+    t.push(Check { class: "LabelRead", field: "readBarcode", min_inclusive: None, max_inclusive: None, min_length: None, max_length: None, pattern: Some("^[0-9]{8,14}$") });
+    t.push(Check { class: "Principle", field: "order", min_inclusive: Some("1"), max_inclusive: Some("14"), min_length: None, max_length: None, pattern: None });
+    t.push(Check { class: "Principle", field: "source", min_inclusive: None, max_inclusive: None, min_length: None, max_length: None, pattern: Some("^Hemenway, T\\. Gaia's Garden, 2nd ed\\., p\\. [0-9]+\\.$") });
+    t.push(Check { class: "Principle", field: "jeffReading", min_inclusive: None, max_inclusive: None, min_length: Some(20), max_length: None, pattern: None });
+    for (class, field, dt) in [("Invite", "invitedEmail", "string"), ("LabelRead", "fileSha256", "string"), ("LabelRead", "readBarcode", "string"),
+                                ("Principle", "order", "integer"), ("Principle", "source", "string"), ("Principle", "jeffReading", "string"),
+                                ("Wine", "vintage", "integer"), ("Purchase", "priceUsd", "decimal")] {
+        let v = checks::sample(&t, class, field, dt);
+        assert_eq!(kind(&t, class, field, dt, &v), Ok(()), "{class}.{field} = {v:?}");
+    }
+    for (class, field, dt) in [("Invite", "invitedEmail", "string"), ("LabelRead", "fileSha256", "string"), ("Principle", "order", "integer")] {
+        assert!(kind(&t, class, field, dt, "2026-10-10T00:00:00Z").is_err(), "{class}.{field} accepted the old sample");
+    }
+}

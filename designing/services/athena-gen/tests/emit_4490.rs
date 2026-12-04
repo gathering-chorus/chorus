@@ -27,6 +27,8 @@ fn pulse() -> Product {
                     allowed: vec!["idle".into(), "building".into()],
                     checks: Default::default(),
                 }],
+                sparql_rules: Vec::new(),
+                inverse_max: Vec::new(),
             }],
         }],
         operations: Vec::new(),

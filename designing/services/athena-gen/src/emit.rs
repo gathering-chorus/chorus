@@ -151,6 +151,21 @@ pub fn model_rs(p: &Product, model_version: &str, settings: &[(String, String)])
         }
     }
     s.push_str("];\n");
+    // #5065 AC4 — the cross-row rules: (class, sh:select, sh:message), and (class, predicate,
+    // most rows that may point at one of its rows through it)
+    s.push_str("\n/// #5065 AC4 — each class's sh:sparql rules: a write the SELECT answers for is refused and undone.\npub const SPARQL_RULES: &[(&str, &str, &str)] = &[\n");
+    for c in p.domains.iter().filter(|d| !d.composed).flat_map(|d| &d.classes) {
+        for (sel, msg) in &c.sparql_rules {
+            s.push_str(&format!("    ({}, {}, {}),\n", lit(&c.name), lit(sel), lit(msg)));
+        }
+    }
+    s.push_str("];\n\n/// #5065 AC4 — sh:inversePath caps: (class, predicate, most rows that may point at one row through it).\npub const INVERSE_MAX: &[(&str, &str, usize)] = &[\n");
+    for c in p.domains.iter().filter(|d| !d.composed).flat_map(|d| &d.classes) {
+        for (pred, max) in &c.inverse_max {
+            s.push_str(&format!("    ({}, {}, {max}),\n", lit(&c.name), lit(pred)));
+        }
+    }
+    s.push_str("];\n");
     s
 }
 

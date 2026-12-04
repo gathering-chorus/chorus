@@ -162,9 +162,11 @@ pub fn write(ctx: &Ctx, caller: &auth::Caller, method: &str, class: &ClassDef, n
         }
         if !cells.iter().any(|(k, _)| k == "label") { cells.push(("label".into(), vec![rules::Cell::Literal(name.clone(), "string")])); }
     }
+    let mut kept_version: Option<String> = None;
     if let Some(p) = &prior {
         let n = match ctx.store.version_count(&format!("{}/{name}", class.plural)) { Ok(n) => n + 1, Err(m) => { rules::event(&ctx.events, &caller.principal, op, class, &name, "version-error"); return error(503, "store", &m) } };
         let (vs, vcells) = rules::version_row(class, &name, p, n);
+        kept_version = Some(vs.clone());
         if let Err(m) = ctx.store.write(&format!("{}provenance", model::GRAPH_PREFIX), &vs, Some("Version"), &vcells, true) {
             rules::event(&ctx.events, &caller.principal, op, class, &name, "version-error");
             return error(503, "store", &format!("could not keep the prior version, nothing written: {m}"));
@@ -178,9 +180,45 @@ pub fn write(ctx: &Ctx, caller: &auth::Caller, method: &str, class: &ClassDef, n
         _ => ctx.store.write(class.graph, &s, Some(class.name), &cells, false),
     };
     if let Err(m) = result { rules::event(&ctx.events, &caller.principal, op, class, &name, "store-error"); return error(503, "store", &m); }
+    // #5065 AC4 — the cross-row rules read the store this write leaves; a write that breaks
+    // one is undone (the row as it was, and no kept version) and refused
+    if op != "delete" {
+        if let Err(r) = rules::after_write(ctx.store, class, &s, &cells) {
+            if let Err(m) = undo(ctx, class, &s, prior.as_ref(), kept_version.as_deref()) {
+                rules::event(&ctx.events, &caller.principal, op, class, &name, "undo-failed");
+                return error(503, "store", &format!("{}; and the write could not be undone: {m}", r.message));
+            }
+            rules::event(&ctx.events, &caller.principal, op, class, &name, r.kind);
+            return refused(r);
+        }
+    }
     rules::event(&ctx.events, &caller.principal, op, class, &name, "ok");
     let code = if op == "create" { 201 } else { 200 };
     (code, json!({ "status": "ok", "op": op, "name": name, "by": caller.principal }))
+}
+
+/// #5065 AC4 — put a row back as it was before a refused write: gone if it was new, else its
+/// prior fields (owner and label too), and the version that write kept removed.
+fn undo(ctx: &Ctx, class: &ClassDef, s: &str, prior: Option<&store::Row>, kept_version: Option<&str>) -> Result<(), String> {
+    match prior {
+        None => ctx.store.delete(class.graph, s)?,
+        Some(p) => {
+            let mut body = p.clone();
+            body.remove("name");
+            // a row reads an absent field as "" or []: those are no values, not values to write
+            body.retain(|_, v| !(v.as_str() == Some("") || v.as_array().is_some_and(|a| a.is_empty())));
+            let owner = body.get("ownedBy").and_then(Value::as_str).map(String::from);
+            let mut cells = rules::cells(ctx.store, class, &body, true).map_err(|r| r.message)?;
+            if let Some(o) = owner.filter(|o| !o.is_empty()) {
+                cells.push(("ownedBy".into(), vec![rules::Cell::Link(format!("{}{o}", model::NS))]));
+            }
+            ctx.store.write(class.graph, s, Some(class.name), &cells, true)?;
+        }
+    }
+    if let Some(v) = kept_version {
+        ctx.store.delete(&format!("{}provenance", model::GRAPH_PREFIX), v)?;
+    }
+    Ok(())
 }
 
 pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, body: &str) -> (u16, Value) {

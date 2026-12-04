@@ -41,7 +41,8 @@ fn body_for(c: &ClassDef, name: &str) -> String {
     let mut b = serde_json::Map::new();
     b.insert("name".into(), json!(name));
     for f in c.fields.iter().filter(|f| f.name != "ownedBy" && (f.required || f.link)) {
-        let v = if f.link { format!("target-{}", f.name) } else { f.allowed.first().map(|a| a.to_string()).unwrap_or_else(|| "2026-10-10T00:00:00Z".into()) };
+        // #5065 AC6 — a value the field's rules accept (Borg Queen 17:53: Wine Diary's Invite needs an email)
+        let v = if f.link { format!("target-{}", f.name) } else { f.allowed.first().map(|a| a.to_string()).unwrap_or_else(|| crate::checks::sample(crate::model::CHECKS, c.name, f.name, f.datatype)) };
         b.insert(f.name.into(), json!(v));
     }
     Value::Object(b).to_string()

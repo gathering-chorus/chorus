@@ -86,6 +86,12 @@ pub struct Class {
     /// read from its end). Said on the shape as chorus:instancesStore; unsaid is the graph.
     pub store: String,
     pub fields: Vec<Field>,
+    /// #5065 AC4 — the shape's sh:sparql rules: (sh:select, sh:message). A write whose
+    /// result makes the SELECT answer for the written row is refused and undone.
+    pub sparql_rules: Vec<(String, String)>,
+    /// #5065 AC4 (Borg Queen 17:47) — `sh:property [ sh:path [ sh:inversePath P ] ; sh:maxCount N ]`:
+    /// at most N rows may point at a row of this class through P (one rating per tasting).
+    pub inverse_max: Vec<(String, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -472,7 +478,16 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
         m.iris.dedup();
     }
     let fields = merged;
-    Ok(Class { segment: segment(domain, &name), name, graph, store: row_store, fields })
+    // #5065 AC4 — the cross-row rules: sh:sparql SELECTs, and caps on rows pointing here
+    let sparql_rules = select(store, &format!(
+        "SELECT ?sel (SAMPLE(?m) AS ?msg) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:sparql ?r . \
+         ?r sh:select ?sel . OPTIONAL {{ ?r sh:message ?m }} }} GROUP BY ?sel ORDER BY ?sel"))?
+        .into_iter().map(|r| (r["sel"].clone(), r.get("msg").cloned().unwrap_or_else(|| format!("{name} breaks a rule of its shape")))).collect();
+    let inverse_max = select_iri(store, &format!(
+        "SELECT ?pred (MIN(?mx) AS ?max) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:property ?p . \
+         ?p sh:path ?b ; sh:maxCount ?mx . ?b sh:inversePath ?pred }} GROUP BY ?pred ORDER BY ?pred"))?
+        .into_iter().filter_map(|r| Some((r["pred"].clone(), r.get("max")?.parse().ok()?))).collect();
+    Ok(Class { segment: segment(domain, &name), name, graph, store: row_store, fields, sparql_rules, inverse_max })
 }
 
 /// The model's version (designing/data/model-version.ttl), so every response can say

@@ -62,3 +62,56 @@ pub fn check_value(check: Option<&Check>, field: &str, datatype: &str, v: &str) 
     }
     Ok(())
 }
+
+/// #5065 AC6 (Borg Queen 17:53) — a value the generated tests may write to `class.field`: the
+/// first candidate its rules accept. A test row that breaks the model is refused now, so the
+/// tests' rows obey the same rules (Wine Diary's Invite needs an email; principles an order
+/// from 1 to 14 and a Hemenway citation). Panics, by name, when no candidate fits.
+#[cfg(test)]
+pub fn sample(checks: &[Check], class: &str, field: &str, datatype: &str) -> String {
+    let c = find(checks, class, field);
+    let mut tries: Vec<String> = Vec::new();
+    if let Some(c) = c {
+        if let Some(p) = c.pattern { tries.push(from_pattern(p)); }
+        if let Some(lo) = c.min_inclusive { tries.push(lo.to_string()); }
+        if let Some(n) = c.min_length { tries.push("a".repeat(n.max(1))); }
+    }
+    tries.extend(["2026-10-10T00:00:00Z", "1", "a@b.co"].map(String::from));
+    tries.into_iter().find(|v| check_value(c, field, datatype, v).is_ok())
+        .unwrap_or_else(|| panic!("no sample value fits {class}.{field}'s rules"))
+}
+
+/// A string the simple patterns models use match: literals and escapes, `[…]` classes (a
+/// negated class gives 'a'), and `{n}`, `{n,m}`, `+`, `*`, `?` repeats (the least count).
+#[cfg(test)]
+fn from_pattern(p: &str) -> String {
+    let cs: Vec<char> = p.chars().collect();
+    let (mut out, mut i) = (String::new(), 0);
+    while i < cs.len() {
+        let unit: Option<char> = match cs[i] {
+            '^' | '$' => { i += 1; None }
+            '\\' => { i += 2; Some(match cs.get(i - 1) { Some('s') => ' ', Some('d') => '0', Some(c) => *c, None => ' ' }) }
+            '[' => {
+                let end = cs[i..].iter().position(|c| *c == ']').map_or(cs.len(), |e| i + e);
+                let first = if cs.get(i + 1) == Some(&'^') { 'a' } else { cs.get(i + 1).copied().unwrap_or('a') };
+                i = end + 1;
+                Some(first)
+            }
+            c => { i += 1; Some(c) }
+        };
+        let Some(u) = unit else { continue };
+        let n = match cs.get(i) {
+            Some('{') => {
+                let end = cs[i..].iter().position(|c| *c == '}').map_or(cs.len(), |e| i + e);
+                let n: String = cs[i + 1..end].iter().take_while(|c| c.is_ascii_digit()).collect();
+                i = end + 1;
+                n.parse().unwrap_or(1)
+            }
+            Some('+') => { i += 1; 1 }
+            Some('*') | Some('?') => { i += 1; 0 }
+            _ => 1,
+        };
+        for _ in 0..n { out.push(u); }
+    }
+    out
+}
