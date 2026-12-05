@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# #5078 AC2 — Jeff's one root step after a land that changes product-installer: copy the landed
+# installer (~/.chorus/bin/product-installer-bin, installed by the land) into the product
+# account's bin/, owned by the account. Chorus cannot write there (the account is its own), so
+# deploy-prod names this command when the account's installer is older than what shipped.
+# Idempotent: an installer already at the landed cdhash is left alone.
+#   usage: install-product-installer <product>     e.g. install-product-installer wine-diary
+# PRODUCT_INSTALLER_SRC / PRODUCT_INSTALLER_DEST / PRODUCT_INSTALLER_SUDO are the tests' seams only.
+set -euo pipefail
+product="${1:?usage: install-product-installer <product>}"
+case "$product" in *[!a-z0-9-]*|"") echo "install-product-installer: '$product' is not a product name" >&2; exit 2 ;; esac
+src="${PRODUCT_INSTALLER_SRC:-$HOME/.chorus/bin/product-installer-bin}"
+dest="${PRODUCT_INSTALLER_DEST:-/Users/$product/bin/product-installer}"
+sudo_cmd="${PRODUCT_INSTALLER_SUDO-sudo}"
+[ -x "$src" ] || { echo "install-product-installer: no landed installer at $src" >&2; exit 1; }
+
+cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
+want=$(cdhash "$src")
+have=$($sudo_cmd /bin/sh -c "codesign -dvvv '$dest' 2>&1 | sed -n 's/^CDHash=//p'" 2>/dev/null || true)
+if [ -n "$want" ] && [ "$want" = "$have" ]; then
+  echo "install-product-installer: $dest is already the landed installer ($want); nothing to do"
+  exit 0
+fi
+owner="$product"; [ -n "${PRODUCT_INSTALLER_DEST:-}" ] && owner="$(id -un)"
+$sudo_cmd /usr/bin/install -o "$owner" -m 0755 "$src" "$dest"
+now=$($sudo_cmd /bin/sh -c "codesign -dvvv '$dest' 2>&1 | sed -n 's/^CDHash=//p'")
+[ "$now" = "$want" ] || { echo "install-product-installer: $dest is $now after the copy, not $want" >&2; exit 1; }
+echo "install-product-installer: $dest is now $want (was ${have:-none}); retry the land: platform/scripts/werk-land-retry <card>"

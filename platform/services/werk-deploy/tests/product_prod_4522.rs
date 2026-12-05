@@ -105,7 +105,7 @@ fn door_stub(post_code: u16) -> String {
 }
 
 fn release(bin: &(String, String)) -> Release {
-    Release { binary: API.into(), cdhash: bin.1.clone(), commit: "0123456789abcdef".into(), card: 94530 }
+    Release { binary: API.into(), cdhash: bin.1.clone(), commit: "0123456789abcdef".into(), card: 94530, page: None }
 }
 
 #[test]

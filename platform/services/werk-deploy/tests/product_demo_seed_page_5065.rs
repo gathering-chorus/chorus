@@ -42,7 +42,7 @@ fn the_demo_loads_the_product_repo_s_seed_into_its_scratch_store_5065() {
     let (werk, bin, calls) = world("seed", true, 0);
     let w = werk.to_str().unwrap();
     let demo = format!("{w}/target/demo");
-    let env = product_env("wine-diary", 3511, &demo);
+    let env = product_env("wine-diary", 3511, &demo, None);
     let seeded = seed_demo(&bin, w, &env).unwrap().expect("the seed was loaded");
     assert!(seeded.ends_with("designing/data/demo-seed.trig"), "{seeded}");
     let call = fs::read_to_string(&calls).unwrap();
@@ -56,7 +56,7 @@ fn negative_proof_without_the_seed_nothing_is_loaded_5065() {
     let (werk, bin, calls) = world("noseed", false, 0);
     let w = werk.to_str().unwrap();
     assert_eq!(demo_seed(w), None);
-    assert_eq!(seed_demo(&bin, w, &product_env("wine-diary", 3511, "/x/target/demo")).unwrap(), None);
+    assert_eq!(seed_demo(&bin, w, &product_env("wine-diary", 3511, "/x/target/demo", None)).unwrap(), None);
     assert!(!calls.exists(), "the binary ran with no seed to load");
 }
 
@@ -64,7 +64,7 @@ fn negative_proof_without_the_seed_nothing_is_loaded_5065() {
 #[test]
 fn negative_proof_a_seed_that_fails_to_load_stops_the_demo_5065() {
     let (werk, bin, _) = world("bad", true, 1);
-    let e = seed_demo(&bin, werk.to_str().unwrap(), &product_env("wine-diary", 3511, "/x/target/demo")).unwrap_err();
+    let e = seed_demo(&bin, werk.to_str().unwrap(), &product_env("wine-diary", 3511, "/x/target/demo", None)).unwrap_err();
     assert!(e.contains("loading") && e.contains("failed"), "{e}");
 }
 
