@@ -13,7 +13,7 @@ cd "$ROOT"
 CARGO_BUILD_JOBS=2 nice -n 15 cargo test --offline -p werk-deploy --lib product_env
 CARGO_BUILD_JOBS=2 nice -n 15 cargo test --offline -p werk-deploy --test product_demo_seed_page_5065
 
-LAN_IP="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)"
+LAN_IP="$(/usr/sbin/ipconfig getifaddr en0 2>/dev/null || /usr/sbin/ipconfig getifaddr en1 2>/dev/null || true)"
 if [ -z "$LAN_IP" ]; then
   echo "FAIL: no LAN IP found on en0/en1 — cannot verify LAN bind" >&2
   exit 1
