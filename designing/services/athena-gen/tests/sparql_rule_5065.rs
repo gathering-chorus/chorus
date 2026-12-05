@@ -107,6 +107,11 @@ fn repo() -> PathBuf {
 
 /// Generate the fixture (with or without the rule), add the probe, build and run it.
 fn run(tag: &str, with_rule: bool) -> String {
+    // #5069 — one at a time: both runs build a crate named wine-api into the same warm target, so
+    // in parallel one run's `cargo test` could run the other's binary (the rule run then reads
+    // the no-rule probe's failures, and the negative proof the rule run's passes)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE.lock().unwrap_or_else(|p| p.into_inner());
     let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let base = std::env::temp_dir().join(format!("athena-gen-5065-ac4-{tag}-{}-{n}", std::process::id()));
     let ont = base.join("designing/ontology");

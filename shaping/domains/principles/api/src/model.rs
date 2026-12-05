@@ -94,3 +94,14 @@ pub const SPARQL_RULES: &[(&str, &str, &str)] = &[
 /// #5065 AC4 — sh:inversePath caps: (class, predicate, most rows that may point at one row through it).
 pub const INVERSE_MAX: &[(&str, &str, usize)] = &[
 ];
+
+/// #5069 AC1 — a byte operation: POST/GET <route>/<sha256>, bytes under server.bytes_dir.
+pub struct ByteOpDef {
+    pub domain: &'static str,
+    pub segment: &'static str,
+    pub media_types: &'static [&'static str],
+    pub max_bytes: u64,
+}
+
+pub const BYTE_OPS: &[ByteOpDef] = &[
+];

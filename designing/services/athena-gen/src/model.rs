@@ -108,9 +108,24 @@ pub struct Product {
     pub domains: Vec<Domain>,
     /// #4744 — analytical operations (a live computation, not stored rows) the product serves
     pub operations: Vec<Operation>,
+    /// #5069 AC1 — byte operations (`c:operationKind "bytes"`): content-addressed uploads the
+    /// generator writes whole (no handler)
+    pub byte_ops: Vec<ByteOp>,
     /// #4995 — built for one domain (`--domain`): routes are `/<domain>/<segment>`, not
     /// `/<product>/<domain>/<segment>`
     pub domain_unit: bool,
+}
+
+/// #5069 AC1 — a byte Operation: POST `<route>/<sha256>` stores the body under that sha,
+/// GET `<route>/<sha256>` returns it. The model says which media types it takes and how big
+/// a body may be; the bytes live in the product's `server.bytes_dir`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ByteOp {
+    pub name: String,
+    pub domain: String,
+    pub segment: String,
+    pub media_types: Vec<String>,
+    pub max_bytes: u64,
 }
 
 /// #4744 — an Operation row: served at `/<product>/<domain>/<segment>`, computed by the
@@ -330,8 +345,14 @@ pub fn domain(store: &Store, name: &str) -> Result<Product, ModelError> {
         return Err(ModelError(format!("domain '{name}' is not in the model (c:{name} a c:Domain)")));
     }
     // #4995 AC2 — a domain with nothing to serve, or nothing to run on, is refused by name
-    if settings(store, name)?.is_empty() {
+    let declared = settings(store, name)?;
+    if declared.is_empty() {
         return Err(ModelError(format!("domain '{name}' declares no settings: add Property rows (c:{name} c:hasProperty …)")));
+    }
+    // #5069 AC2 (Kade 11:29) — a page lives under /<product>/; a domain's crate has no product
+    // prefix, so a static_dir there is refused rather than served from a guessed root
+    if declared.iter().any(|(k, v)| k == "server.static_dir" && !v.is_empty()) {
+        return Err(ModelError(format!("domain '{name}' declares server.static_dir: a page is a product's, served under /<product>/")));
     }
     let mut p = build(store, name, &[(name.to_string(), false)])?;
     if p.domains.iter().all(|d| d.classes.is_empty()) {
@@ -387,7 +408,7 @@ pub fn domain_slice(store: &Store, dname: &str, composed: bool, unit: &str, decl
 /// #4995 — the one path that turns domains into classes. A product and a domain both
 /// come through here; the product adds only which domains it owns and composes.
 fn build(store: &Store, name: &str, domains: &[(String, bool)]) -> Result<Product, ModelError> {
-    let mut out = Product { name: name.to_string(), domains: Vec::new(), operations: Vec::new(), domain_unit: false };
+    let mut out = Product { name: name.to_string(), domains: Vec::new(), operations: Vec::new(), byte_ops: Vec::new(), domain_unit: false };
     let declared = settings(store, name)?;
     for (dname, composed) in domains {
         out.domains.push(domain_slice(store, dname, *composed, name, &declared)?);
@@ -400,6 +421,39 @@ fn build(store: &Store, name: &str, domains: &[(String, bool)]) -> Result<Produc
             return Err(ModelError(format!("operation {oname} is homed in {d}, which {name} neither owns nor composes")));
         }
         out.operations.push(Operation { name: oname, domain: d, segment: o["seg"].clone(), handler: o["h"].clone() });
+    }
+    out.byte_ops = byte_ops(store, name, &out.domains, &declared)?;
+    Ok(out)
+}
+
+/// #5069 AC1 — the unit's byte operations. Each is homed in one of its domains, names its
+/// media types and a positive max size, and the unit declares where the bytes live
+/// (`server.bytes_dir`); anything less is refused by name, never generated with a default.
+fn byte_ops(store: &Store, name: &str, domains: &[Domain], declared: &[(String, String)]) -> Result<Vec<ByteOp>, ModelError> {
+    let mut out = Vec::new();
+    for o in select(store, &format!(
+        "SELECT ?o ?d ?seg (SAMPLE(?mx) AS ?max) (GROUP_CONCAT(DISTINCT ?mt; SEPARATOR=\" \") AS ?types) WHERE {{ \
+           c:{name} c:servesOperation ?o . ?o c:operationKind \"bytes\" ; c:homeDomain ?d ; c:operationPath ?seg . \
+           OPTIONAL {{ ?o c:maxBytes ?mx }} OPTIONAL {{ ?o c:mediaType ?mt }} }} GROUP BY ?o ?d ?seg ORDER BY ?o"))? {
+        let (oname, d) = (o["o"].clone(), o["d"].clone());
+        let Some(home) = domains.iter().find(|x| x.name == d) else {
+            return Err(ModelError(format!("operation {oname} is homed in {d}, which {name} neither owns nor composes")));
+        };
+        // Kade 11:23 — a byte route and a collection on one segment would clash: refused by name
+        if home.classes.iter().any(|c| c.segment == o["seg"]) {
+            return Err(ModelError(format!("byte operation {oname} uses segment {} in {d}, which a class there already serves", o["seg"])));
+        }
+        let max_bytes = o.get("max").and_then(|m| m.parse::<u64>().ok()).filter(|m| *m > 0)
+            .ok_or_else(|| ModelError(format!("byte operation {oname} names no positive c:maxBytes")))?;
+        let mut media_types: Vec<String> = o.get("types").map(|t| t.split_whitespace().map(String::from).collect()).unwrap_or_default();
+        media_types.sort();
+        if media_types.is_empty() {
+            return Err(ModelError(format!("byte operation {oname} names no c:mediaType")));
+        }
+        out.push(ByteOp { name: oname, domain: d, segment: o["seg"].clone(), media_types, max_bytes });
+    }
+    if !out.is_empty() && !declared.iter().any(|(k, v)| k == "server.bytes_dir" && !v.is_empty()) {
+        return Err(ModelError(format!("{name} serves byte operations but declares no server.bytes_dir: add a Property row (c:{name} c:hasProperty …)")));
     }
     Ok(out)
 }
