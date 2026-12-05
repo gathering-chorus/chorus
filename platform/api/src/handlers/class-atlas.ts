@@ -190,10 +190,23 @@ function addAttributeRow(
     ...(member !== undefined ? { allowed: [member] } : {}),
     ...(row.pattern?.value ? { pattern: row.pattern.value } : {}),
     ...(definition ? { definition } : {}),
-    ...(row.lo?.value ? { minInclusive: row.lo.value } : {}),
-    ...(row.hi?.value ? { maxInclusive: row.hi.value } : {}),
-    ...(row.minLen?.value ? { minLength: Number(row.minLen.value) } : {}),
+    ...valueRules(row),
   });
+}
+
+/** #5065 AC7 — a field's value rules (bounds and least length), only those the model states. */
+function valueRules(row: SparqlBinding): Pick<AtlasAttribute, 'minInclusive' | 'maxInclusive' | 'minLength'> {
+  const out: Pick<AtlasAttribute, 'minInclusive' | 'maxInclusive' | 'minLength'> = {};
+  if (row.lo?.value) out.minInclusive = row.lo.value;
+  if (row.hi?.value) out.maxInclusive = row.hi.value;
+  if (row.minLen?.value) out.minLength = Number(row.minLen.value);
+  return out;
+}
+
+/** #5065 AC7 — a class's cross-row rule (sh:sparql message) rides any row of the class. */
+function addClassRule(entry: AtlasClass, row: SparqlBinding): void {
+  const rule = row.rule?.value;
+  if (rule && !(entry.rules ?? []).includes(rule)) entry.rules = [...(entry.rules ?? []), rule];
 }
 
 /**
@@ -268,9 +281,7 @@ export function buildClassAtlas(
     // Subclass edge (may ride any row for the class).
     const parent = local(row.parent?.value);
     if (parent && !entry.parents.includes(parent)) entry.parents.push(parent);
-    // #5065 AC7 — a cross-row rule rides any row of its class
-    const rule = row.rule?.value;
-    if (rule && !(entry.rules ?? []).includes(rule)) entry.rules = [...(entry.rules ?? []), rule];
+    addClassRule(entry, row);
 
     addPropertyRow(entry, row, dom, classHomes);
   }
