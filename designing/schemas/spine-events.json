@@ -2497,6 +2497,18 @@
         "rollback": "true|false — whether this manifest records a rollback"
       }
     },
+    "deploy.ingress": {
+      "producer": "deploys",
+      "category": "fact",
+      "version": "1",
+      "vertebra": "operations",
+      "source": "werk",
+      "description": "#5078 AC2 — a target repo's deploy-prod put its model's public route into the tunnel ingress (or found it unchanged).",
+      "fields": {
+        "product": "The product deployed",
+        "ingress": "What was done: unchanged, or the route written and the tunnel reloaded"
+      }
+    },
     "deployment.manifest.failed": {
       "producer": "deploys",
       "category": "fact",

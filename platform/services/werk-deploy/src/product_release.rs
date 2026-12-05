@@ -44,11 +44,25 @@ pub struct Release {
     pub cdhash: String,
     pub commit: String,
     pub card: u64,
+    /// #5078 AC2 — the sha256 of `<id>.page.tar` (the product's built web/dist), when it has a
+    /// page: the installer unpacks it into `<root>/web` and names the digest in its receipt.
+    pub page: Option<String>,
 }
 
 /// `<id>.tsv`: one `key\tvalue` line each. Pure.
 pub fn release_tsv(r: &Release) -> String {
-    format!("binary\t{}\ncdhash\t{}\ncommit\t{}\ncard\t{}\n", r.binary, r.cdhash, r.commit, r.card)
+    let page = r.page.as_ref().map(|p| format!("page\t{p}\n")).unwrap_or_default();
+    format!("binary\t{}\ncdhash\t{}\ncommit\t{}\ncard\t{}\n{page}", r.binary, r.cdhash, r.commit, r.card)
+}
+
+/// #5078 AC2 — where the installer puts the page: `<root>/web` (the model's server.static_dir).
+pub const WEB: &str = "web";
+
+/// #5078 AC2 — Jeff's one root step after a land that first ships a page (Kade 16:45): the
+/// account's installer is its own (Chorus cannot replace it), so an older one installs the
+/// binary and ignores the page. Exact and idempotent; the deploy names it when it is needed.
+pub fn installer_upgrade_command(product: &str) -> String {
+    format!("bash ~/CascadeProjects/chorus/platform/scripts/install-product-installer {product}")
 }
 
 /// Read a release. A binary name that is a path, or any missing field, is refused. Pure.
@@ -59,7 +73,8 @@ pub fn parse_release(text: &str) -> R<Release> {
         return Err(format!("the release's binary '{binary}' is not a plain file name"));
     }
     let card = need("card")?.parse().map_err(|_| "the release's card is not a number".to_string())?;
-    Ok(Release { binary, cdhash: need("cdhash")?.to_string(), commit: need("commit")?.to_string(), card })
+    let page = receipt_field(text, "page").filter(|v| !v.is_empty()).map(str::to_string);
+    Ok(Release { binary, cdhash: need("cdhash")?.to_string(), commit: need("commit")?.to_string(), card, page })
 }
 
 /// A release id that sorts by time and names its commit.
@@ -104,26 +119,47 @@ pub fn pending(root: &str) -> Vec<String> {
     ids
 }
 
-/// Chorus's side, step 1 — drop the release: the binary, then the manifest that marks it
-/// whole. Answered releases are cleared from inbox/ first (Chorus owns those files).
+/// Chorus's side, step 1 — drop the release: the binary (and the page's tar, #5078), then the
+/// manifest that marks it whole. Answered releases are cleared from inbox/ first (Chorus owns those files).
 pub fn stage_release(root: &str, id: &str, src_binary: &str, r: &Release) -> R<()> {
+    stage_release_with_page(root, id, src_binary, None, r)
+}
+
+pub fn stage_release_with_page(root: &str, id: &str, src_binary: &str, page_tar: Option<&str>, r: &Release) -> R<()> {
     let inbox = dir(root, INBOX);
     if !inbox.is_dir() {
         return Err(format!("{} does not exist: the product's account is not set up (its one root step)", inbox.display()));
     }
     for e in fs::read_dir(&inbox).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if let Some(old) = name.strip_suffix(".tsv").or_else(|| name.strip_suffix(".bin")) {
+        if let Some(old) = name.strip_suffix(".tsv").or_else(|| name.strip_suffix(".bin")).or_else(|| name.strip_suffix(".page.tar")) {
             if has_receipt(root, old) { let _ = fs::remove_file(e.path()); }
         }
     }
     let bytes = fs::read(src_binary).map_err(|e| format!("read {src_binary}: {e}"))?;
     write_whole(&inbox_file(root, id, "bin"), &bytes, 0o755)?;
+    if let Some(tar) = page_tar {
+        let page = fs::read(tar).map_err(|e| format!("read {tar}: {e}"))?;
+        write_whole(&inbox_file(root, id, "page.tar"), &page, 0o644)?;
+    }
     write_whole(&inbox_file(root, id, "tsv"), release_tsv(r).as_bytes(), 0o644)
 }
 
+/// #5078 AC2 — a release that shipped a page is green only when the receipt names the same page
+/// digest. A receipt with none came from an installer older than the page (Kade 16:45): refused
+/// by name, with the one command that upgrades it, never a silent wait.
+pub fn page_verdict(receipt: &str, want_page: Option<&str>, product: &str) -> R<()> {
+    let Some(want) = want_page else { return Ok(()) };
+    match receipt_field(receipt, "page") {
+        Some(got) if got == want => Ok(()),
+        Some(got) => Err(format!("the installer unpacked page {got}, the release shipped {want}")),
+        None => Err(format!("the binary is installed but the page is not: the account's product-installer predates pages (#5078). Jeff's one root step, then retry the land: {}",
+            installer_upgrade_command(product))),
+    }
+}
+
 /// Chorus's side, step 3 — wait for the installer's answer. Ok(receipt) only for a verified install.
-pub fn wait_receipt(root: &str, id: &str, want_cdhash: &str, account_uid: u32, timeout: Duration) -> R<String> {
+pub fn wait_receipt(root: &str, id: &str, want_cdhash: &str, want_page: Option<String>, product: &str, account_uid: u32, timeout: Duration) -> R<String> {
     let t = Instant::now();
     loop {
         if let Ok(why) = fs::read_to_string(receipt_path(root, id, "refused")) {
@@ -132,6 +168,7 @@ pub fn wait_receipt(root: &str, id: &str, want_cdhash: &str, account_uid: u32, t
         let ok = receipt_path(root, id, "installed");
         if let (Ok(text), Ok(meta)) = (fs::read_to_string(&ok), fs::metadata(&ok)) {
             receipt_verdict(&text, meta.uid(), account_uid, want_cdhash)?;
+            page_verdict(&text, want_page.as_deref(), product)?;
             return Ok(text);
         }
         if t.elapsed() >= timeout {
@@ -149,11 +186,166 @@ pub fn install_timeout() -> Duration {
 /// The whole of Chorus's side: check the root is the product's own account, drop the
 /// bundled binary as a release, wait for the verified receipt. Returns (release id, receipt).
 pub fn ship_release(root: &str, product: &str, src_binary: &str, r: &Release, timeout: Duration) -> R<(String, String)> {
+    ship_release_with_page(root, product, src_binary, None, r, timeout)
+}
+
+/// #5078 AC2 — the same, with the product's page tar beside the binary (`r.page` its digest).
+pub fn ship_release_with_page(root: &str, product: &str, src_binary: &str, page_tar: Option<&str>, r: &Release, timeout: Duration) -> R<(String, String)> {
     let account_uid = check_account(root, product)?;
     let id = release_id(&r.commit);
-    stage_release(root, &id, src_binary, r)?;
-    let receipt = wait_receipt(root, &id, &r.cdhash, account_uid, timeout)?;
+    stage_release_with_page(root, &id, src_binary, page_tar, r)?;
+    let receipt = wait_receipt(root, &id, &r.cdhash, r.page.clone(), product, account_uid, timeout)?;
     Ok((id, receipt))
+}
+
+/// #5078 AC2 — the product's built page as one tar of web/dist's contents, and its sha256:
+/// what the release ships and the receipt must name. None when the product has no page.
+pub fn page_tarball(werk_s: &str, out_dir: &str) -> R<Option<(String, String)>> {
+    let Some(dist) = crate::product_env::product_page(werk_s) else { return Ok(None) };
+    if !Path::new(&dist).is_dir() {
+        return Err(format!("{dist} is absent: werk-build builds web/dist before the deploy"));
+    }
+    fs::create_dir_all(out_dir).map_err(|e| format!("mkdir {out_dir}: {e}"))?;
+    let tar = format!("{}/page.tar", out_dir.trim_end_matches('/'));
+    let ok = std::process::Command::new("/usr/bin/tar").args(["-cf", &tar, "-C", &dist, "."]).status()
+        .map(|s| s.success()).unwrap_or(false);
+    if !ok { return Err(format!("could not tar {dist}")); }
+    let digest = crate::file_sha256(&tar).ok_or_else(|| format!("could not hash {tar}"))?;
+    Ok(Some((tar, digest)))
+}
+
+// ---- #5078 AC2 — the public route, from the model, into the tunnel's ingress ----
+
+/// The route a product's model declares: public.host, public.path, and the port of server.bind
+/// (no port key of its own to drift), read from the generated api/src/model.rs SETTINGS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicRoute { pub host: String, pub path: String, pub port: u16 }
+
+pub fn model_route(werk_s: &str) -> R<Option<PublicRoute>> {
+    // no generated model: no route declared (the account and bundle checks refuse what cannot ship)
+    let Some(set) = crate::product_env::generated_settings(werk_s)? else { return Ok(None) };
+    let get = |k: &str| set.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    let (Some(host), Some(path)) = (get("public.host"), get("public.path")) else { return Ok(None) };
+    let bind = get("server.bind").ok_or("the model declares a public route but no server.bind")?;
+    let port = bind.rsplit(':').next().and_then(|p| p.parse().ok()).ok_or_else(|| format!("server.bind '{bind}' names no port"))?;
+    if !path.starts_with('/') || path.len() < 2 || path.contains(['(', ')', '*', '$', '^', ' ']) {
+        return Err(format!("public.path '{path}' is not a plain /<prefix>"));
+    }
+    Ok(Some(PublicRoute { host, path, port }))
+}
+
+/// Refuse a route whose port another chorus product binds (Kade 16:14: :3393 was principles-api,
+/// so the row would have routed the diary to principles). `taken` are the chorus model's
+/// server.bind ports; an empty list means the chorus model was not read, which fails, never passes.
+pub fn route_port_refused(route: &PublicRoute, taken: &[u16]) -> Option<String> {
+    if taken.is_empty() { return Some("the chorus model's server.bind ports were not read: no chorus checkout".into()); }
+    taken.contains(&route.port).then(|| format!("port {} is another chorus product's server.bind", route.port))
+}
+
+/// Every server.bind port the chorus model at `chorus_root` gives its own products.
+pub fn chorus_ports(chorus_root: &str) -> Vec<u16> {
+    let o = std::process::Command::new("git").args(["-C", chorus_root, "grep", "-h", "-E", "propertyKey \"server.bind\" ; chorus:propertyValue", "--", "*.ttl"]).output();
+    let text = o.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let mut ports: Vec<u16> = text.lines().filter_map(|l| l.split("propertyValue \"").nth(1)?.split('"').next()?.rsplit(':').next()?.parse().ok()).collect();
+    ports.sort(); ports.dedup();
+    ports
+}
+
+/// The tunnel's ingress rule for a route. Pure.
+pub fn ingress_rule(r: &PublicRoute, product: &str) -> String {
+    format!("  # chorus #5078 — {host}{path} IS {product}, from its model (public.host, public.path, server.bind).\n  \
+             # Generated by werk-deploy; precedes the bare {host} rule — first match wins.\n  \
+             - hostname: {host}\n    path: ^{path}(/.*)?$\n    service: http://127.0.0.1:{port}\n",
+            host = r.host, path = r.path, port = r.port)
+}
+
+/// The config with the route's rule in place: None when it is already there (nothing to change,
+/// so the tunnel is not restarted). The rule goes before the first rule for the same host (path
+/// rules before the bare host), or before the final catch-all. Err when there is no ingress list. Pure.
+pub fn with_ingress(config: &str, r: &PublicRoute, product: &str) -> R<Option<String>> {
+    let want = format!("- hostname: {}\n    path: ^{}(/.*)?$\n    service: http://127.0.0.1:{}", r.host, r.path, r.port);
+    if config.contains(&want) { return Ok(None); }
+    let lines: Vec<&str> = config.lines().collect();
+    let start = lines.iter().position(|l| l.trim_end() == "ingress:").ok_or("the tunnel config has no ingress: list")?;
+    let same = format!("- hostname: {}", r.host);
+    // a stale rule for the same host and path (an old port) is replaced, not stacked
+    let path_line = format!("path: ^{}(/.*)?$", r.path);
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if i > start && lines[i].trim() == same && lines.get(i + 1).is_some_and(|l| l.trim() == path_line) {
+            i += 3; // hostname, path, service of the stale rule
+            // and the generated comment that headed it, so a replace never stacks comments
+            while out.last().is_some_and(|l| l.trim_start().starts_with("# chorus #5078") || l.trim_start().starts_with("# Generated by werk-deploy")) { out.pop(); }
+            continue;
+        }
+        out.push(lines[i].to_string());
+        i += 1;
+    }
+    let at = out.iter().enumerate().skip(start + 1)
+        .find(|(_, l)| l.trim() == same || l.trim() == "- service: http_status:404")
+        .map(|(n, _)| n).ok_or("the ingress list has no rule for the host and no catch-all")?;
+    // keep a comment block that heads the found rule above the new rule
+    let mut at = at;
+    while at > start + 1 && out[at - 1].trim_start().starts_with('#') { at -= 1; }
+    let mut text = out[..at].join("\n");
+    text.push('\n');
+    text.push_str(&ingress_rule(r, product));
+    text.push_str(&out[at..].join("\n"));
+    if config.ends_with('\n') { text.push('\n'); }
+    Ok(Some(text))
+}
+
+/// The binary the live tunnel runs (Jeff's com.cloudflare.tunnel).
+pub const CLOUDFLARED: &str = "/opt/homebrew/bin/cloudflared";
+
+/// What applying a route does to the outside world: check a written config, restart the tunnel,
+/// and ask whether the public pages answer. Real ones in `tunnel_ops`; the tests count them.
+pub struct TunnelOps<'a> {
+    pub validate: &'a dyn Fn(&str) -> bool,
+    pub reload: &'a dyn Fn() -> bool,
+    pub answers: &'a dyn Fn() -> Option<String>,
+}
+
+/// #5078 AC2 (Kade 16:54) — put the route's rule into the tunnel config at `config_path`:
+/// equal -> no write, no reload; absent or different -> write (the old kept as `.prev`), validate,
+/// reload once, and check the public pages; any failure restores `.prev`, reloads once more and
+/// refuses loudly. Returns what it did.
+pub fn apply_ingress(config_path: &str, r: &PublicRoute, product: &str, ops: &TunnelOps) -> R<String> {
+    let old = fs::read_to_string(config_path).map_err(|e| format!("read the tunnel config {config_path}: {e}"))?;
+    let Some(new) = with_ingress(&old, r, product)? else { return Ok("ingress unchanged (no write, no reload)".into()) };
+    let prev = format!("{config_path}.prev");
+    fs::write(&prev, &old).map_err(|e| format!("keep {prev}: {e}"))?;
+    fs::write(config_path, &new).map_err(|e| format!("write {config_path}: {e}"))?;
+    let restore = |why: String| -> String {
+        if let Err(e) = fs::write(config_path, &old) {
+            return format!("{why}; the previous config could NOT be restored ({e}): it is kept at {prev}");
+        }
+        let back = (ops.reload)();
+        format!("{why}; the previous config is restored and the tunnel {}", if back { "reloaded" } else { "did NOT reload" })
+    };
+    if !(ops.validate)(config_path) { return Err(restore("the new ingress did not validate".into())); }
+    if !(ops.reload)() { return Err(restore("the tunnel did not restart".into())); }
+    if let Some(down) = (ops.answers)() { return Err(restore(format!("after the reload {down} did not answer"))); }
+    Ok(format!("ingress {}{} -> :{} written, tunnel reloaded, public pages answer", r.host, r.path, r.port))
+}
+
+/// The real tunnel: `cloudflared tunnel ingress validate`, `launchctl kickstart -k` of Jeff's
+/// com.cloudflare.tunnel, and the public pages that must answer after (/, /go, the route).
+pub fn tunnel_answers(r: &PublicRoute) -> Option<String> {
+    let urls = ["https://lightlifeurbangardens.com/".to_string(), "https://lightlifeurbangardens.com/go/approvals".to_string(),
+                format!("https://{}{}/", r.host, r.path)];
+    for u in urls {
+        let t = Instant::now();
+        loop {
+            let code = std::process::Command::new("/usr/bin/curl").args(["-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "10", &u]).output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+            if code.starts_with('2') || code.starts_with('3') || code == "401" { break; }
+            if t.elapsed() > Duration::from_secs(60) { return Some(format!("{u} ({code})")); }
+            sleep(Duration::from_secs(2));
+        }
+    }
+    None
 }
 
 /// #4522 AC13 — deploy-prod for a target repo's card: the commit's bundled product, shipped
@@ -171,8 +363,42 @@ pub(crate) fn deploy_product_prod(home: &Path, werk_s: &str, role: &str, card: u
             .map(|h| h.trim().to_string()).map_err(|e| die("no-commit", e))?,
     };
     let root = product_root(product);
-    let r = Release { binary: name.clone(), cdhash: cdhash.clone(), commit: commit.clone(), card };
-    let (id, _) = ship_release(&root, product, &binary, &r, install_timeout()).map_err(|e| die("product-install-refused", e))?;
+    // Kade 16:57 — the account is checked first: a deploy into an account not set up is refused
+    // as that (#4522 AC13), before any page or route check can speak for it
+    check_account(&root, product).map_err(|e| die("product-install-refused", e))?;
+    // #5078 AC2 — the built page rides the release beside the binary
+    let page = page_tarball(werk_s, &format!("{werk_s}/target/release-page")).map_err(|e| die("page-missing", e))?;
+    let r = Release { binary: name.clone(), cdhash: cdhash.clone(), commit: commit.clone(), card, page: page.as_ref().map(|p| p.1.clone()) };
+    // #5078 AC2 — the route is checked before anything ships: a taken port or no chorus checkout refuses
+    let route = model_route(werk_s).map_err(|e| die("route-invalid", e))?;
+    if let Some(rt) = &route {
+        if let Some(why) = route_port_refused(rt, &chorus_ports(&home.to_string_lossy())) { return Err(die("route-port-refused", why)); }
+    }
+    // the tunnel's own preconditions too, so a deploy never installs and then finds it cannot route
+    let config = format!("{}/.cloudflared/config.yml", std::env::var("HOME").unwrap_or_default());
+    if route.is_some() {
+        // Kade 16:57 — the land's PATH has no /opt/homebrew/bin: the tunnel's own binary, by path,
+        // and a missing one is its own refusal, never read as "the config did not validate"
+        if !Path::new(CLOUDFLARED).is_file() {
+            return Err(die("cloudflared-missing", format!("{CLOUDFLARED} is absent, so {name}'s route cannot be validated")));
+        }
+        let old = fs::read_to_string(&config).map_err(|e| die("ingress-refused", format!("read the tunnel config {config}: {e}")))?;
+        with_ingress(&old, route.as_ref().unwrap(), product).map_err(|e| die("ingress-refused", e))?;
+    }
+    let (id, _) = ship_release_with_page(&root, product, &binary, page.as_ref().map(|p| p.0.as_str()), &r, install_timeout())
+        .map_err(|e| die("product-install-refused", e))?;
+    let ingress = match &route {
+        Some(rt) => {
+            let uid = String::from_utf8_lossy(&std::process::Command::new("/usr/bin/id").arg("-u").output().map(|o| o.stdout).unwrap_or_default()).trim().to_string();
+            let validate = |p: &str| std::process::Command::new(CLOUDFLARED).args(["tunnel", "--config", p, "ingress", "validate"]).status().map(|s| s.success()).unwrap_or(false);
+            let reload = || std::process::Command::new("/bin/launchctl").args(["kickstart", "-k", &format!("gui/{uid}/com.cloudflare.tunnel")]).status().map(|s| s.success()).unwrap_or(false);
+            let answers = || tunnel_answers(rt);
+            apply_ingress(&config, rt, product, &TunnelOps { validate: &validate, reload: &reload, answers: &answers })
+                .map_err(|e| die("ingress-refused", format!("{name} is installed (release {id}) but its public route is not: {e}")))?
+        }
+        None => "no public route declared".into(),
+    };
+    crate::emit_spine(home, "deploy.ingress", role, card, trace, &[("product", product), ("ingress", &ingress)]);
     // #5065 AC8 — the Deployment row borg-verify-in-prod reads, from the verified receipt's
     // cdhash (the product's bin/ is its own account's: no chorus account can codesign it).
     // A row that cannot be written fails the deploy (Borg Queen 16:54): a land must never
@@ -228,19 +454,30 @@ fn install_one(inst: &Installer, id: &str) -> R<String> {
     if got != r.cdhash {
         return Err(format!("cdhash mismatch: the release names {}, its binary is {got}", r.cdhash));
     }
+    // #5078 AC2 — the page, checked and unpacked beside the live one before anything is swapped
+    let page = match &r.page {
+        Some(want) => Some(unpack_page(root, id, want)?),
+        None => None,
+    };
     let bin = dir(root, BIN);
     let live = bin.join(&r.binary);
     let prev = bin.join(format!("{}.prev", r.binary));
     let bytes = fs::read(&src).map_err(|e| format!("read {}: {e}", src.display()))?;
+    // the page goes live first (swap_page undoes itself on failure), so a page that cannot be put
+    // live refuses before the binary is touched; a binary that cannot be written puts the page back
+    let swapped_page = match &page { Some(new) => Some(swap_page(root, new)?), None => None };
     let had_prev = live.exists();
-    if had_prev { fs::rename(&live, &prev).map_err(|e| format!("keep previous: {e}"))?; }
-    if let Err(e) = write_whole(&live, &bytes, 0o755) {
-        if had_prev { let _ = fs::rename(&prev, &live); }
+    let kept = if had_prev { fs::rename(&live, &prev).map_err(|e| format!("keep previous: {e}")) } else { Ok(()) };
+    if let Err(e) = kept.and_then(|_| write_whole(&live, &bytes, 0o755)) {
+        if had_prev && !live.exists() { let _ = fs::rename(&prev, &live); }
+        if let Some(had_old) = swapped_page { unswap_page(root, had_old); }
         return Err(e);
     }
     if run_ok(&inst.restart) && healthy(inst) {
-        return Ok(format!("cdhash\t{}\nbinary\t{}\ncommit\t{}\ncard\t{}\n", r.cdhash, r.binary, r.commit, r.card));
+        let page_line = r.page.as_ref().map(|p| format!("page\t{p}\n")).unwrap_or_default();
+        return Ok(format!("cdhash\t{}\nbinary\t{}\ncommit\t{}\ncard\t{}\n{page_line}", r.cdhash, r.binary, r.commit, r.card));
     }
+    if let Some(had_old) = swapped_page { unswap_page(root, had_old); }
     let back = if had_prev {
         let _ = fs::rename(&prev, &live);
         let up = run_ok(&inst.restart) && healthy(inst);
@@ -250,6 +487,59 @@ fn install_one(inst: &Installer, id: &str) -> R<String> {
         "no previous binary to roll back to".to_string()
     };
     Err(format!("{} after restart did not pass its health check within {:?}; {back}", r.binary, inst.health_timeout))
+}
+
+/// #5078 AC2 — check `<id>.page.tar` against the release's digest and unpack it into a fresh
+/// `<root>/web.new`. Returns that folder; nothing live is touched yet.
+fn unpack_page(root: &str, id: &str, want: &str) -> R<PathBuf> {
+    let tar = inbox_file(root, id, "page.tar");
+    let got = crate::file_sha256(&tar.to_string_lossy()).ok_or_else(|| format!("the release names page {want} but {} is missing", tar.display()))?;
+    if got != want {
+        return Err(format!("page digest mismatch: the release names {want}, its tar is {got}"));
+    }
+    // Kade 16:49 — a page is plain files and folders: any link or device entry is refused
+    // before anything is unpacked (bsdtar already refuses `..` and absolute paths)
+    let listing = std::process::Command::new("/usr/bin/tar").arg("-tvf").arg(&tar).output()
+        .map_err(|e| format!("list {}: {e}", tar.display()))?;
+    if !listing.status.success() { return Err(format!("could not list {}", tar.display())); }
+    if let Some(bad) = page_entry_refused(&String::from_utf8_lossy(&listing.stdout)) {
+        return Err(format!("the page holds an entry that is not a plain file or folder: {bad}"));
+    }
+    let new = dir(root, &format!("{WEB}.new"));
+    let _ = fs::remove_dir_all(&new);
+    fs::create_dir_all(&new).map_err(|e| format!("mkdir {}: {e}", new.display()))?;
+    let ok = std::process::Command::new("/usr/bin/tar").arg("-xf").arg(&tar).arg("--no-same-owner").arg("-C").arg(&new).status()
+        .map(|s| s.success()).unwrap_or(false);
+    if !ok { let _ = fs::remove_dir_all(&new); return Err(format!("could not unpack {}", tar.display())); }
+    Ok(new)
+}
+
+/// The first `tar -tv` line whose entry is not a plain file (`-`) or folder (`d`), or that names
+/// a link target (` -> `, ` link to `). None: every entry may be unpacked. Pure.
+pub fn page_entry_refused(listing: &str) -> Option<String> {
+    listing.lines().map(str::trim).filter(|l| !l.is_empty())
+        .find(|l| !(l.starts_with('-') || l.starts_with('d')) || l.contains(" -> ") || l.contains(" link to "))
+        .map(String::from)
+}
+
+/// Put the unpacked page live: `web` -> `web.prev`, `web.new` -> `web`. Returns whether an old
+/// page was kept (for unswap_page).
+fn swap_page(root: &str, new: &Path) -> R<bool> {
+    let (live, prev) = (dir(root, WEB), dir(root, &format!("{WEB}.prev")));
+    let had_old = live.exists();
+    if had_old {
+        let _ = fs::remove_dir_all(&prev);
+        fs::rename(&live, &prev).map_err(|e| format!("keep previous page: {e}"))?;
+    }
+    fs::rename(new, &live).map_err(|e| { if had_old { let _ = fs::rename(&prev, &live); } format!("put the page live: {e}") })?;
+    Ok(had_old)
+}
+
+/// Undo swap_page after a failed health check.
+fn unswap_page(root: &str, had_old: bool) {
+    let (live, prev) = (dir(root, WEB), dir(root, &format!("{WEB}.prev")));
+    let _ = fs::remove_dir_all(&live);
+    if had_old { let _ = fs::rename(&prev, &live); }
 }
 
 /// One run of the installer: every pending release in order, each answered with a receipt.
@@ -275,7 +565,7 @@ mod tests {
     use super::*;
 
     fn rel() -> Release {
-        Release { binary: "wine-diary-api".into(), cdhash: "abc".into(), commit: "0123456789abcdef".into(), card: 4522 }
+        Release { binary: "wine-diary-api".into(), cdhash: "abc".into(), commit: "0123456789abcdef".into(), card: 4522, page: None }
     }
 
     /// The files under `d` (recursively).

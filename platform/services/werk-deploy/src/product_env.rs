@@ -93,20 +93,79 @@ pub fn settings_prefix(product: &str) -> String {
     format!("{}_", product.to_uppercase().replace('-', "_"))
 }
 
-/// The demo's environment: its port, an embedded store and spine inside the demo dir,
-/// events that go nowhere, and HOME = the demo dir (Kade 10:35: an API default that reads
-/// `$HOME/...` must land in the scratch dir, never the real home beside the live diary). Pure.
-pub fn product_env(product: &str, port: u16, demo_dir: &str) -> Vec<(String, String)> {
+/// #5078 AC1 — the product's built page, when the repo has one (`web/package.json`: werk-build
+/// builds it into `web/dist`): the folder the demo API serves at /<product>/. None: no page.
+pub fn product_page(werk_root: &str) -> Option<String> {
+    let w = Path::new(werk_root).join("web");
+    w.join("package.json").is_file().then(|| w.join("dist").to_string_lossy().into_owned())
+}
+
+/// The demo's environment: its port, an embedded store, spine and photo bytes inside the demo
+/// dir, the werk's built page when it has one (#5078), events that go nowhere, and HOME = the
+/// demo dir (Kade 10:35: an API default that reads `$HOME/...` must land in the scratch dir,
+/// never the real home beside the live diary). Pure.
+pub fn product_env(product: &str, port: u16, demo_dir: &str, page: Option<&str>) -> Vec<(String, String)> {
     let p = settings_prefix(product);
-    vec![
+    let mut env = vec![
         (format!("{p}SERVER_BIND"), format!("0.0.0.0:{port}")),
         (format!("{p}STORE_KIND"), "embedded".into()),
         (format!("{p}STORE_PATH"), format!("{demo_dir}/store")),
         (format!("{p}SPINE_PATH"), format!("{demo_dir}/spine.log")),
+        (format!("{p}SERVER_BYTES_DIR"), format!("{demo_dir}/bytes")),
         (format!("{p}EVENTS_COMMAND"), "/usr/bin/true".into()),
         ("HOME".into(), demo_dir.into()),
         ("PATH".into(), "/usr/bin:/bin".into()),
-    ]
+    ];
+    if let Some(dir) = page {
+        env.push((format!("{p}SERVER_STATIC_DIR"), dir.into()));
+    }
+    env
+}
+
+/// #5078 AC1 (Kade 16:42) — the path settings the product's model declares (store.path,
+/// server.bytes_dir, server.static_dir). Each one the demo env does not override falls back to
+/// the model's value: a prod folder. Read from what the generator already wrote, the committed
+/// api/src/model.rs `SETTINGS` (one `("key", "default")` line each; Kade 16:43: no second TTL
+/// parser to drift). No generated model.rs: every path setting is required (fail closed).
+pub const PATH_SETTINGS: [&str; 3] = ["store.path", "server.bytes_dir", "server.static_dir"];
+pub fn model_path_settings(werk_root: &str) -> Result<Vec<String>, String> {
+    Ok(match generated_settings(werk_root)? {
+        None => PATH_SETTINGS.iter().map(|s| s.to_string()).collect(),
+        Some(set) => PATH_SETTINGS.iter().filter(|k| set.iter().any(|(n, _)| n == *k)).map(|s| s.to_string()).collect(),
+    })
+}
+
+/// The one reader of the generated api/src/model.rs `SETTINGS` block: its `("key", "value")`
+/// lines. Ok(None): no generated model. Err: a model.rs whose SETTINGS block is not found
+/// (a format change fails closed, never reads as "nothing declared").
+pub fn generated_settings(werk_root: &str) -> Result<Option<Vec<(String, String)>>, String> {
+    let Ok(model) = fs::read_to_string(Path::new(werk_root).join("api/src/model.rs")) else { return Ok(None) };
+    let block = model.split("pub const SETTINGS").nth(1).and_then(|s| s.split("];").next())
+        .ok_or("api/src/model.rs has no `pub const SETTINGS` block to read the model's settings from")?;
+    Ok(Some(block.lines().filter_map(|l| {
+        let r = l.trim().strip_prefix("(\"")?;
+        let (k, r) = r.split_once("\", \"")?;
+        Some((k.to_string(), r.split('"').next()?.to_string()))
+    }).collect()))
+}
+
+/// #5078 AC1 — what an API demo env must carry: every path setting the model declares
+/// (`declared`, from model_path_settings), since an absent one falls back to the model's prod
+/// folder. With a page, its built folder must exist too (the API refuses to start without it).
+/// Some(reason) refuses, naming the key.
+pub fn demo_env_missing(env: &[(String, String)], product: &str, page: Option<&str>, declared: &[String]) -> Option<String> {
+    let p = settings_prefix(product);
+    for k in declared {
+        let var = format!("{p}{}", k.to_uppercase().replace('.', "_"));
+        if !env.iter().any(|(n, v)| *n == var && !v.is_empty()) {
+            let hint = if k == "server.static_dir" && page.is_none() { " (the model declares a page, but the werk has no web/package.json)" } else { "" };
+            return Some(format!("{var} is not set, so the API would fall back to the model's {k}, a prod folder{hint}"));
+        }
+    }
+    match page {
+        Some(dir) if !Path::new(dir).is_dir() => Some(format!("the page {dir} is absent: werk-build builds web/dist before the demo")),
+        _ => None,
+    }
 }
 
 /// The live surfaces a product demo must never be handed: the live product's own data
@@ -213,9 +272,11 @@ pub fn product_env_up(role: &str, werk_root: &str, canonical_root: &str, product
     let _ = fs::remove_dir_all(format!("{demo_dir}/store")); // a demo starts from an empty store
     fs::create_dir_all(&demo_dir).map_err(|e| format!("product demo: mkdir {demo_dir}: {e}"))?;
     let home = std::env::var("HOME").unwrap_or_default();
-    let env = product_env(product, port, &demo_dir);
-    if let Some(leak) = product_env_leak(&env, product) {
-        return Err(format!("product demo: refusing to start {product} — {leak}"));
+    let page = product_page(werk_root);
+    let env = product_env(product, port, &demo_dir, page.as_deref());
+    let declared = model_path_settings(werk_root).map_err(|e| format!("product demo: refusing to start {product} — {e}"))?;
+    if let Some(why) = demo_env_missing(&env, product, page.as_deref(), &declared).or_else(|| product_env_leak(&env, product)) {
+        return Err(format!("product demo: refusing to start {product} — {why}"));
     }
     // #5065 AC5 — the demo's people come from the product repo's seed, before the API starts
     let seeded = seed_demo(&binary, werk_root, &env)?;
@@ -338,7 +399,7 @@ mod tests {
 
     #[test]
     fn the_product_demo_reads_only_its_own_scratch_store_and_port() {
-        let env = product_env("wine-diary", 3511, "/w/silas-4522/target/demo");
+        let env = product_env("wine-diary", 3511, "/w/silas-4522/target/demo", None);
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
         assert_eq!(get("WINE_DIARY_SERVER_BIND"), "0.0.0.0:3511");
         assert_eq!(get("WINE_DIARY_STORE_KIND"), "embedded");
@@ -346,6 +407,87 @@ mod tests {
         assert_eq!(get("WINE_DIARY_EVENTS_COMMAND"), "/usr/bin/true");
         assert_eq!(get("HOME"), "/w/silas-4522/target/demo", "HOME is the scratch dir, never the real home");
         assert_eq!(product_env_leak(&env, "wine-diary"), None);
+    }
+
+    fn all() -> Vec<String> { PATH_SETTINGS.iter().map(|s| s.to_string()).collect() }
+
+    /// #5078 AC1 — the path settings are read from the generated model.rs SETTINGS; with no
+    /// generated model, all are required (fail closed)
+    #[test]
+    fn the_model_s_declared_path_settings_are_read_from_the_generated_settings_5078() {
+        let w = werk("model", false, false);
+        assert_eq!(model_path_settings(w.to_str().unwrap()).unwrap(), all(), "no model.rs: every path setting is required");
+        fs::create_dir_all(w.join("api/src")).unwrap();
+        fs::write(w.join("api/src/model.rs"), "pub const SETTINGS: &[(&str, &str)] = &[\n    (\"server.bind\", \"127.0.0.1:3510\"),\n    (\"server.static_dir\", \"/Users/x/web\"),\n    (\"store.path\", \"/Users/x/store\"),\n];\npub const OTHER: &str = \"(\\\"server.bytes_dir\\\",\";\n").unwrap();
+        assert_eq!(model_path_settings(w.to_str().unwrap()).unwrap(), vec!["store.path".to_string(), "server.static_dir".to_string()],
+            "only SETTINGS lines count, not a key mentioned elsewhere");
+        // NEGATIVE PROOF (gate-code 17:1x): a model.rs with no SETTINGS block refuses, never "nothing declared"
+        fs::write(w.join("api/src/model.rs"), "pub const SETTING: &[(&str, &str)] = &[];\n").unwrap();
+        assert!(model_path_settings(w.to_str().unwrap()).unwrap_err().contains("no `pub const SETTINGS`"));
+        let _ = fs::remove_dir_all(&w);
+    }
+
+    fn werk(tag: &str, page: bool, built: bool) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("wd-5078-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        if page { fs::create_dir_all(d.join("web")).unwrap(); fs::write(d.join("web/package.json"), "{}").unwrap(); }
+        if built { fs::create_dir_all(d.join("web/dist")).unwrap(); }
+        d
+    }
+
+    /// #5078 AC1 — a web product's demo serves the werk's built page and keeps photo bytes in
+    /// the demo dir; a page-less product gets no page and is not refused for lacking one.
+    #[test]
+    fn the_demo_serves_the_werk_page_and_keeps_bytes_in_the_demo_dir_5078() {
+        let w = werk("page", true, true);
+        let (root, demo) = (w.to_str().unwrap(), format!("{}/target/demo", w.display()));
+        let page = product_page(root);
+        assert_eq!(page.as_deref(), Some(format!("{root}/web/dist").as_str()));
+        let env = product_env("wine-diary", 3511, &demo, page.as_deref());
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(get("WINE_DIARY_SERVER_STATIC_DIR"), Some(format!("{root}/web/dist")));
+        assert_eq!(get("WINE_DIARY_SERVER_BYTES_DIR"), Some(format!("{demo}/bytes")));
+        assert_eq!(demo_env_missing(&env, "wine-diary", page.as_deref(), &all()), None);
+        assert_eq!(product_env_leak(&env, "wine-diary"), None);
+
+        let bare = werk("bare", false, false);
+        let page = product_page(bare.to_str().unwrap());
+        assert_eq!(page, None, "no web/ -> no page");
+        let env = product_env("pulse", 3511, "/w/target/demo", None);
+        assert!(!env.iter().any(|(k, _)| k == "PULSE_SERVER_STATIC_DIR"), "a page-less product gets no static_dir");
+        let no_page = vec!["store.path".to_string(), "server.bytes_dir".to_string()];
+        assert_eq!(demo_env_missing(&env, "pulse", None, &no_page), None, "a page-less model's demo is not refused for lacking a page");
+        let _ = (fs::remove_dir_all(&w), fs::remove_dir_all(&bare));
+    }
+
+    /// NEGATIVE PROOF (#5078 AC1): an absent key is refused by name (the API would fall back to
+    /// the model's prod folder), a prod bytes path is refused as a live surface, and a page
+    /// whose web/dist was never built is refused before the API would exit 2.
+    #[test]
+    fn negative_proof_missing_prod_or_unbuilt_demo_dirs_are_refused_5078() {
+        let w = werk("np", true, true);
+        let page = product_page(w.to_str().unwrap());
+        let env = product_env("wine-diary", 3511, "/w/target/demo", page.as_deref());
+        for key in ["WINE_DIARY_SERVER_BYTES_DIR", "WINE_DIARY_SERVER_STATIC_DIR", "WINE_DIARY_STORE_PATH"] {
+            let without: Vec<_> = env.iter().filter(|(k, _)| k != key).cloned().collect();
+            let why = demo_env_missing(&without, "wine-diary", page.as_deref(), &all()).unwrap_or_default();
+            assert!(why.contains(key), "{key} left out must be refused by name: {why:?}");
+            // gate-quality 17:1x — set but empty is the same fall-back to prod, refused too
+            let empty: Vec<_> = env.iter().map(|(k, v)| if k == key { (k.clone(), String::new()) } else { (k.clone(), v.clone()) }).collect();
+            assert!(demo_env_missing(&empty, "wine-diary", page.as_deref(), &all()).unwrap_or_default().contains(key), "{key} empty must be refused");
+        }
+        // Kade 16:42 — the model declares a page but the werk has none: no STATIC_DIR is set, refused
+        let env_np = product_env("wine-diary", 3511, "/w/target/demo", None);
+        let why = demo_env_missing(&env_np, "wine-diary", None, &all()).unwrap_or_default();
+        assert!(why.contains("WINE_DIARY_SERVER_STATIC_DIR") && why.contains("no web/package.json"), "{why}");
+        let prod: Vec<_> = env.iter().map(|(k, v)| if k == "WINE_DIARY_SERVER_BYTES_DIR" { (k.clone(), "/Users/wine-diary/data/bytes".into()) } else { (k.clone(), v.clone()) }).collect();
+        assert!(product_env_leak(&prod, "wine-diary").unwrap_or_default().contains("/Users/wine-diary/"), "a prod bytes path is a live surface");
+        let unbuilt = werk("unbuilt", true, false);
+        let page = product_page(unbuilt.to_str().unwrap());
+        let env = product_env("wine-diary", 3511, "/w/target/demo", page.as_deref());
+        assert!(demo_env_missing(&env, "wine-diary", page.as_deref(), &all()).unwrap_or_default().contains("web/dist"), "an unbuilt page is refused by name");
+        let _ = (fs::remove_dir_all(&w), fs::remove_dir_all(&unbuilt));
     }
 
     #[test]
@@ -379,7 +521,7 @@ mod tests {
 
     #[test]
     fn the_plist_runs_the_bundled_binary_with_its_env_and_no_keepalive() {
-        let env = product_env("wine-diary", 3511, "/w/target/demo");
+        let env = product_env("wine-diary", 3511, "/w/target/demo", None);
         let p = product_plist("com.chorus.product-wine-diary.werk.silas", "/w/target/bundles/c/product/wine-diary-api", "/w/target/demo", &env, "/w/target/demo/daemon.log");
         assert!(p.contains("<string>/w/target/bundles/c/product/wine-diary-api</string>\n  </array>"), "{p}");
         assert!(p.contains("<key>WINE_DIARY_STORE_PATH</key><string>/w/target/demo/store</string>"), "{p}");
