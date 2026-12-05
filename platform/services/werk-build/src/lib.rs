@@ -1201,6 +1201,8 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
     // macOS Application Firewall (socketfilterfw) never drops LAN HTTP to an ad-hoc product binary.
     sign_product_binary(&src, &binary).map_err(|e| fail("sign", format!("{product}: {e}")))?;
     let hash = signed_cdhash(&src).map_err(|e| fail("cdhash", format!("{product}: {e}")))?;
+    // #5078 AC3 — the page is built with the API: the demo and the release both need web/dist
+    let page = build_product_page(werk_s).map_err(|e| fail("page", format!("{product}: {e}")))?;
     // the land reads which generator built the binary from the bundle itself, as an
     // entry the bundle check hashes (Kade 10:14): an edited record fails verify_bundle
     let gen_dir = lock_dir.join(format!("generator-{}", std::process::id()));
@@ -1219,12 +1221,32 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
     let dir = written.map_err(|e| fail("bundle-unwritable", format!("bundle: {e}")))?;
     jsonl(home, role, card, trace, "bundle.written", &format!(",\"dir\":\"{}\",\"units\":2", dir));
     println!("bundle: {}", dir);
+    if let Some(p) = &page { println!("page: {p}"); }
     let summary = format!("{binary}={hash}");
     let gen_path = athena_gen.as_str();
     jsonl(home, role, card, trace, "build.completed", &format!(
         ",\"built\":\"{}\",\"duration_ms\":{},\"units\":1,\"product\":\"{}\",\"generator\":\"{}\",\"generator_sha256\":\"{}\"",
         summary, started.elapsed().as_millis(), product, gen_path, gen_hash));
     Ok(summary)
+}
+
+/// #5078 AC3 (Jeff 17:54) — a target repo with a page (web/package.json) builds it: `npm ci`
+/// then `npm run build` in web/, and the build must leave web/dist/index.html (the demo
+/// serves it, the prod release ships it). Ok(None): the product has no page. Err names the
+/// step that failed, or the missing page.
+pub fn build_product_page(werk_s: &str) -> R<Option<String>> {
+    let web = Path::new(werk_s).join("web");
+    if !web.join("package.json").is_file() { return Ok(None); }
+    let web_s = path(&web)?.to_string();
+    let dist = web.join("dist");
+    let _ = fs::remove_dir_all(&dist); // a stale page never survives into this build
+    let npm = env::var("CHORUS_NPM").unwrap_or_else(|_| "npm".to_string());
+    run_in_env(&web_s, &[], &npm, &["ci", "--no-audit", "--no-fund"]).map_err(|e| format!("web: npm ci: {e}"))?;
+    run_in_env(&web_s, &[], &npm, &["run", "build"]).map_err(|e| format!("web: npm run build: {e}"))?;
+    if !dist.join("index.html").is_file() {
+        return Err(format!("web: npm run build left no {}/index.html, so there is no page to serve or ship", dist.display()));
+    }
+    Ok(Some(path(&dist)?.to_string()))
 }
 
 /// #4522 — the file in a product bundle's generator entry naming the generator that
