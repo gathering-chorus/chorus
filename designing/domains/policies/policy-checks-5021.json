@@ -18,7 +18,7 @@
     "status": "ratchet",
     "baseline": "189",
     "checkKind": "sparql",
-    "checkSpec": "SELECT DISTINCT ?c ?p WHERE { GRAPH <urn:chorus:domains:{domain}> { ?s a ?c ; ?p ?o FILTER(?p != rdf:type && ?p NOT IN (<http://purl.org/dc/terms/created>, <http://purl.org/dc/terms/modified>, <http://purl.org/dc/terms/creator>, <http://purl.org/dc/terms/contributor>)) } FILTER NOT EXISTS { GRAPH <urn:chorus:ontology> { ?c rdfs:subClassOf* ?t . ?sh sh:targetClass ?t . { ?sh sh:property/sh:path ?p } UNION { ?sh sh:node/sh:property/sh:path ?p } UNION { ?sh sh:or/rdf:rest*/rdf:first/sh:property/sh:path ?p } } } }",
+    "checkSpec": "SELECT ?c ?p WHERE { { SELECT DISTINCT ?c ?p WHERE { GRAPH <urn:chorus:domains:{domain}> { ?s a ?c ; ?p ?o FILTER(?p != rdf:type && ?p NOT IN (<http://purl.org/dc/terms/created>, <http://purl.org/dc/terms/modified>, <http://purl.org/dc/terms/creator>, <http://purl.org/dc/terms/contributor>)) } } } MINUS { SELECT DISTINCT ?c ?p WHERE { GRAPH <urn:chorus:ontology> { ?c rdfs:subClassOf* ?t . ?sh sh:targetClass ?t . { ?sh sh:property/sh:path ?p } UNION { ?sh sh:node/sh:property/sh:path ?p } UNION { ?sh sh:or/rdf:rest*/rdf:first/sh:property/sh:path ?p } } } } }",
     "violationFixture": "platform/tests/fixtures/5021/domain-properties-declared.trig"
   },
   {

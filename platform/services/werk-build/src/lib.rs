@@ -1197,6 +1197,9 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
     run_in_env(&out_s, &[("CARGO_TARGET_DIR", target.as_str())], "cargo", &["build", "--release", "--quiet"])
         .map_err(|e| fail("compile", format!("{product}: the generated API does not compile: {e}")))?;
     let src = built_binary(werk_s, &account, &binary);
+    // #5070 AC3 — sign with the same stable Chorus Local Signing identity as build-signed.sh so
+    // macOS Application Firewall (socketfilterfw) never drops LAN HTTP to an ad-hoc product binary.
+    sign_product_binary(&src, &binary).map_err(|e| fail("sign", format!("{product}: {e}")))?;
     let hash = signed_cdhash(&src).map_err(|e| fail("cdhash", format!("{product}: {e}")))?;
     // the land reads which generator built the binary from the bundle itself, as an
     // entry the bundle check hashes (Kade 10:14): an edited record fails verify_bundle
@@ -1227,6 +1230,40 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
 /// #4522 — the file in a product bundle's generator entry naming the generator that
 /// built it: `path\tsha256` (bundle path `generator/athena-gen/generator.tsv`).
 pub const PRODUCT_GENERATOR_FILE: &str = "generator.tsv";
+
+/// #5070 AC3 — default signing identity for product binaries (same Chorus Local Signing cert
+/// as `platform/scripts/build-signed.sh`), overridable via `CHORUS_SIGNING_IDENTITY`.
+pub const PRODUCT_SIGNING_IDENTITY: &str = "9086CB9855BC4642CA03D0B6415A50BD90B86AE3";
+
+pub fn product_signing_identity() -> String {
+    std::env::var("CHORUS_SIGNING_IDENTITY").ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| PRODUCT_SIGNING_IDENTITY.to_string())
+}
+
+pub fn product_signing_identifier(binary: &str) -> String {
+    format!("com.chorus.product.{binary}")
+}
+
+/// #5070 AC3 — sign a product binary with a stable identity and identifier so macOS
+/// Application Firewall does not drop LAN traffic as ad-hoc/linker-signed churn.
+pub fn sign_product_binary(binary_path: &str, binary_name: &str) -> R<()> {
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    let identity = product_signing_identity();
+    let identifier = product_signing_identifier(binary_name);
+    let o = Command::new("codesign")
+        .args(["--force", "--sign", &identity, "--identifier", &identifier, binary_path])
+        .output()
+        .map_err(|e| format!("codesign failed to start: {e}"))?;
+    if !o.status.success() {
+        let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        return Err(format!("codesign --sign {identity} --identifier {identifier} failed: {err}"));
+    }
+    Ok(())
+}
 
 /// The `[package] name` of a Cargo.toml (the first `name = "…"` line).
 pub fn cargo_package_name_of(manifest: &str) -> Option<String> {

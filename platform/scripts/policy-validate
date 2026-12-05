@@ -34,7 +34,7 @@ Exit 0 = every check at or below its baseline; 1 = a check above it; 2 = a check
 could not run, or the policies could not be read. A check that did not run is never
 counted as passing (#3734).
 """
-import json, os, re, shutil, subprocess, sys, tempfile, urllib.parse, urllib.request
+import json, os, re, shutil, signal, subprocess, sys, tempfile, urllib.parse, urllib.request
 
 DOOR = os.environ.get("POLICY_DOOR", "http://localhost:3360")
 SPARQL = os.environ.get("POLICY_SPARQL_URL", "http://localhost:3030/pods/query")
@@ -104,23 +104,54 @@ def load_policies(own=False):
 
 def count_sparql(query):
     q = PREFIXES + query
+    raw_timeout = os.environ.get("POLICY_SPARQL_TIMEOUT", "120")
+    try:
+        timeout_s = int(raw_timeout)
+        if timeout_s <= 0:
+            raise ValueError("must be positive")
+    except ValueError as e:
+        raise Broken(f"invalid POLICY_SPARQL_TIMEOUT {raw_timeout!r}: {e}")
     data = os.environ.get("POLICY_DATA")
     if data:
         with tempfile.NamedTemporaryFile("w", suffix=".rq", delete=False) as f:
             f.write(q)
         try:
-            p = subprocess.run(["arq", "--data", data, "--query", f.name, "--results=json"],
-                               capture_output=True, text=True, timeout=120)
+            try:
+                proc = subprocess.Popen(
+                    ["arq", "--data", data, "--query", f.name, "--results=json"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    start_new_session=True,
+                )
+            except FileNotFoundError as e:
+                raise Broken(f"arq not found: {e}")
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                proc.communicate()
+                raise Broken(f"arq timed out after {timeout_s}s")
+            except BaseException:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                proc.wait()
+                raise
         finally:
             os.unlink(f.name)
-        if p.returncode != 0:
-            raise Broken((p.stderr or p.stdout).strip().splitlines()[-1:] or ["arq failed"])
-        out = p.stdout
+        if proc.returncode != 0:
+            lines = (stderr or stdout).strip().splitlines()
+            raise Broken(lines[-1] if lines else "arq failed")
+        out = stdout
     else:
-        req = urllib.request.Request(SPARQL, data=urllib.parse.urlencode({"query": q}).encode(),
+        body = urllib.parse.urlencode({"query": q, "timeout": str(timeout_s)}).encode()
+        req = urllib.request.Request(SPARQL, data=body,
                                      headers={"Accept": "application/sparql-results+json"})
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
+            with urllib.request.urlopen(req, timeout=timeout_s + 5) as r:
                 out = r.read().decode()
         except Exception as e:
             raise Broken(f"query failed: {e}")
