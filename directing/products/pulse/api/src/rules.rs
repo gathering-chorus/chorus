@@ -14,10 +14,20 @@ pub struct Refusal {
     pub code: u16,
     pub kind: &'static str,
     pub message: String,
+    /// #5069 AC5 — the field the refusal is about, when it is about one (ADR-047 §4 errors[])
+    pub field: Option<String>,
 }
 
 fn refuse(code: u16, kind: &'static str, message: impl Into<String>) -> Refusal {
-    Refusal { code, kind, message: message.into() }
+    Refusal { code, kind, message: message.into(), field: None }
+}
+
+impl Refusal {
+    /// The same refusal, named on its field.
+    fn on(mut self, field: &str) -> Refusal {
+        self.field = Some(field.to_string());
+        self
+    }
 }
 
 /// A value the store will write: a link (full IRI) or a literal with its datatype.
@@ -40,7 +50,7 @@ fn link_iri(store: &dyn RowStore, f: &FieldDef, v: &str) -> Result<String, Refus
     };
     match store.exists(&iri) {
         Ok(true) => Ok(iri),
-        Ok(false) => Err(refuse(422, "unknown-target", format!("{}: no row {iri} to link to", f.name))),
+        Ok(false) => Err(refuse(422, "unknown-target", format!("{}: no row {iri} to link to", f.name)).on(f.name)),
         Err(m) => Err(refuse(503, "store", m)),
     }
 }
@@ -56,35 +66,35 @@ pub fn cells(store: &dyn RowStore, class: &ClassDef, body: &Map<String, Value>, 
             continue; // the key and the owner are the door's, not the caller's
         }
         if k == "label" {
-            let s = v.as_str().ok_or_else(|| refuse(422, "bad-value", format!("{k} must be text")))?;
+            let s = v.as_str().ok_or_else(|| refuse(422, "bad-value", format!("{k} must be text")).on(k))?;
             // #5065 AC6 (Borg Queen 17:02) — a label's rules (sh:minLength 1 on rdfs:label) are
             // the label's too: this early path used to skip them, so "" was written
             crate::checks::check_value(crate::checks::find(crate::model::CHECKS, class.name, "label"), k, "string", s)
-                .map_err(|(kind, m)| refuse(422, kind, m))?;
+                .map_err(|(kind, m)| refuse(422, kind, m).on(k))?;
             out.push((k.clone(), vec![Cell::Literal(s.to_string(), "string")]));
             continue;
         }
-        let f = field(class, k).ok_or_else(|| refuse(422, "off-model", format!("'{k}' is not a field of {}", class.name)))?;
+        let f = field(class, k).ok_or_else(|| refuse(422, "off-model", format!("'{k}' is not a field of {}", class.name)).on(k))?;
         let values: Vec<String> = match v {
             Value::Null if allow_null => Vec::new(),
-            Value::Null => return Err(refuse(422, "bad-value", format!("{k}: null only removes a field (PATCH)"))),
+            Value::Null => return Err(refuse(422, "bad-value", format!("{k}: null only removes a field (PATCH)")).on(k)),
             Value::Array(a) if f.many => a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).collect(),
-            Value::Array(_) => return Err(refuse(422, "one-value", format!("{k} holds one value"))),
+            Value::Array(_) => return Err(refuse(422, "one-value", format!("{k} holds one value")).on(k)),
             Value::String(s) => vec![s.clone()],
             other => vec![other.to_string()],
         };
         let mut cs = Vec::new();
         for val in values {
             if !f.allowed.is_empty() && !f.allowed.contains(&val.as_str()) {
-                return Err(refuse(422, "not-allowed", format!("{k}: '{val}' is not one of {:?}", f.allowed)));
+                return Err(refuse(422, "not-allowed", format!("{k}: '{val}' is not one of {:?}", f.allowed)).on(k));
             }
             // #5065 AC6 — the model's bounds, lengths and pattern, and an integer that parses
             if !f.link {
                 crate::checks::check_value(crate::checks::find(crate::model::CHECKS, class.name, f.name), k, f.datatype, &val)
-                    .map_err(|(kind, m)| refuse(422, kind, m))?;
+                    .map_err(|(kind, m)| refuse(422, kind, m).on(k))?;
             }
             let val = if f.datatype == "decimal" && !f.link {
-                canonical_decimal(&val).ok_or_else(|| refuse(422, "bad-value", format!("{k}: '{val}' is not a decimal")))?
+                canonical_decimal(&val).ok_or_else(|| refuse(422, "bad-value", format!("{k}: '{val}' is not a decimal")).on(k))?
             } else { val };
             cs.push(if f.link { Cell::Link(link_iri(store, f, &val)?) } else { Cell::Literal(val, f.datatype) });
         }
@@ -168,6 +178,8 @@ pub fn version_row(class: &ClassDef, name: &str, prior: &Row, count: usize) -> (
 /// An event on the spine for every write outcome, through the team's logger when this
 /// deployment has one (setting `events.command`); without one the line goes to stderr.
 pub fn event(command: &str, caller: &str, op: &str, class: &ClassDef, name: &str, result: &str) {
+    // #5069 AC4 — every store write outcome has its own stdout line
+    crate::reqlog::write(op, &format!("{}/{name}", class.plural), result, caller);
     let fields = [format!("op={op}"), format!("entity={}/{name}", class.plural), format!("result={result}"), format!("api={}-api", crate::model::PRODUCT)];
     if !command.is_empty() && std::path::Path::new(command).exists() {
         let _ = std::process::Command::new("bash").arg(command).arg("owl.write").arg(caller).args(&fields).output();

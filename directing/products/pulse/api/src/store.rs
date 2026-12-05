@@ -259,6 +259,7 @@ impl Door {
             return Ok(());
         }
         ureq::post(&format!("{}/batch", self.door.trim_end_matches('/')))
+            .timeout(STORE_TIMEOUT)
             .set("Authorization", &format!("Bearer {token}"))
             .set("x-target-graph", graph)
             .send_string(&lines.join("\n"))
@@ -270,6 +271,10 @@ impl Door {
 /// #4716 — how long a write waits for the token command. A hung command must
 /// not hang the write that asked: past this the write gets no token and refuses.
 pub const TOKEN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// #5069 AC5 — how long a remote store (query, update or the door's batch) may take before
+/// the request is answered 503: a failing store is a fast refusal, never a hang.
+pub const STORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// #4716 — the token a command prints, or "" when it fails, prints nothing, or
 /// is still running after `wait` (it is stopped, and the caller refuses).
@@ -494,7 +499,7 @@ fn local(v: &str) -> String {
 
 /// One SELECT against a remote SPARQL endpoint, as the raw SPARQL-JSON body.
 pub fn sparql_update(endpoint: &str, auth: &Option<(String, String)>, update: &str) -> Result<(), String> {
-    let mut req = ureq::post(&format!("{}/update", endpoint.trim_end_matches('/')));
+    let mut req = ureq::post(&format!("{}/update", endpoint.trim_end_matches('/'))).timeout(STORE_TIMEOUT);
     if let Some((u, p)) = auth {
         req = req.set("Authorization", &format!("Basic {}", b64(format!("{u}:{p}").as_bytes())));
     }
@@ -503,6 +508,7 @@ pub fn sparql_update(endpoint: &str, auth: &Option<(String, String)>, update: &s
 
 pub fn sparql_body(endpoint: &str, auth: &Option<(String, String)>, query: &str) -> Result<String, String> {
     let mut req = ureq::post(&format!("{}/query", endpoint.trim_end_matches('/')))
+        .timeout(STORE_TIMEOUT)
         .set("Accept", "application/sparql-results+json");
     if let Some((u, p)) = auth {
         req = req.set("Authorization", &format!("Basic {}", b64(format!("{u}:{p}").as_bytes())));

@@ -28,6 +28,11 @@ pub struct Settings {
     pub reads_public: bool,
     /// #4766 — the spine log a `spine` class reads from its end
     pub spine_path: String,
+    /// #5069 AC1 — where byte operations keep their bytes (the model must declare it when it
+    /// models a byte operation; athena-gen refuses otherwise)
+    pub bytes_dir: String,
+    /// #5069 AC2 — the built page served under /<product>/; empty: no page
+    pub static_dir: String,
 }
 
 impl Settings {
@@ -92,5 +97,7 @@ pub fn load() -> Settings {
         events_command: value("events.command", &file),
         reads_public: optional("reads.public", &file, "false") == "true",
         spine_path: optional("spine.path", &file, &format!("{}/.chorus/chorus.log", std::env::var("HOME").unwrap_or_default())),
+        bytes_dir: optional("server.bytes_dir", &file, ""),
+        static_dir: optional("server.static_dir", &file, ""),
     }
 }

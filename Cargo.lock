@@ -1945,6 +1945,7 @@ dependencies = [
  "oxigraph",
  "regex",
  "serde_json",
+ "sha2",
  "tiny_http",
  "ureq",
 ]
@@ -1970,6 +1971,7 @@ dependencies = [
  "oxigraph",
  "regex",
  "serde_json",
+ "sha2",
  "tiny_http",
  "ureq",
 ]
