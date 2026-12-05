@@ -66,7 +66,7 @@ pub fn seed_demo(binary: &str, werk_root: &str, env: &[(String, String)]) -> R<O
 pub fn product_web_env(product: &str, web_port: u16, api_port: u16, demo_dir: &str) -> Vec<(String, String)> {
     let p = settings_prefix(product);
     vec![
-        (format!("{p}WEB_BIND"), format!("127.0.0.1:{web_port}")),
+        (format!("{p}WEB_BIND"), format!("0.0.0.0:{web_port}")),
         (format!("{p}API"), format!("http://127.0.0.1:{api_port}")),
         (format!("{p}PHOTOS"), format!("{demo_dir}/photos")),
         (format!("{p}WEB_BASE"), String::new()),
@@ -99,7 +99,7 @@ pub fn settings_prefix(product: &str) -> String {
 pub fn product_env(product: &str, port: u16, demo_dir: &str) -> Vec<(String, String)> {
     let p = settings_prefix(product);
     vec![
-        (format!("{p}SERVER_BIND"), format!("127.0.0.1:{port}")),
+        (format!("{p}SERVER_BIND"), format!("0.0.0.0:{port}")),
         (format!("{p}STORE_KIND"), "embedded".into()),
         (format!("{p}STORE_PATH"), format!("{demo_dir}/store")),
         (format!("{p}SPINE_PATH"), format!("{demo_dir}/spine.log")),
@@ -340,7 +340,7 @@ mod tests {
     fn the_product_demo_reads_only_its_own_scratch_store_and_port() {
         let env = product_env("wine-diary", 3511, "/w/silas-4522/target/demo");
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
-        assert_eq!(get("WINE_DIARY_SERVER_BIND"), "127.0.0.1:3511");
+        assert_eq!(get("WINE_DIARY_SERVER_BIND"), "0.0.0.0:3511");
         assert_eq!(get("WINE_DIARY_STORE_KIND"), "embedded");
         assert_eq!(get("WINE_DIARY_STORE_PATH"), "/w/silas-4522/target/demo/store");
         assert_eq!(get("WINE_DIARY_EVENTS_COMMAND"), "/usr/bin/true");
