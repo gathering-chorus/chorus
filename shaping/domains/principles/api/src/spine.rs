@@ -111,6 +111,7 @@ impl RowStore for Routed {
         self.graph.write(g, s, t, f, w)
     }
     fn delete(&self, g: &str, s: &str) -> Result<(), String> { self.graph.delete(g, s) }
+    fn rule_hits(&self, q: &str) -> Result<usize, String> { self.graph.rule_hits(q) }
     fn list_seen_by(&self, c: &ClassDef, l: usize, o: usize, v: &str) -> Result<(Vec<Row>, usize), String> { self.of(c).list_seen_by(c, l, o, v) }
     fn get_seen_by(&self, c: &ClassDef, n: &str, v: &str) -> Result<Option<Row>, String> { self.of(c).get_seen_by(c, n, v) }
     fn list_where(&self, c: &ClassDef, l: usize, o: usize, v: Option<&str>, w: &Where) -> Result<(Vec<Row>, usize), String> {

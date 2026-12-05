@@ -10,6 +10,8 @@
 //!   athena-gen model    --card <n>                                   #4515: which products the card touches
 //!   athena-gen tool-inputs --root <repo> --out <file>                writes the tool runner's input table (#4513)
 //!   athena-gen runtimes --root <repo> --out <file>                   writes the agent runtime table (#4444)
+//!   athena-gen select   --root <repo>                                #5065 AC7: runs the SELECT on stdin over the
+//!                                                                    repo's model files, prints SPARQL-JSON
 
 use std::path::{Path, PathBuf};
 
@@ -237,6 +239,20 @@ fn main() {
         let t = athena_gen::model::agent_runtimes(&store).unwrap_or_else(|e| die(e));
         std::fs::write(&out, athena_gen::emit::agent_runtimes_json(&t)).unwrap_or_else(|e| die(e));
         println!("wrote {} ({} runtime(s), {} principal(s) assigned)", out.display(), t.runtimes.len(), t.runs_on.len());
+        return;
+    }
+    // #5065 AC7 — the Class Atlas reads a product's own model (its repo's files), never
+    // Chorus's graph: the one model reader, asked any SELECT. No model files is refused by
+    // name (exit 1), never an empty answer.
+    if cmd == "select" {
+        let files = athena_gen::model::model_files(&root);
+        if files.is_empty() {
+            die(format!("no model files under {} (designing/ontology, designing/data, roles/*/ontology)", root.display()));
+        }
+        let mut q = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut q).unwrap_or_else(|e| die(e));
+        let store = load_model(&root);
+        println!("{}", athena_gen::model::select_json(&store, &q).unwrap_or_else(|e| die(e)));
         return;
     }
     if let Some(c) = athena_gen::card::card_scope::card_arg(&args) {

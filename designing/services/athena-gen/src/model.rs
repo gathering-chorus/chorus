@@ -35,14 +35,45 @@ pub struct Field {
     pub name: String,
     /// #4995 — every sh:path with this local name, whole, the unit's namespace first.
     /// athena-make's rule (#3749/#4291): one field per name; a read takes the first
-    /// IRI that holds a value (chorus: wins ties), a write goes to every IRI. Empty for
-    /// a path that is not an IRI (a blank-node sh:inversePath).
+    /// IRI that holds a value (chorus: wins ties), a write goes to every IRI. A path that
+    /// is not an IRI (a blank-node sh:inversePath) is no field at all (#5065 AC3).
     pub iris: Vec<String>,
     pub kind: Kind,
     pub required: bool,
     pub many: bool,
     /// sh:in — the only values a field may hold, in model order.
     pub allowed: Vec<String>,
+    /// #5065 AC6 — the value rules the shape puts on the field (bounds, lengths, pattern)
+    pub checks: Checks,
+}
+
+/// #5065 AC6 (Abby's model audit) — sh:minInclusive, sh:maxInclusive, sh:minLength,
+/// sh:maxLength and sh:pattern on a property, as the model writes them. The generated API
+/// refuses a value that breaks one; before this the generator dropped them all, so
+/// `priceUsd: "-5.00"` was written although the model says `sh:minInclusive 0`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Checks {
+    pub min_inclusive: Option<String>,
+    pub max_inclusive: Option<String>,
+    pub min_length: Option<u32>,
+    pub max_length: Option<u32>,
+    pub pattern: Option<String>,
+}
+
+impl Checks {
+    pub fn is_empty(&self) -> bool {
+        *self == Checks::default()
+    }
+    /// The first rule each of `self` and `other` holds (a field named by two paths keeps both).
+    fn or(self, other: Checks) -> Checks {
+        Checks {
+            min_inclusive: self.min_inclusive.or(other.min_inclusive),
+            max_inclusive: self.max_inclusive.or(other.max_inclusive),
+            min_length: self.min_length.or(other.min_length),
+            max_length: self.max_length.or(other.max_length),
+            pattern: self.pattern.or(other.pattern),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +86,12 @@ pub struct Class {
     /// read from its end). Said on the shape as chorus:instancesStore; unsaid is the graph.
     pub store: String,
     pub fields: Vec<Field>,
+    /// #5065 AC4 — the shape's sh:sparql rules: (sh:select, sh:message). A write whose
+    /// result makes the SELECT answer for the written row is refused and undone.
+    pub sparql_rules: Vec<(String, String)>,
+    /// #5065 AC4 (Borg Queen 17:47) — `sh:property [ sh:path [ sh:inversePath P ] ; sh:maxCount N ]`:
+    /// at most N rows may point at a row of this class through P (one rating per tasting).
+    pub inverse_max: Vec<(String, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +219,31 @@ pub(crate) fn select_iri(store: &Store, q: &str) -> Result<Vec<BTreeMap<String, 
         }
     }
     Ok(rows)
+}
+
+/// #5065 AC7 — any SELECT over the loaded model, as a SPARQL-JSON results body (the shape a
+/// store's endpoint answers), so a reader written for the store reads a product's files too.
+pub fn select_json(store: &Store, query: &str) -> Result<String, ModelError> {
+    let results = SparqlEvaluator::new().parse_query(query).map_err(err)?.on_store(store).execute().map_err(err)?;
+    let QueryResults::Solutions(solutions) = results else { return Err(ModelError("only a SELECT is answered".into())) };
+    let vars: Vec<String> = solutions.variables().iter().map(|v| v.as_str().to_string()).collect();
+    let mut bindings = Vec::new();
+    for s in solutions {
+        let s = s.map_err(err)?;
+        let mut row = serde_json::Map::new();
+        for (v, t) in s.iter() {
+            let term = match t {
+                Term::NamedNode(n) => serde_json::json!({ "type": "uri", "value": n.as_str() }),
+                Term::BlankNode(b) => serde_json::json!({ "type": "bnode", "value": b.as_str() }),
+                Term::Literal(l) => serde_json::json!({ "type": "literal", "value": l.value(), "datatype": l.datatype().as_str() }),
+                #[allow(unreachable_patterns)]
+                other => serde_json::json!({ "type": "literal", "value": other.to_string() }),
+            };
+            row.insert(v.as_str().to_string(), term);
+        }
+        bindings.push(serde_json::Value::Object(row));
+    }
+    Ok(serde_json::json!({ "head": { "vars": vars }, "results": { "bindings": bindings } }).to_string())
 }
 
 fn local_name(iri: &str) -> String {
@@ -364,22 +426,30 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
     };
     let props = select_iri(store, &format!(
         "SELECT ?path (SAMPLE(?dt) AS ?datatype) (SAMPLE(?cl) AS ?class) (SAMPLE(?nk) AS ?nodeKind) \
-         (MAX(?mn) AS ?min) (MIN(?mx) AS ?max) WHERE {{ \
+         (MAX(?mn) AS ?min) (MIN(?mx) AS ?max) (SAMPLE(?lo) AS ?minIncl) (SAMPLE(?hi) AS ?maxIncl) \
+         (SAMPLE(?mnl) AS ?minLen) (SAMPLE(?mxl) AS ?maxLen) (SAMPLE(?pat) AS ?pattern) WHERE {{ \
            <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:property ?p . ?p sh:path ?path . \
            OPTIONAL {{ ?p sh:datatype ?dt }} OPTIONAL {{ ?p sh:class ?cl }} OPTIONAL {{ ?p sh:nodeKind ?nk }} \
            OPTIONAL {{ ?p sh:minCount ?mn }} OPTIONAL {{ ?p sh:maxCount ?mx }} \
+           OPTIONAL {{ ?p sh:minInclusive ?lo }} OPTIONAL {{ ?p sh:maxInclusive ?hi }} \
+           OPTIONAL {{ ?p sh:minLength ?mnl }} OPTIONAL {{ ?p sh:maxLength ?mxl }} OPTIONAL {{ ?p sh:pattern ?pat }} \
          }} GROUP BY ?path ORDER BY ?path"))?;
     let mut fields = Vec::new();
     for p in props {
         let path = p["path"].clone();
+        // #5065 AC3 — a path that is not an IRI (a blank-node sh:inversePath, Wine Diary's
+        // one-rating-per-tasting) names no field: it used to become a field called `_:<hash>`,
+        // a random name in every row (tastings; chorus value-streams, domains, services)
+        if !path.starts_with("http") {
+            continue;
+        }
         let fname = local_name(&path);
         // sh:in in model order: a member's position is how many list cells precede it
-        // #4514 — a path that is not an IRI (a blank-node sh:inversePath) has no sh:in to read
-        let allowed: Vec<String> = if !path.starts_with("http") { Vec::new() } else { select(store, &format!(
+        let allowed: Vec<String> = select(store, &format!(
             "SELECT ?v (COUNT(?mid) AS ?pos) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:property ?p . \
              ?p sh:path <{path}> ; sh:in ?l . ?l rdf:rest* ?mid . ?mid rdf:rest* ?node . ?node rdf:first ?v }} \
              GROUP BY ?v ?node ORDER BY ?pos"))?
-            .into_iter().map(|r| r["v"].clone()).collect() };
+            .into_iter().map(|r| r["v"].clone()).collect();
         let is_link = p.contains_key("class") || p.get("nodeKind").is_some_and(|k| k.ends_with("#IRI"));
         let kind = if is_link {
             Kind::Link { class: p.get("class").map(|c| local_name(c)) }
@@ -387,7 +457,7 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
             Kind::Literal { datatype: p.get("datatype").map_or_else(|| "string".into(), |d| local_name(d)) }
         };
         fields.push(Field {
-            iris: if path.starts_with("http") { vec![path.clone()] } else { Vec::new() },
+            iris: vec![path.clone()],
             name: fname,
             kind,
             required: p.get("min").and_then(|m| m.parse::<u32>().ok()).unwrap_or(0) > 0,
@@ -395,6 +465,13 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
             // an uncapped literal is served as one value
             many: is_link && p.get("max").and_then(|m| m.parse::<u32>().ok()).is_none_or(|m| m > 1),
             allowed,
+            checks: Checks {
+                min_inclusive: p.get("minIncl").cloned(),
+                max_inclusive: p.get("maxIncl").cloned(),
+                min_length: p.get("minLen").and_then(|v| v.parse().ok()),
+                max_length: p.get("maxLen").and_then(|v| v.parse().ok()),
+                pattern: p.get("pattern").cloned(),
+            },
         });
     }
     // #4995 — one field per local name (rdfs:label and chorus:label are both `label`):
@@ -408,6 +485,7 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
                 m.required |= f.required;
                 m.many |= f.many;
                 if m.allowed.is_empty() { m.allowed = f.allowed; }
+                m.checks = std::mem::take(&mut m.checks).or(f.checks);
             }
             None => merged.push(f),
         }
@@ -425,7 +503,16 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
         m.iris.dedup();
     }
     let fields = merged;
-    Ok(Class { segment: segment(domain, &name), name, graph, store: row_store, fields })
+    // #5065 AC4 — the cross-row rules: sh:sparql SELECTs, and caps on rows pointing here
+    let sparql_rules = select(store, &format!(
+        "SELECT ?sel (SAMPLE(?m) AS ?msg) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:sparql ?r . \
+         ?r sh:select ?sel . OPTIONAL {{ ?r sh:message ?m }} }} GROUP BY ?sel ORDER BY ?sel"))?
+        .into_iter().map(|r| (r["sel"].clone(), r.get("msg").cloned().unwrap_or_else(|| format!("{name} breaks a rule of its shape")))).collect();
+    let inverse_max = select_iri(store, &format!(
+        "SELECT ?pred (MIN(?mx) AS ?max) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:property ?p . \
+         ?p sh:path ?b ; sh:maxCount ?mx . ?b sh:inversePath ?pred }} GROUP BY ?pred ORDER BY ?pred"))?
+        .into_iter().filter_map(|r| Some((r["pred"].clone(), r.get("max")?.parse().ok()?))).collect();
+    Ok(Class { segment: segment(domain, &name), name, graph, store: row_store, fields, sparql_rules, inverse_max })
 }
 
 /// The model's version (designing/data/model-version.ttl), so every response can say

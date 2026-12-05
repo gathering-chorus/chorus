@@ -57,6 +57,10 @@ pub fn cells(store: &dyn RowStore, class: &ClassDef, body: &Map<String, Value>, 
         }
         if k == "label" {
             let s = v.as_str().ok_or_else(|| refuse(422, "bad-value", format!("{k} must be text")))?;
+            // #5065 AC6 (Borg Queen 17:02) — a label's rules (sh:minLength 1 on rdfs:label) are
+            // the label's too: this early path used to skip them, so "" was written
+            crate::checks::check_value(crate::checks::find(crate::model::CHECKS, class.name, "label"), k, "string", s)
+                .map_err(|(kind, m)| refuse(422, kind, m))?;
             out.push((k.clone(), vec![Cell::Literal(s.to_string(), "string")]));
             continue;
         }
@@ -73,6 +77,11 @@ pub fn cells(store: &dyn RowStore, class: &ClassDef, body: &Map<String, Value>, 
         for val in values {
             if !f.allowed.is_empty() && !f.allowed.contains(&val.as_str()) {
                 return Err(refuse(422, "not-allowed", format!("{k}: '{val}' is not one of {:?}", f.allowed)));
+            }
+            // #5065 AC6 — the model's bounds, lengths and pattern, and an integer that parses
+            if !f.link {
+                crate::checks::check_value(crate::checks::find(crate::model::CHECKS, class.name, f.name), k, f.datatype, &val)
+                    .map_err(|(kind, m)| refuse(422, kind, m))?;
             }
             let val = if f.datatype == "decimal" && !f.link {
                 canonical_decimal(&val).ok_or_else(|| refuse(422, "bad-value", format!("{k}: '{val}' is not a decimal")))?
@@ -103,6 +112,46 @@ pub fn required_missing(class: &ClassDef, cells: &[(String, Vec<Cell>)]) -> Opti
         .filter(|f| f.required && f.name != "ownedBy")
         .find(|f| !cells.iter().any(|(k, v)| k == f.name && !v.is_empty()))
         .map(|f| f.name)
+}
+
+/// #5065 AC4 — the cross-row rules, read after a write (they are about the store the write
+/// leaves): each sh:sparql SELECT of the class with `$this` bound to the written row, and each
+/// sh:inversePath cap on a row this write points at. A rule the store cannot read is a 503,
+/// never a pass. The caller undoes the write on any Err.
+pub fn after_write(store: &dyn RowStore, class: &ClassDef, subject: &str, cells: &[(String, Vec<Cell>)]) -> Result<(), Refusal> {
+    let prefixes = format!(
+        "PREFIX {PREFIX}: <{NS}> PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> \
+         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> ");
+    for (_, select, message) in crate::model::SPARQL_RULES.iter().filter(|(c, _, _)| *c == class.name) {
+        let q = format!("{prefixes}{}", bind_this(select, subject));
+        if store.rule_hits(&q).map_err(|m| refuse(503, "store", m))? > 0 {
+            return Err(refuse(422, "rule", format!("{}: {message}", class.name)));
+        }
+    }
+    for (target_class, pred, max) in crate::model::INVERSE_MAX {
+        for (k, cs) in cells {
+            if !crate::store::field_iris(class, k).iter().any(|i| i == pred) { continue; }
+            for c in cs {
+                let Cell::Link(target) = c else { continue };
+                let n = store.rule_hits(&format!("SELECT DISTINCT ?x WHERE {{ ?x <{pred}> <{target}> }}")).map_err(|m| refuse(503, "store", m))?;
+                if n > *max {
+                    return Err(refuse(422, "too-many", format!("a {target_class} has at most {max} row(s) pointing at it through {k}; {target} would have {n}")));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// #5065 AC4 (Borg Queen 18:01) — `$this` bound to the written row by a VALUES block at the
+/// start of the WHERE group: a text swap would make `SELECT $this` read `SELECT <iri>`,
+/// which is not SPARQL. The query is otherwise the model's, unchanged. Pure.
+pub fn bind_this(select: &str, subject: &str) -> String {
+    let at = select.to_ascii_uppercase().find("WHERE").and_then(|w| select[w..].find('{').map(|b| w + b + 1));
+    match at {
+        Some(i) => format!("{} VALUES $this {{ <{subject}> }} {}", &select[..i], &select[i..]),
+        None => select.to_string(),
+    }
 }
 
 /// The version a write displaces, as the Version row v1 keeps (#4102): ofRow, writeCount, snapshot.

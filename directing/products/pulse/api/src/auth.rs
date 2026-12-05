@@ -25,6 +25,12 @@ fn now() -> u64 {
 /// SPARQL-JSON body, or None when the store cannot answer (the verifier fails closed).
 pub fn build(issuer: &str, query: impl Fn(&str) -> Option<String> + Clone + Send + Sync + 'static) -> Auth {
     let jwks = format!("{}/.oidc/jwks", issuer.trim_end_matches('/'));
+    // #5065 AC2 (Borg Queen 17:38) — in a test, every verifier is built on this product's
+    // identity model: the model is set once per process, so the first test thread to reach
+    // the verifier unset would lock it to Chorus's people for every test after it. main()
+    // sets it (configure_identity) before it builds the verifier.
+    #[cfg(test)]
+    crate::configure_identity(crate::declared_identity_prefix()).expect("the product's identity model");
     oidc::prime_allow_set_graph(query.clone());
     let (q1, q2, q3, q4, q5) = (query.clone(), query.clone(), query.clone(), query.clone(), query);
     let verifier = OidcVerifier::new(

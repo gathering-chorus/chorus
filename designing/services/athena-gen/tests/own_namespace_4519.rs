@@ -57,7 +57,9 @@ fn a_wine_diary_api_names_its_own_namespace_and_graphs() {
     assert!(model.contains("pub const PREFIX: &str = \"wine\";"), "{model}");
     assert!(model.contains("pub const GRAPH_PREFIX: &str = \"urn:wine:\";"), "{model}");
     // #4519 reopen 2 — the verifier is told whose people to read, at boot
-    assert!(files["src/main.rs"].contains("IdentityModel::new(model::NS, &s.identity_graph_prefix)"), "boot never configures the verifier");
+    // #5065 AC2 — through the one setup function the generated tests call too
+    assert!(files["src/main.rs"].contains("IdentityModel::new(model::NS, identity_graph_prefix)"), "the setup names the product's model");
+    assert!(files["src/main.rs"].contains("configure_identity(&s.identity_graph_prefix)"), "boot never configures the verifier");
     assert!(files["src/settings.rs"].contains("value(\"identity.graph_prefix\""), "identity.graph_prefix is not read");
     let left = chorus_names(&files);
     assert!(left.is_empty(), "the wine diary's own code still names Chorus:\n{}", left.join("\n"));

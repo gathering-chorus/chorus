@@ -90,6 +90,20 @@ fn live_cdhash(root: &Path) -> String {
     signed_cdhash(&root.join("bin").join(API).to_string_lossy()).unwrap()
 }
 
+/// #5065 — a stand-in door: GET answers no rows, POST answers `post_code`
+fn door_stub(post_code: u16) -> String {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || for mut c in l.incoming().flatten() {
+        let mut b = [0u8; 65536];
+        let n = c.read(&mut b).unwrap_or(0);
+        let (code, body) = if b[..n].starts_with(b"POST") { (post_code, "{}") } else { (200, "{\"data\":[]}") };
+        let _ = write!(c, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    });
+    url
+}
+
 fn release(bin: &(String, String)) -> Release {
     Release { binary: API.into(), cdhash: bin.1.clone(), commit: "0123456789abcdef".into(), card: 94530 }
 }
@@ -122,6 +136,8 @@ fn deploy_prod_ships_the_bundled_product_and_its_own_account_installs_it_4522() 
     std::env::set_var("CHORUS_HOME", &home);
     std::env::set_var("CHORUS_PRODUCT_ROOT", &root);
     std::env::set_var("CHORUS_PRODUCT_INSTALL_TIMEOUT_SECS", "20");
+    // #5065 AC8 — the deploy writes a Deployment row: a stand-in door, never the live one
+    std::env::set_var("CHORUS_DOOR", door_stub(201));
 
     // NEGATIVE PROOF (Kade 10:46): a root not owned by the product's own account is refused
     // before anything is dropped into it

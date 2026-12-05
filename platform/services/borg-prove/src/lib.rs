@@ -649,6 +649,27 @@ pub fn parse_deployments_for_card(json: &str, card: u32) -> Vec<DeploymentRecord
     parse_deployments_for_card_checked(json, card).unwrap_or_default()
 }
 
+// #5065 AC8 — the product account and its installer's receipts, read the one way werk-deploy
+// reads them: what a product runs is its newest installed receipt (its bin/ is 0700 to its own
+// account, so no chorus account can codesign it)
+include!("../../shared/product_receipt.rs");
+
+/// #5065 AC8 — the product a card's land deployed (`"product"` on its canonical
+/// deploy.completed, the same event units_from_deploy_log reads), if it was one. Pure.
+pub fn product_from_deploy_log(log_content: &str, card: u32, land_trace: Option<&str>) -> Option<String> {
+    let last = log_content.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v.get("event").and_then(|e| e.as_str()) == Some("deploy.completed"))
+        .filter(|v| match v.get("card_id") {
+            Some(serde_json::Value::Number(n)) => n.as_u64() == Some(card as u64),
+            Some(serde_json::Value::String(s)) => s.parse::<u32>().ok() == Some(card),
+            _ => false,
+        })
+        .filter(|v| v.get("target").and_then(|t| t.as_str()) == Some("canonical"))
+        .filter(|v| land_trace.is_none_or(|tr| v.get("trace_id").and_then(|t| t.as_str()) == Some(tr)))
+        .last()?;
+    last.get("product").and_then(|p| p.as_str()).filter(|p| !p.is_empty()).map(str::to_string)
+}
+
 /// #4773 AC4 / AC5 — Extract deployed binary units for a card from werk-deploy logs.
 /// Keys on the card's land: matches land_trace if provided, else the latest canonical deploy for this card.
 pub fn units_from_deploy_log(log_content: &str, card: u32, land_trace: Option<&str>) -> Vec<String> {
@@ -725,6 +746,22 @@ pub fn verify_manifest_records<F>(
 where
     F: Fn(&str) -> Option<String>,
 {
+    verify_manifest_records_with(records, expected_units, card, |unit| {
+        read_running_cdhash(unit).ok_or_else(|| format!("card #{card}: binary '{unit}' is not running or cdhash cannot be read"))
+    })
+}
+
+/// #5065 AC8 (Borg Queen 16:59) — the same check with a reader that says why it could not
+/// read: a product's receipt refusal (wrong owner, no receipt) reaches the verdict verbatim.
+pub fn verify_manifest_records_with<F>(
+    records: &[DeploymentRecord],
+    expected_units: &[String],
+    card: u32,
+    read_running_cdhash: F,
+) -> Result<usize, String>
+where
+    F: Fn(&str) -> Result<String, String>,
+{
     if expected_units.is_empty() {
         return Ok(0);
     }
@@ -738,8 +775,7 @@ where
         if rec.cdhash.trim().is_empty() {
             return Err(format!("card #{card}: manifest record for '{unit}' has empty cdhash"));
         }
-        let running_cdhash = read_running_cdhash(unit)
-            .ok_or_else(|| format!("card #{card}: binary '{unit}' is not running or cdhash cannot be read"))?;
+        let running_cdhash = read_running_cdhash(unit)?;
 
         if running_cdhash != rec.cdhash {
             return Err(format!(
@@ -861,6 +897,55 @@ mod tests_4773 {
 
         let units_other_trace = units_from_deploy_log(log, 4773, Some("diff-trace"));
         assert!(units_other_trace.is_empty());
+    }
+
+    /// #5065 AC8 — a product land is named by its deploy.completed; a chorus land is not.
+    /// NEGATIVE PROOF: another card's, a werk target's, or another trace's product is not read.
+    #[test]
+    fn a_product_land_is_read_from_its_deploy_completed_5065() {
+        let log = r#"{"event":"deploy.completed","card_id":5064,"trace_id":"t1","target":"canonical","deployed":"wine-diary-api=abc","product":"wine-diary"}
+{"event":"deploy.completed","card_id":4773,"trace_id":"t2","target":"canonical","deployed":"werk-deploy"}
+{"event":"deploy.completed","card_id":5066,"trace_id":"t3","target":"werk","deployed":"x=1","product":"other"}
+"#;
+        assert_eq!(product_from_deploy_log(log, 5064, None).as_deref(), Some("wine-diary"));
+        assert_eq!(product_from_deploy_log(log, 5064, Some("t1")).as_deref(), Some("wine-diary"));
+        assert_eq!(product_from_deploy_log(log, 5064, Some("other-trace")), None);
+        assert_eq!(product_from_deploy_log(log, 4773, None), None, "a chorus land has no product");
+        assert_eq!(product_from_deploy_log(log, 5066, None), None, "a werk deploy is not the land");
+        assert_eq!(units_from_deploy_log(log, 5064, None), vec!["wine-diary-api".to_string()]);
+    }
+
+    /// #5065 AC8 — a product's row is proved against its account's newest installed receipt.
+    /// NEGATIVE PROOFS (prove red): no row; the receipt's cdhash is not the row's; a receipt
+    /// whose owner is not the product's account (its refusal said verbatim).
+    #[test]
+    fn a_product_row_is_proved_against_its_receipt_5065() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("bp-5065-{}-{n}", std::process::id()));
+        for d in ["receipts", "bin"] { std::fs::create_dir_all(root.join(d)).unwrap(); }
+        std::fs::write(root.join("receipts/1796420430390-25bde886a110.installed"),
+            "cdhash\tH1\nbinary\twine-diary-api\ncommit\t25bde886\ncard\t5064\n").unwrap();
+        let me = String::from_utf8(std::process::Command::new("/usr/bin/id").arg("-un").output().unwrap().stdout).unwrap().trim().to_string();
+        let r = root.to_str().unwrap().to_string();
+        let read = |seam: Option<String>| { let r = r.clone(); move |bin: &str| {
+            match &seam { Some(s) => std::env::set_var("CHORUS_PRODUCT_ACCOUNT", s), None => std::env::remove_var("CHORUS_PRODUCT_ACCOUNT") }
+            let got = running_from_receipts(&r, "wine-diary", bin).map(|(_, h)| h);
+            std::env::remove_var("CHORUS_PRODUCT_ACCOUNT");
+            got
+        }};
+        let row = |h: &str| vec![DeploymentRecord { name: "dep-5064-wine-diary-api-1".into(), card_id: "5064".into(),
+            deployed_unit: "wine-diary-api".into(), deployed_commit: "25bde886".into(), cdhash: h.into(),
+            sha256: String::new(), target_machine: "library".into() }];
+        let want = vec!["wine-diary-api".to_string()];
+        assert_eq!(verify_manifest_records_with(&row("H1"), &want, 5064, read(Some(me.clone()))), Ok(1));
+        let e = verify_manifest_records_with(&[], &want, 5064, read(Some(me.clone()))).unwrap_err();
+        assert!(e.contains("missing deployment manifest"), "{e}");
+        let e = verify_manifest_records_with(&row("H2"), &want, 5064, read(Some(me.clone()))).unwrap_err();
+        assert!(e.contains("running cdhash 'H1' != manifest cdhash 'H2'"), "{e}");
+        // the fixture is owned by the runner: without the seam that is not the product's account
+        let e = verify_manifest_records_with(&row("H1"), &want, 5064, read(None)).unwrap_err();
+        assert!(e.contains("never runs as") || e.contains("not the product's own account"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

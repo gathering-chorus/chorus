@@ -170,6 +170,10 @@ function memberRows(cls, sizes) {
     if (m.inverse) rules.push('sh:inversePath — something else must point here');
     if (m.allowed && m.allowed.length) rules.push('sh:in — closed value set');
     if (m.pattern) rules.push('sh:pattern ' + escq(m.pattern));
+    // #5065 AC7 — the value rules the generated API enforces
+    if (m.minInclusive != null) rules.push('sh:minInclusive ' + escq(m.minInclusive));
+    if (m.maxInclusive != null) rules.push('sh:maxInclusive ' + escq(m.maxInclusive));
+    if (m.minLength != null) rules.push('sh:minLength ' + escq(m.minLength));
     if (m.edge && !m.inverse) rules.push('sh:class');
     if (m.max === 1 && m.min === 0) rules.push('absent = off');
     const def = m.definition
@@ -192,12 +196,14 @@ function classBlock(cls, domName, sizes) {
   const clsDef = cls.definition
     ? `<div class="clsdef">${escq(cls.definition)}</div>`
     : '<div class="clsdef none">no definition — rdfs:comment missing on the class</div>';
+  // #5065 AC7 — the class's cross-row rules (sh:sparql), by their message
+  const clsRules = (cls.rules || []).map((r) => `<div class="clsdef">sh:sparql — ${escq(r)}</div>`).join('');
   return `<div class="cls" data-cls="${escq(cls.name)}">
     <div class="clshead"><span class="clsname">${escq(cls.name)}</span>
       <span class="clsdom">${escq(domName)}</span><span class="grow"></span>
       <span class="${cls.served === false ? 'cpill warn' : 'cpill'}">${rowsTxt}</span>
       <span class="${covCls}">${cov}</span></div>
-    ${clsDef}
+    ${clsDef}${clsRules}
     <table class="sch"><thead><tr><th>Field &amp; definition</th><th>Req</th><th>Card</th><th>Type</th><th>Points at</th><th>Rule</th></tr></thead>
     <tbody>${memberRows(cls, sizes)}</tbody></table>
   </div>`;
@@ -232,13 +238,17 @@ window.pick = pick;
   const out = document.getElementById('out');
   let atlas;
   try {
-    const r = await fetch(window.basePath('/api/athena/class-atlas'));
+    // #5065 AC7 — ?product=<name> draws that product from its own model files
+    const product = new URLSearchParams(location.search).get('product');
+    const r = await fetch(window.basePath('/api/athena/class-atlas' + (product ? '?product=' + encodeURIComponent(product) : '')));
     atlas = await r.json();
-    if (!r.ok || atlas.storeReachable === false) throw new Error('store-unreachable');
-  } catch {
+    if (!r.ok || atlas.storeReachable === false) throw new Error(atlas && atlas.message ? atlas.message : 'store-unreachable');
+  } catch (e) {
     // The store said nothing — say THAT, never render an empty model as truth.
     out.className = 'astatus err';
-    out.textContent = 'Store unreachable — the atlas cannot be drawn (this is a finding, not an empty model).';
+    out.textContent = (atlas && atlas.product)
+      ? 'The model of ' + atlas.product + ' could not be read — ' + e.message + ' (this is a finding, not an empty model).'
+      : 'Store unreachable — the atlas cannot be drawn (this is a finding, not an empty model).';
     return;
   }
   const nav = document.getElementById('nav');
@@ -246,7 +256,7 @@ window.pick = pick;
   // #4053 — if athena-make could not be asked, say so ONCE at the top rather
   // than letting every class read as "not served". Could-not-ask and
   // not-served are different findings and must not collapse into one.
-  if (atlas.servedReachable === false) {
+  if (atlas.servedReachable === false && !atlas.product) {
     const warn = document.createElement('div');
     warn.className = 'astatus err';
     warn.textContent = 'athena-make unreachable at ' + (atlas.servedFrom || '?') +

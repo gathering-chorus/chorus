@@ -189,6 +189,8 @@ fn check_manifest(
         Err(e) => return Outcome::Unmeasured(format!("door returned unparseable manifest: {e}")),
     };
 
+    // #5065 AC8 — a product land is read from its account's receipts, not the chorus bin dir
+    let mut product: Option<String> = None;
     let expected = if let Some(exp) = expected_override {
         exp.to_vec()
     } else {
@@ -201,11 +203,22 @@ fn check_manifest(
         };
         let land_trace = std::env::var("CHORUS_TRACE_ID").ok().filter(|s| !s.trim().is_empty())
             .or_else(|| std::fs::read_to_string(format!("/tmp/{card}-trace")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+        product = product_from_deploy_log(&log_text, card, land_trace.as_deref());
         units_from_deploy_log(&log_text, card, land_trace.as_deref())
     };
 
     if expected.is_empty() {
         return Outcome::Met("no binaries deployed for this card".into());
+    }
+
+    if let Some(p) = product {
+        let root = product_root(&p);
+        let reader = |bin: &str| running_from_receipts(&root, &p, bin).map(|(_, cdhash)| cdhash)
+            .map_err(|why| format!("card #{card}: {p}'s {bin} cannot be read from its receipts: {why}"));
+        return match verify_manifest_records_with(&records, &expected, card, reader) {
+            Ok(n) => Outcome::Met(format!("verified {n} deployment record(s) against {p}'s installed receipt")),
+            Err(why) => Outcome::NotMet(why),
+        };
     }
 
     let bin_dir = match get_chorus_bin_dir() {

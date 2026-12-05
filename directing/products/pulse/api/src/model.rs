@@ -256,3 +256,15 @@ pub const CLASSES: &[ClassDef] = &[
         ],
     },
 ];
+
+/// #5065 AC6 — the value rules the model puts on fields (checks.rs applies them on every write).
+pub const CHECKS: &[crate::checks::Check] = &[
+];
+
+/// #5065 AC4 — each class's sh:sparql rules: a write the SELECT answers for is refused and undone.
+pub const SPARQL_RULES: &[(&str, &str, &str)] = &[
+];
+
+/// #5065 AC4 — sh:inversePath caps: (class, predicate, most rows that may point at one row through it).
+pub const INVERSE_MAX: &[(&str, &str, usize)] = &[
+];

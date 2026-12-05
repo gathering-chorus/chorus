@@ -4,6 +4,10 @@
 #[path = "../src/model.rs"]
 #[allow(dead_code)]
 mod model;
+// #5065 AC6 — model.rs names the value rules' type, which lives beside it
+#[path = "../src/checks.rs"]
+#[allow(dead_code)]
+mod checks;
 
 #[test]
 fn every_class_has_a_route_a_graph_and_a_kind() {

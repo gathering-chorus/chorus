@@ -39,6 +39,13 @@ pub trait RowStore: Send + Sync {
     fn subject_of(&self, class: &ClassDef, name: &str) -> Result<String, String> {
         Ok(iri(class, name))
     }
+    /// #5065 AC4 — how many solutions a rule's SELECT has, read over every graph at once (the
+    /// default graph as the union of the named ones: rows live in named graphs, and a rule
+    /// asked of an empty default graph would always pass). A store that cannot read it so
+    /// says so; a rule is never passed unread.
+    fn rule_hits(&self, _select: &str) -> Result<usize, String> {
+        Err("this store cannot check the model's sh:sparql rules".into())
+    }
 }
 
 /// #4744 — one filter for every collection: each `eq` field holds the value (a literal
@@ -190,6 +197,11 @@ pub trait Engine: Send + Sync {
         let vars: Vec<String> = rows.first().map(|r| r.keys().cloned().collect()).unwrap_or_default();
         Ok(json!({ "head": { "vars": vars }, "results": { "bindings": rows } }).to_string())
     }
+    /// #5065 AC4 — a SELECT over the union of every graph. Only a store that can be told to
+    /// read it so answers; the rest refuse, so a rule never reads an empty default graph.
+    fn select_union(&self, _query: &str) -> Result<usize, String> {
+        Err("store: this engine cannot read every graph as one; the model's sh:sparql rules need an embedded store".into())
+    }
     /// The embedded store itself, for the backup and restore drill; None for a remote one.
     fn as_embedded(&self) -> Option<&Embedded> {
         None
@@ -217,6 +229,9 @@ pub struct Door {
 impl Engine for Door {
     fn select(&self, query: &str) -> Result<Vec<Map<String, Value>>, String> {
         self.reads.select(query)
+    }
+    fn select_union(&self, query: &str) -> Result<usize, String> {
+        self.reads.select_union(query)
     }
     fn update(&self, _update: &str) -> Result<(), String> {
         Err("store: a door store sends no SPARQL update; writes go through the door".into())
@@ -330,6 +345,11 @@ impl Engine for Remote {
     fn update(&self, update: &str) -> Result<(), String> {
         sparql_update(&self.endpoint, &self.auth, update)
     }
+    /// #5065 AC4 — the endpoint's default graph is the union of its named graphs (Fuseki's
+    /// `unionDefaultGraph`, set on the team's dataset; Borg Queen measured it 18:01).
+    fn select_union(&self, query: &str) -> Result<usize, String> {
+        self.select(query).map(|r| r.len())
+    }
 }
 
 /// Embedded Oxigraph (RocksDB in a folder). One process writes it at a time.
@@ -383,6 +403,15 @@ impl Engine for Embedded {
     fn update(&self, update: &str) -> Result<(), String> {
         oxigraph::sparql::SparqlEvaluator::new().parse_update(update).map_err(|e| format!("store: {e}"))?
             .on_store(&self.store).execute().map_err(|e| format!("store: {e}"))
+    }
+    fn select_union(&self, query: &str) -> Result<usize, String> {
+        use oxigraph::sparql::{QueryResults, SparqlEvaluator};
+        let mut q = SparqlEvaluator::new().parse_query(query).map_err(|e| format!("store: rule: {e}"))?;
+        q.dataset_mut().set_default_graph_as_union();
+        match q.on_store(&self.store).execute().map_err(|e| format!("store: {e}"))? {
+            QueryResults::Solutions(s) => s.map(|r| r.map_err(|e| format!("store: {e}"))).collect::<Result<Vec<_>, _>>().map(|v| v.len()),
+            _ => Err("store: a rule must be a SELECT".into()),
+        }
     }
     fn as_embedded(&self) -> Option<&Embedded> {
         Some(self)
@@ -637,6 +666,10 @@ impl RowStore for Sparql {
             return d.batch(graph, &write_lines(subject, type_of, fields, whole, &existing));
         }
         self.engine.update(&write_update(graph, subject, type_of, fields, whole))
+    }
+
+    fn rule_hits(&self, select: &str) -> Result<usize, String> {
+        self.engine.select_union(select)
     }
 
     fn delete(&self, graph: &str, subject: &str) -> Result<(), String> {

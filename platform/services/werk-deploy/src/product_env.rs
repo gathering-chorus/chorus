@@ -24,6 +24,57 @@ pub fn product_port(role: &str) -> R<u16> {
     Ok(PRODUCT_BASE_PORT + slot as u16)
 }
 
+/// #5065 AC5 — the first role's product page port (the product's own web server, when the
+/// repo has one); each role's is this plus its slot. Clear of every demo port (test below).
+pub const PRODUCT_WEB_BASE_PORT: u16 = 3521;
+
+/// The role's product page port.
+pub fn product_web_port(role: &str) -> R<u16> {
+    Ok(PRODUCT_WEB_BASE_PORT + (product_port(role)? - PRODUCT_BASE_PORT))
+}
+
+/// #5065 AC5 (Jeff 16:03) — the seed a product's demo starts from: `designing/data/demo-seed.trig`
+/// in the product repo (its people, so the invited sign in and no one else). None when the repo
+/// has none: the demo then starts empty, and every sign-in is refused.
+pub fn demo_seed(werk_root: &str) -> Option<String> {
+    let p = Path::new(werk_root).join("designing/data/demo-seed.trig");
+    p.is_file().then(|| p.to_string_lossy().into_owned())
+}
+
+/// #5065 AC5 — the product's own page server, when the repo has one (`web/serve.py`).
+pub fn product_web(werk_root: &str) -> Option<String> {
+    let p = Path::new(werk_root).join("web/serve.py");
+    p.is_file().then(|| p.to_string_lossy().into_owned())
+}
+
+/// #5065 AC5 — load the seed into the demo's scratch store with the product binary's own
+/// `load` (the same env the demo runs with, so it lands in the demo store and nowhere else).
+/// Ok(None) when the repo has no seed; Err when the load fails (the demo is not started).
+pub fn seed_demo(binary: &str, werk_root: &str, env: &[(String, String)]) -> R<Option<String>> {
+    let Some(seed) = demo_seed(werk_root) else { return Ok(None) };
+    let o = std::process::Command::new(binary).args(["load", &seed]).env_clear()
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))).output()
+        .map_err(|e| format!("product demo: seed load could not run {binary}: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("product demo: loading {seed} failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
+    }
+    Ok(Some(seed))
+}
+
+/// #5065 AC5 — the page server's environment: its port, the demo API, photos in the demo dir,
+/// the page at the root (no /<product> prefix on a demo port), HOME the demo dir. Pure.
+pub fn product_web_env(product: &str, web_port: u16, api_port: u16, demo_dir: &str) -> Vec<(String, String)> {
+    let p = settings_prefix(product);
+    vec![
+        (format!("{p}WEB_BIND"), format!("127.0.0.1:{web_port}")),
+        (format!("{p}API"), format!("http://127.0.0.1:{api_port}")),
+        (format!("{p}PHOTOS"), format!("{demo_dir}/photos")),
+        (format!("{p}WEB_BASE"), String::new()),
+        ("HOME".into(), demo_dir.into()),
+        ("PATH".into(), "/usr/bin:/bin".into()),
+    ]
+}
+
 /// The launchd label of a role's product demo. `product-` keeps it apart from every
 /// chorus service label, so env_down can find it by its prefix.
 pub fn product_label(product: &str, role: &str) -> String {
@@ -166,6 +217,8 @@ pub fn product_env_up(role: &str, werk_root: &str, canonical_root: &str, product
     if let Some(leak) = product_env_leak(&env, product) {
         return Err(format!("product demo: refusing to start {product} — {leak}"));
     }
+    // #5065 AC5 — the demo's people come from the product repo's seed, before the API starts
+    let seeded = seed_demo(&binary, werk_root, &env)?;
     let label = product_label(product, role);
     let plist_path = format!("{home}/Library/LaunchAgents/{label}.plist");
     let log = format!("{demo_dir}/daemon.log");
@@ -207,7 +260,57 @@ pub fn product_env_up(role: &str, werk_root: &str, canonical_root: &str, product
         return Err(format!("product demo: {product} (pid {pid}) opened a live surface {f}; booted out"));
     }
     crate::emit_spine(home_p, "env.up.smoked", role, card, trace, &[("svc", product), ("port", &port_s), ("result", "ok")]);
-    Ok(format!("env_up role={role} {product}=:{port}"))
+    let page = match product_web(werk_root) {
+        Some(serve) => format!(" page=:{}", start_product_web(role, product, &serve, port, &demo_dir, &dom)?),
+        None => String::new(),
+    };
+    let seed = seeded.map(|s| format!(" seed={s}")).unwrap_or_else(|| " seed=none".into());
+    Ok(format!("env_up role={role} {product}=:{port}{page}{seed}"))
+}
+
+/// #5065 AC5 — the page server's launch file: python3 running the repo's serve.py. Pure.
+pub fn product_web_plist(label: &str, serve: &str, demo_dir: &str, env: &[(String, String)]) -> String {
+    product_plist(label, "/usr/bin/python3", demo_dir, env, &format!("{demo_dir}/web.log"))
+        .replacen("<string>/usr/bin/python3</string>\n", &format!("<string>/usr/bin/python3</string>\n    <string>{}</string>\n", xml_escape(serve)), 1)
+}
+
+/// #5065 AC5 — start the product's page server beside the demo API, under the same membrane
+/// (no live surface in its env, its port free first), and wait for its page. Returns its port.
+fn start_product_web(role: &str, product: &str, serve: &str, api_port: u16, demo_dir: &str, dom: &str) -> R<u16> {
+    let web_port = product_web_port(role)?;
+    let env = product_web_env(product, web_port, api_port, demo_dir);
+    if let Some(leak) = product_env_leak(&env, product) {
+        return Err(format!("product demo: refusing to start {product}'s page — {leak}"));
+    }
+    let _ = fs::create_dir_all(format!("{demo_dir}/photos"));
+    let label = product_label(&format!("{product}-web"), role);
+    let home = std::env::var("HOME").unwrap_or_default();
+    let plist_path = format!("{home}/Library/LaunchAgents/{label}.plist");
+    let unit = format!("{dom}/{label}");
+    let _ = launchctl(&["bootout", &unit]);
+    if port_in_use(web_port) {
+        return Err(format!("product demo: page port {web_port} is already in use; free it first"));
+    }
+    fs::write(&plist_path, product_web_plist(&label, serve, demo_dir, &env)).map_err(|e| format!("product demo: write {plist_path}: {e}"))?;
+    launchctl_out(&["bootstrap", dom, &plist_path]).map_err(|e| format!("product demo: {e} (plist {plist_path})"))?;
+    let url = format!("http://127.0.0.1:{web_port}/");
+    let t = Instant::now();
+    while !std::process::Command::new("/usr/bin/curl").args(["-s", "-f", "-o", "/dev/null", "--max-time", "5", &url])
+        .status().map(|s| s.success()).unwrap_or(false) {
+        if t.elapsed() >= crate::demo_env::smoke_timeout() {
+            return Err(format!("product demo: {product}'s page did not answer {url} (log {demo_dir}/web.log)"));
+        }
+        sleep(Duration::from_millis(500));
+    }
+    // Borg Queen 18:22 — what the page server opened is read too, as the API's is
+    let pid = pid_of(&unit).ok_or_else(|| format!("product demo: {unit} answered but launchd names no pid for it"))?;
+    let open = std::process::Command::new("/usr/sbin/lsof").args(["-p", &pid.to_string(), "-Fn"]).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).map_err(|e| format!("product demo: lsof: {e}"))?;
+    if let Some(f) = opened_live_path(&open, product) {
+        let _ = launchctl(&["bootout", &unit]);
+        return Err(format!("product demo: {product}'s page (pid {pid}) opened a live surface {f}; booted out"));
+    }
+    Ok(web_port)
 }
 
 /// Tear down every product demo of the role (any product): bootout and remove its plist.
@@ -259,6 +362,9 @@ mod tests {
         for role in crate::demo_env::known_roles() {
             let p = product_port(role).unwrap();
             assert!(!seen.contains(&p), "product port {p} for {role} is a chorus demo port");
+            // #5065 AC5 — the page port too
+            let w = product_web_port(role).unwrap();
+            assert!(!seen.contains(&w), "product page port {w} for {role} is a chorus demo port");
         }
         assert!(product_port("ghost").is_err());
     }

@@ -46,6 +46,8 @@ pub mod demo_env;
 pub mod product_env;
 // #4522 AC13 — a target repo's deploy-prod: a release into the product's own account
 pub mod product_release;
+// #5065 AC1 — the land reads back every binary it installed before it says done
+pub mod installed_gate;
 
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
@@ -2526,6 +2528,9 @@ fn deploy_canonical(home: &Path, werk_s: &str, role: &str, card: u64, trace: &st
     let record = fs::read_to_string(home.join("ops/logs/werk-deploy.jsonl")).unwrap_or_default();
     let demo = demo_cdhashes(&record, card);
     let demo_bins = demo_bin_cdhashes(&record, card);
+    // #5065 AC1 — every binary the land installs, with the bundle's cdhash for it: read
+    // back after the installs and restarts, before deploy.completed and the Deployment rows
+    let mut land_bins: installed_gate::Expected = Vec::new();
     // #5060 AC2 — deploy-prod ships the commit's bundle and builds nothing. No bundle
     // for the werk's commit refuses the land before anything is copied.
     if !crates.is_empty() {
@@ -2542,6 +2547,12 @@ fn deploy_canonical(home: &Path, werk_s: &str, role: &str, card: u64, trace: &st
                 rebuild.join(","))));
         }
         prod_hashes.extend(promoted);
+        for c in &crates {
+            let bins = crate_binaries_in(&Path::new(werk_s).join(crate_rel_dir(Path::new(werk_s), c)));
+            let exp = installed_gate::expected_from_bundle(&bins, &|b| bundle_file(&bundle, b), &|f| file_cdhash(f))
+                .map_err(|e| died(home, role, card, trace, "installed-gate-unreadable", format!("{c}: {e}")))?;
+            land_bins.extend(exp);
+        }
     }
     // #5060 AC4 — each TS daemon this land ships comes from the bundle: its dist and sha.
     let mut ts_dists: Vec<(String, (String, String))> = Vec::new();
@@ -2698,6 +2709,23 @@ fn deploy_canonical(home: &Path, werk_s: &str, role: &str, card: u64, trace: &st
         labels.push(format!("athena-handoff[model={}]", model_files.len()));
     }
 
+    // #5065 AC1 — read back every binary this land installed, after every install and
+    // restart: a binary that is not the bundle's stops the land here, so no deploy.completed
+    // and no Deployment row ever names a stale file (#5060 and #4522 left chorus-make and
+    // chorus-crawl stale, and the row stamped the stale cdhash, so the prover said Proven).
+    if !crates.is_empty() {
+        let read = |b: &str| file_cdhash(&resolve_binary_target_path(&installed_path("canonical", role, b)));
+        match installed_gate::installed_verdict(&land_bins, &read) {
+            Ok(n) => jsonl(home, role, card, trace, "verified",
+                &format!(",\"kind\":\"land-installed\",\"target\":\"canonical\",\"binaries\":{}", n)),
+            Err(why) => {
+                emit_spine(home, "deploy.failed", role, card, trace, &[("reason", "installed-cdhash-mismatch"),
+                    ("failureClass", failure_class("installed-cdhash-mismatch"))]);
+                return Err(died(home, role, card, trace, "installed-cdhash-mismatch", why));
+            }
+        }
+    }
+
     let only = labels.join(",");
 
     // #3517 — the one-sha invariant GATE (AC5). The canonical deploy built origin/main HEAD;
@@ -2796,6 +2824,18 @@ pub fn resolve_deployer_token(home: &Path) -> Option<String> {
     }
 }
 
+/// #5065 (Borg Queen guard B) — does a row name `dep-<card>-<unit>-<epoch>` name this unit?
+/// The unit is everything between the card and the epoch, so a hyphenated binary
+/// (wine-diary-api) matches whole; the old split read only its last part ("api"). Pure.
+pub fn deployment_name_names_unit(name: &str, unit: &str) -> bool {
+    name.strip_prefix("dep-")
+        .and_then(|r| r.split_once('-'))
+        .filter(|(card, _)| !card.is_empty() && card.chars().all(|c| c.is_ascii_digit()))
+        .and_then(|(_, r)| r.rsplit_once('-'))
+        .filter(|(_, epoch)| !epoch.is_empty() && epoch.chars().all(|c| c.is_ascii_digit()))
+        .is_some_and(|(u, _)| u == unit)
+}
+
 /// #4773 AC3 / AC6 — look up latest Deployment row for this binary
 pub fn latest_deployment_for_binary(door_url: &str, bin: &str) -> Option<String> {
     let url = format!("{}/v1/cicd/deployments", door_url.trim_end_matches('/'));
@@ -2816,8 +2856,7 @@ pub fn latest_deployment_for_binary(door_url: &str, bin: &str) -> Option<String>
             if let Some(unit) = row.get("deployedUnit").and_then(|u| u.as_str()) {
                 unit == bin
             } else if let Some(name) = row.get("name").and_then(|n| n.as_str()) {
-                let parts: Vec<&str> = name.split('-').collect();
-                parts.len() >= 3 && parts[parts.len() - 2] == bin
+                deployment_name_names_unit(name, bin)
             } else {
                 false
             }
