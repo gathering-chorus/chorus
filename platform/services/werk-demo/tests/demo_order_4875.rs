@@ -56,3 +56,31 @@ fn the_owner_brief_does_not_read_as_demo_ready_to_the_clearing_router() {
     let b = owner_brief(4875, &l, true, &[]);
     assert!(!b.to_lowercase().contains("demo ready") && !b.contains("[demo]"), "{b}");
 }
+
+/// #5070 AC2 — the owner vouch for a Wine Diary demo accepts the LAN link and still refuses localhost.
+#[test]
+fn the_wine_diary_owner_vouch_accepts_lan_link_and_refuses_localhost_5070() {
+    let mut witness = String::new();
+    for g in werk_demo::REQUIRED_GATES {
+        witness.push_str(&format!(
+            "{{\"event\":\"demo.gate.result\",\"card_id\":5067,\"round\":\"r1\",\"patch\":\"p1\",\"gate\":\"{g}\",\"result\":\"pass\"}}\n"
+        ));
+    }
+    witness.push_str(&werk_demo::vouch_line(5067, "borg-queen", "navigator", "r1", "p1", "", "", "", "verified"));
+    witness.push('\n');
+
+    let with_url = |url: &str| {
+        let mut w = witness.clone();
+        w.push_str(&werk_demo::vouch_line(5067, "silas", "owner", "r1", "p1", url, "401 on LAN tastings", "", ""));
+        w.push('\n');
+        werk_demo::vouch_missing(&w, 5067, "r1", "p1", "silas")
+    };
+
+    assert!(with_url("http://192.168.86.36:3511/v1/wine-diary-tastings/tastings").is_empty(), "LAN API link must be accepted");
+    assert!(with_url("http://192.168.86.36:3521/").is_empty(), "LAN page link must be accepted");
+    // NEGATIVE PROOF: localhost and 127.0.0.1 are refused
+    let local = with_url("http://localhost:3511/v1/wine-diary-tastings/tastings");
+    assert!(local.iter().any(|m| m.contains("not reachable from Jeff's phone")), "localhost must be refused: {local:?}");
+    let loopback = with_url("http://127.0.0.1:3511/v1/wine-diary-tastings/tastings");
+    assert!(loopback.iter().any(|m| m.contains("not reachable from Jeff's phone")), "127.0.0.1 must be refused: {loopback:?}");
+}

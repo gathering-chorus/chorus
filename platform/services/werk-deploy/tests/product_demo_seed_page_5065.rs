@@ -79,7 +79,7 @@ fn the_demo_serves_the_product_s_page_beside_its_api_5065() {
     let env = product_web_env("wine-diary", web, api, "/w/target/demo");
     let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
     assert_eq!(get("WINE_DIARY_API"), format!("http://127.0.0.1:{api}"), "the page talks to the demo API");
-    assert_eq!(get("WINE_DIARY_WEB_BIND"), format!("127.0.0.1:{web}"));
+    assert_eq!(get("WINE_DIARY_WEB_BIND"), format!("0.0.0.0:{web}"));
     assert_eq!(get("WINE_DIARY_PHOTOS"), "/w/target/demo/photos", "photos in the demo dir, never ~/.wine-diary");
     assert_eq!(get("WINE_DIARY_WEB_BASE"), "", "the page at the root of its demo port");
     assert_eq!(product_web_env_leak(&env), None);
