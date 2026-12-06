@@ -91,7 +91,7 @@ fn world(tag: &str, card: u64) -> World {
     write_bundle(w, &bundle_commit(w).unwrap(), &[BuiltUnit { kind: "product".into(), name: API.into(),
         hash: cdhash.clone(), src: bin.to_string_lossy().into_owned(), file: API.into() }]).unwrap();
     let root = t.join("acct");
-    for d in ["inbox", "receipts", "bin"] { fs::create_dir_all(root.join(d)).unwrap(); }
+    for d in ["inbox", "receipts", "bin", "logs"] { fs::create_dir_all(root.join(d)).unwrap(); }
     exec(&t.join("restart"), "#!/bin/sh\nexit 0\n");
     exec(&t.join("health"), &format!("#!/bin/sh\nexec '{}/bin/{API}'\n", root.display()));
     World { t, home, base, root, cdhash }
