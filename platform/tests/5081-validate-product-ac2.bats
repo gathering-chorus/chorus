@@ -4,7 +4,8 @@
 #
 # #5081 AC2 — a product that cannot be read is UNMEASURED (exit 2), never clean; the repo root matches the Atlas.
 
-load 5081-helpers
+# Shared setup, named so a change to it runs this suite: platform/tests/5081-helpers.bash
+source "$BATS_TEST_DIRNAME/5081-helpers.bash"
 
 @test "AC2 NEGATIVE PROOF: an unknown product is UNMEASURED (exit 2), never clean" {
   run "$BIN" --product nosuch

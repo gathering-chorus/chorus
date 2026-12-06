@@ -1,4 +1,7 @@
-# #5081 — shared fixture for the 5081-validate-product-ac*.bats suites (sourced, not run)
+#!/usr/bin/env bash
+# @test-type: helper — sourced by the #5081 5081-validate-product-ac*.bats suites
+# @domain: knowledge
+# @card: #5081
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 BIN="$ROOT/target/$(id -un)/release/athena-validate"
 NS="https://example.com/fx#"

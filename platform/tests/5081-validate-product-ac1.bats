@@ -4,7 +4,8 @@
 #
 # #5081 AC1 — a product conforms (exit 0); a planted field violation is dirty (exit 1) and named; output order is stable.
 
-load 5081-helpers
+# Shared setup, named so a change to it runs this suite: platform/tests/5081-helpers.bash
+source "$BATS_TEST_DIRNAME/5081-helpers.bash"
 
 @test "AC1: a clean product conforms and exits 0" {
   fixture "$PRODUCT_REPOS_DIR/fx" all ok
