@@ -152,9 +152,9 @@ setup() {
   <${NS}b-4> a <${NS}Bottle> ; <${NS}addedAt> "also nope" .
 }
 EOF
-  a=$("$BIN" --product fx | grep '^graph-issue' | md5)
+  a=$("$BIN" --product fx | grep '^graph-issue' | shasum)
   for _ in 1 2 3 4; do
-    b=$("$BIN" --product fx | grep '^graph-issue' | md5)
+    b=$("$BIN" --product fx | grep '^graph-issue' | shasum)
     [ "$a" = "$b" ] || { echo "run differed: $a vs $b"; return 1; }
   done
   # NEGATIVE PROOF: the lines are in sorted order, so a shuffle would show
