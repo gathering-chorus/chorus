@@ -1197,9 +1197,12 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
     run_in_env(&out_s, &[("CARGO_TARGET_DIR", target.as_str())], "cargo", &["build", "--release", "--quiet"])
         .map_err(|e| fail("compile", format!("{product}: the generated API does not compile: {e}")))?;
     let src = built_binary(werk_s, &account, &binary);
-    // #5070 AC3 — sign with the same stable Chorus Local Signing identity as build-signed.sh so
-    // macOS Application Firewall (socketfilterfw) never drops LAN HTTP to an ad-hoc product binary.
+    // #5078 AC4 (Jeff 19:51) — ad hoc, with a stable identifier: the signature macOS accepts for
+    // the product's launchd daemon (the #5070 certificate made launchd refuse it at launch)
     sign_product_binary(&src, &binary).map_err(|e| fail("sign", format!("{product}: {e}")))?;
+    if let Some(why) = product_signature_refused(&codesign_display(&src), &binary) {
+        return Err(fail("sign", format!("{product}: {why}")));
+    }
     let hash = signed_cdhash(&src).map_err(|e| fail("cdhash", format!("{product}: {e}")))?;
     // #5078 AC3 — the page is built with the API: the demo and the release both need web/dist
     let page = build_product_page(werk_s).map_err(|e| fail("page", format!("{product}: {e}")))?;
@@ -1216,7 +1219,13 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
         BuiltUnit { kind: "product".into(), name: binary.clone(), hash: hash.clone(), src, file: binary.clone() },
         BuiltUnit { kind: "generator".into(), name: "athena-gen".into(), hash: gen_tree, src: gen_dir_s, file: "athena-gen".into() },
     ];
-    let written = write_bundle(werk_s, &bundle_commit(werk_s)?, &built);
+    let commit = bundle_commit(werk_s)?;
+    // Kade 19:54 — a bundle kept for this commit whose product is not signed ad hoc (the #5068
+    // 44e446e bundle, cert-signed) is set aside, so this build's ad hoc binary is the one kept
+    if let Some(note) = set_aside_refused_bundle(werk_s, &commit, &binary).map_err(|e| fail("bundle-unwritable", format!("{product}: {e}")))? {
+        println!("bundle: {note}");
+    }
+    let written = write_bundle(werk_s, &commit, &built);
     let _ = fs::remove_dir_all(&gen_dir);
     let dir = written.map_err(|e| fail("bundle-unwritable", format!("bundle: {e}")))?;
     jsonl(home, role, card, trace, "bundle.written", &format!(",\"dir\":\"{}\",\"units\":2", dir));
@@ -1253,38 +1262,63 @@ pub fn build_product_page(werk_s: &str) -> R<Option<String>> {
 /// built it: `path\tsha256` (bundle path `generator/athena-gen/generator.tsv`).
 pub const PRODUCT_GENERATOR_FILE: &str = "generator.tsv";
 
-/// #5070 AC3 — default signing identity for product binaries (same Chorus Local Signing cert
-/// as `platform/scripts/build-signed.sh`), overridable via `CHORUS_SIGNING_IDENTITY`.
-pub const PRODUCT_SIGNING_IDENTITY: &str = "9086CB9855BC4642CA03D0B6415A50BD90B86AE3";
-
-pub fn product_signing_identity() -> String {
-    std::env::var("CHORUS_SIGNING_IDENTITY").ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| PRODUCT_SIGNING_IDENTITY.to_string())
-}
-
 pub fn product_signing_identifier(binary: &str) -> String {
     format!("com.chorus.product.{binary}")
 }
 
-/// #5070 AC3 — sign a product binary with a stable identity and identifier so macOS
-/// Application Firewall does not drop LAN traffic as ad-hoc/linker-signed churn.
+/// #5078 AC4 (Jeff 19:51) — sign a product binary ad hoc with its stable identifier. Never a
+/// certificate: launchd refused the Chorus Local Signing-signed wine-diary-api at launch
+/// (OS_REASON_CODESIGNING, #5068 land 19:00), and that self-signed cert never earned the
+/// firewall's signed-software allow either. `CHORUS_SIGNING_IDENTITY` is not read here.
 pub fn sign_product_binary(binary_path: &str, binary_name: &str) -> R<()> {
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
-    let identity = product_signing_identity();
     let identifier = product_signing_identifier(binary_name);
     let o = Command::new("codesign")
-        .args(["--force", "--sign", &identity, "--identifier", &identifier, binary_path])
+        .args(["--force", "--sign", "-", "--identifier", &identifier, binary_path])
         .output()
         .map_err(|e| format!("codesign failed to start: {e}"))?;
     if !o.status.success() {
         let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-        return Err(format!("codesign --sign {identity} --identifier {identifier} failed: {err}"));
+        return Err(format!("codesign --sign - --identifier {identifier} failed: {err}"));
     }
     Ok(())
+}
+
+/// #5078 AC4 (Kade 19:54) — a bundle already kept for `commit` whose product binary fails
+/// product_signature_refused is renamed to `<dir>.refused-<pid>`, so write_bundle keeps the
+/// fresh build instead. Ok(Some(note)) when one was set aside; Ok(None) when there is none,
+/// or it is signed right.
+pub fn set_aside_refused_bundle(werk_s: &str, commit: &str, binary: &str) -> R<Option<String>> {
+    let kept = bundle_dir(werk_s, commit);
+    let bin = format!("{kept}/product/{binary}");
+    if !Path::new(&bin).is_file() { return Ok(None); }
+    let Some(why) = product_signature_refused(&codesign_display(&bin), binary) else { return Ok(None) };
+    let aside = format!("{kept}.refused-{}", std::process::id());
+    fs::rename(&kept, &aside).map_err(|e| format!("the kept bundle {kept} is refused ({why}) and could not be set aside: {e}"))?;
+    Ok(Some(format!("the kept {kept} was refused ({why}); set aside as {aside}")))
+}
+
+/// `codesign -dvv` of a binary, both streams (codesign writes the display to stderr).
+fn codesign_display(binary_path: &str) -> String {
+    Command::new("codesign").args(["-dvv", binary_path]).output()
+        .map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+        .unwrap_or_default()
+}
+
+/// #5078 AC4 — Some(why) when a product binary's `codesign -dvv` is not ad hoc with the stable
+/// identifier: a certificate (an `Authority=` line) or any other identifier is refused. Pure.
+pub fn product_signature_refused(codesign_dv: &str, binary_name: &str) -> Option<String> {
+    if !cfg!(target_os = "macos") { return None; }
+    if let Some(a) = codesign_dv.lines().find_map(|l| l.strip_prefix("Authority=")) {
+        return Some(format!("{binary_name} is signed with a certificate ({a}); product binaries are signed ad hoc, or launchd refuses them at launch"));
+    }
+    let want = format!("Identifier={}", product_signing_identifier(binary_name));
+    if !codesign_dv.lines().any(|l| l.trim() == want) || !codesign_dv.contains("Signature=adhoc") {
+        return Some(format!("{binary_name} is not signed ad hoc as {}", product_signing_identifier(binary_name)));
+    }
+    None
 }
 
 /// The `[package] name` of a Cargo.toml (the first `name = "…"` line).
