@@ -8,6 +8,7 @@ mod bytes;
 mod checks;
 mod model;
 mod ops;
+//@@people-mod@@
 mod reqlog;
 mod rules;
 mod spine;
@@ -408,6 +409,7 @@ fn main() {
         eprintln!("{PRODUCT}-api {cmd} {file}: ok");
         return;
     }
+    //@@people-load@@
     // #4524 — one engine for rows and for sign-in: an embedded product never reaches
     // for a remote store (or its credential) to learn who its people are.
     let engine = store::open_engine(&s);

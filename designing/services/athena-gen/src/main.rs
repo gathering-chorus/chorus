@@ -83,7 +83,12 @@ fn generate(store: &oxigraph::store::Store, root: &Path, unit: Unit, product: &s
         .map(|o| athena_gen::emit::handler_path(root, out, o).map(|h| (o.name.replace('-', "_"), h)))
         .collect::<Result<_, _>>()
         .unwrap_or_else(|e| die(e));
-    for (path, text) in athena_gen::emit::crate_files_ops(&p, &mv, &settings, &oidc, &handlers) {
+    let mut files = athena_gen::emit::crate_files_ops(&p, &mv, &settings, &oidc, &handlers);
+    // #5079 AC3 — a product with a people file loads it at start; one without generates as before
+    if let Ok(trig) = std::fs::read_to_string(root.join("designing/data/people.trig")) {
+        athena_gen::emit::add_people(&mut files, &p, &trig).unwrap_or_else(|e| die(e));
+    }
+    for (path, text) in files {
         let f = out.join(&path);
         if let Some(dir) = f.parent() {
             std::fs::create_dir_all(dir).unwrap_or_else(|e| die(e));
