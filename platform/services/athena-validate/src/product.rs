@@ -21,7 +21,7 @@ const SH: &str = "http://www.w3.org/ns/shacl#";
 const RDFS_COMMENT: &str = "<http://www.w3.org/2000/01/rdf-schema#comment>";
 
 /// Where a product's repo is: a sibling of Chorus's, `PRODUCT_REPOS_DIR` overriding.
-/// The SAME rule as class-atlas.ts productRoot(); 5081-validate-product.bats holds the
+/// The SAME rule as class-atlas.ts productRoot(); 5081-validate-product-ac2.bats holds the
 /// two to parity, so the Atlas and this run always read the same repo.
 pub fn product_root(product: &str) -> Option<PathBuf> {
     let ok = !product.is_empty()
