@@ -31,9 +31,10 @@
     <!-- #4647 — then the sync sensor reads the graph against git, so every land
          leaves a fresh per-class reading; `wait` on files so sync reads the graph
          the crawl just wrote. A refused or failed files run still lets sync measure. -->
+    <!-- #5090 — then every product's repo (Wine Diary and the next one), from its Product row. -->
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>/Users/jeffbridwell/CascadeProjects/chorus/platform/scripts/chorus-mcp-call.sh kade herald-run '{"role":"kade","sensor":"files","wait":true}'; /Users/jeffbridwell/CascadeProjects/chorus/platform/scripts/chorus-mcp-call.sh kade herald-run '{"role":"kade","sensor":"sync","wait":true}'</string>
+    <string>/Users/jeffbridwell/CascadeProjects/chorus/platform/scripts/chorus-mcp-call.sh kade herald-run '{"role":"kade","sensor":"files","wait":true}'; /Users/jeffbridwell/CascadeProjects/chorus/platform/scripts/crawl-products; /Users/jeffbridwell/CascadeProjects/chorus/platform/scripts/chorus-mcp-call.sh kade herald-run '{"role":"kade","sensor":"sync","wait":true}'</string>
   </array>
 
   <key>EnvironmentVariables</key>

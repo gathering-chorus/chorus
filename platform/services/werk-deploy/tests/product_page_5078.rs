@@ -32,7 +32,7 @@ fn exec(path: &Path, body: &str) {
 }
 fn account(t: &Path) -> PathBuf {
     let root = t.join("acct");
-    for d in ["inbox", "receipts", "bin"] { fs::create_dir_all(root.join(d)).unwrap(); }
+    for d in ["inbox", "receipts", "bin", "logs"] { fs::create_dir_all(root.join(d)).unwrap(); }
     exec(&t.join("restart"), "#!/bin/sh\nexit 0\n");
     exec(&t.join("health"), &format!("#!/bin/sh\nexec '{}/bin/{API}'\n", root.display()));
     root

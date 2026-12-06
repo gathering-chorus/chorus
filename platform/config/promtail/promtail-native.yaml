@@ -793,3 +793,25 @@ scrape_configs:
           expression: '^(?P<content>.+)$'
       - output:
           source: content
+
+  # #5090 AC3 — product APIs. One job per product, named <product>-api, reading the log its
+  # own account's launchd writes (<account home>/logs/api.log). The product-installer opens
+  # that folder to the chorus group on every deploy, so this promtail can read it.
+  # Guarded by platform/tests/5090-product-logs-loki.bats: a product with no job here is
+  # reported by name. Request lines are #5069's JSON (event, route, status, ip, trace_id):
+  # event and status become labels; ip and trace_id stay in the line for `| json` filters.
+  - job_name: wine-diary-api
+    static_configs:
+      - targets: [localhost]
+        labels:
+          job: wine-diary-api
+          product: wine-diary
+          __path__: /Users/wine-diary/logs/api.log
+    pipeline_stages:
+      - json:
+          expressions:
+            event: event
+            status: status
+      - labels:
+          event:
+          status:

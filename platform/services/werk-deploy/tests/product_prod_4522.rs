@@ -44,7 +44,7 @@ fn exec(path: &Path, body: &str) {
 /// the fixture account: inbox/, receipts/, bin/, and the installer's two commands
 fn account(t: &Path) -> PathBuf {
     let root = t.join("acct");
-    for d in ["inbox", "receipts", "bin"] { fs::create_dir_all(root.join(d)).unwrap(); }
+    for d in ["inbox", "receipts", "bin", "logs"] { fs::create_dir_all(root.join(d)).unwrap(); }
     exec(&t.join("restart"), &format!("#!/bin/sh\necho restart >> '{}/restarts'\n", t.display()));
     exec(&t.join("health"), &format!("#!/bin/sh\nexec '{}/bin/{API}'\n", root.display()));
     root
