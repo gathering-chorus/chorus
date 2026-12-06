@@ -143,7 +143,7 @@ fn negative_proof_a_removed_rule_takes_its_keys_5079() {
     let stale = with_ingress(CONFIG, &id(3999), "wine-diary").unwrap().unwrap()
         .replace("    service: http://127.0.0.1:3999\n", "    service: http://127.0.0.1:3999\n    originRequest:\n      connectTimeout: 5s\n");
     let out = with_ingress(&stale, &id(3011), "wine-diary").unwrap().expect("a change");
-    assert!(!out.contains("connectTimeout") && out.matches("wine-diary-id.chorusconsulting.ai").count() == 1, "{out}");
+    assert!(!out.contains("connectTimeout") && out.matches("- hostname: wine-diary-id.chorusconsulting.ai").count() == 1, "{out}");
 }
 
 /// NEGATIVE PROOF (gate-quality note): an unread chorus model is empty, so every port is refused;
