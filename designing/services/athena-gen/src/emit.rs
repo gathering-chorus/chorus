@@ -23,6 +23,38 @@ const REQUIREMENTS: &str = include_str!("../templates/requirements_tests.rs");
 const MODEL_TEST: &str = include_str!("../templates/model_test.rs");
 const EMBEDDED_TESTS: &str = include_str!("../templates/embedded_tests.rs");
 const DOOR_TESTS: &str = include_str!("../templates/door_tests.rs");
+const PEOPLE: &str = include_str!("../templates/people.rs");
+
+/// #5079 AC3 — main.rs's two people lines: the module, and the load before the store opens.
+const PEOPLE_MOD: &str = "//@@people-mod@@\n";
+const PEOPLE_LOAD: &str = "    //@@people-load@@\n";
+
+/// main.rs with or without the people load. Without, both marker lines go entirely, so a product
+/// with no people file (pulse, principles) generates byte-identical to before #5079.
+pub fn main_rs(domain: &str, with_people: bool) -> String {
+    let (m, l) = if with_people {
+        ("mod people;\n", "    // #5079 AC3 — this product's people load before the store opens for serving (see people.rs)\n    \
+          match people::load_at_start(&s) {\n        Ok(m) => eprintln!(\"{PRODUCT}-api: {m}\"),\n        \
+          Err(m) => { eprintln!(\"{PRODUCT}-api: {m}; refusing to start\"); std::process::exit(2) }\n    }\n")
+    } else { ("", "") };
+    retag(&MAIN.replace(PEOPLE_MOD, m).replace(PEOPLE_LOAD, l), domain)
+}
+
+/// #5079 AC3 — people.rs: the loader, with the product's people file as a constant. Err when the
+/// file cannot be held in a raw string.
+pub fn people_rs(domain: &str, trig: &str) -> Result<String, String> {
+    if trig.contains("\"####") { return Err("designing/data/people.trig contains \"####, which the generated constant cannot hold".into()); }
+    Ok(format!("{}\n/// designing/data/people.trig, as generated. Change the file and regenerate; never edit here.\npub const PEOPLE: &str = r####\"{trig}\"####;\n", retag(PEOPLE, domain)))
+}
+
+/// #5079 AC3 — add the people load to a crate's files when the product has a people file.
+pub fn add_people(files: &mut BTreeMap<String, String>, p: &Product, trig: &str) -> Result<(), String> {
+    let domain = p.domains.first().map(|d| d.name.as_str()).unwrap_or("domains");
+    if trig.trim().is_empty() { return Err("designing/data/people.trig is empty".into()); }
+    files.insert("src/main.rs".into(), main_rs(domain, true));
+    files.insert("src/people.rs".into(), people_rs(domain, trig)?);
+    Ok(())
+}
 
 /// The crate's own version. Step 1 starts every product at 1.0.0; the bump rule
 /// (#4478 Versions: removed field = major, added = minor) arrives with the diff check.
@@ -218,7 +250,7 @@ pub fn crate_files_ops(p: &Product, model_version: &str, settings: &[(String, St
     out.insert("src/bytes.rs".into(), retag(BYTES, domain));
     out.insert("src/static_files.rs".into(), retag(STATIC_FILES, domain));
     out.insert("src/reqlog.rs".into(), retag(REQLOG, domain));
-    out.insert("src/main.rs".into(), retag(MAIN, domain));
+    out.insert("src/main.rs".into(), main_rs(domain, false));
     out.insert("src/rules.rs".into(), retag(RULES, domain));
     out.insert("src/checks.rs".into(), retag(CHECKS, domain));
     out.insert("src/requirements_tests.rs".into(), retag(REQUIREMENTS, domain));

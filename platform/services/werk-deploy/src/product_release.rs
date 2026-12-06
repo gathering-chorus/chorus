@@ -234,6 +234,54 @@ pub fn model_route(werk_s: &str) -> R<Option<PublicRoute>> {
     Ok(Some(PublicRoute { host, path, port }))
 }
 
+/// #5079 AC1 — the product's own sign-in host, from the same model: identity.issuer's host,
+/// whole host (path ""), to identity.bind's port. None when the model declares no identity.bind
+/// (no sign-in server of its own). The host must be a subdomain of public.host, so a sign-in on
+/// another site's domain (lightlifeurbangardens.com) is refused before anything ships, and the
+/// port must not be server.bind's.
+pub fn identity_route(werk_s: &str) -> R<Option<PublicRoute>> {
+    let Some(set) = crate::product_env::generated_settings(werk_s)? else { return Ok(None) };
+    let get = |k: &str| set.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    let Some(bind) = get("identity.bind") else { return Ok(None) };
+    let issuer = get("identity.issuer").ok_or("the model declares identity.bind but no identity.issuer")?;
+    let host = issuer.strip_prefix("https://").and_then(|r| r.split('/').next())
+        .filter(|h| !h.is_empty() && !h.contains([':', '@', ' ', '*']))
+        .ok_or_else(|| format!("identity.issuer '{issuer}' is not an https://<host>/ URL"))?.to_string();
+    let public = get("public.host").ok_or("the model declares identity.bind but no public.host")?;
+    if !host.ends_with(&format!(".{public}")) {
+        return Err(format!("identity.issuer host {host} is not a subdomain of the product's public host {public}"));
+    }
+    let port: u16 = bind.rsplit(':').next().and_then(|p| p.parse().ok()).ok_or_else(|| format!("identity.bind '{bind}' names no port"))?;
+    if get("server.bind").and_then(|b| b.rsplit(':').next().and_then(|p| p.parse::<u16>().ok())) == Some(port) {
+        return Err(format!("identity.bind port {port} is the API's own server.bind"));
+    }
+    Ok(Some(PublicRoute { host, path: String::new(), port }))
+}
+
+/// #5079 AC2 — the running sign-in server must already serve the model's issuer: its base URL is
+/// set in its LaunchAgent (Jeff's gui domain, which a deploy cannot write), so a deploy reads the
+/// live discovery issuer and refuses a mismatch by name rather than routing to a server that would
+/// mint tokens for the old host. Pure: `live` is the discovery document's issuer, None when unread.
+pub fn signin_issuer_refused(model_issuer: &str, live: Option<&str>) -> Option<String> {
+    let norm = |u: &str| u.trim_end_matches('/').to_string();
+    match live {
+        None => Some(format!("the sign-in server gave no discovery issuer, so its base URL cannot be checked against identity.issuer {model_issuer}")),
+        Some(l) if norm(l) != norm(model_issuer) => Some(format!(
+            "the sign-in server's base URL is {l} but the model's identity.issuer is {model_issuer}: change CSS_BASE_URL in its LaunchAgent (a Jeff step) before this deploy")),
+        _ => None,
+    }
+}
+
+/// The live issuer the sign-in server on `port` reports for `host` (CSS answers 500 to a bare
+/// 127.0.0.1 request: the Host header puts it in its identifier space).
+pub fn live_issuer(port: u16, host: &str) -> Option<String> {
+    let o = std::process::Command::new("/usr/bin/curl").args(["-s", "--max-time", "10", "-H", &format!("Host: {host}"),
+        "-H", "X-Forwarded-Proto: https", &format!("http://127.0.0.1:{port}/.well-known/openid-configuration")]).output().ok()?;
+    let body = String::from_utf8_lossy(&o.stdout).into_owned();
+    let v: serde_json::Value = serde_json::from_str(&body).ok()?;
+    v.get("issuer")?.as_str().map(str::to_string)
+}
+
 /// Refuse a route whose port another chorus product binds (Kade 16:14: :3393 was principles-api,
 /// so the row would have routed the diary to principles). `taken` are the chorus model's
 /// server.bind ports; an empty list means the chorus model was not read, which fails, never passes.
@@ -247,12 +295,27 @@ pub fn chorus_ports(chorus_root: &str) -> Vec<u16> {
     let o = std::process::Command::new("git").args(["-C", chorus_root, "grep", "-h", "-E", "propertyKey \"server.bind\" ; chorus:propertyValue", "--", "*.ttl"]).output();
     let text = o.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let mut ports: Vec<u16> = text.lines().filter_map(|l| l.split("propertyValue \"").nth(1)?.split('"').next()?.rsplit(':').next()?.parse().ok()).collect();
+    // #5079 AC1 (Silas 07:44) — and the Chorus sign-in server's port, which no chorus model row
+    // names: com.security.css takes it from shared-security/bin/start.sh (PORT=${CSS_PORT:-3001}),
+    // another repo; the canonical com.gathering.css plist that says -p 3001 is retired, so reading
+    // it would pass for the wrong reason. A constant until the model carries the row.
+    // only beside ports the model scan read: an unread chorus model stays empty, which refuses
+    if !ports.is_empty() { ports.push(CHORUS_SIGNIN_PORT); }
     ports.sort(); ports.dedup();
     ports
 }
 
+/// The Chorus sign-in server's port (shared-security/bin/start.sh's default; see chorus_ports).
+pub const CHORUS_SIGNIN_PORT: u16 = 3001;
+
 /// The tunnel's ingress rule for a route. Pure.
 pub fn ingress_rule(r: &PublicRoute, product: &str) -> String {
+    if r.path.is_empty() {
+        // #5079 — a whole-host rule (the product's sign-in host): no path line
+        return format!("  # chorus #5079 — {host} IS {product}'s sign-in, from its model (identity.issuer, identity.bind).\n  \
+                        # Generated by werk-deploy.\n  \
+                        - hostname: {host}\n    service: http://127.0.0.1:{port}\n", host = r.host, port = r.port);
+    }
     format!("  # chorus #5078 — {host}{path} IS {product}, from its model (public.host, public.path, server.bind).\n  \
              # Generated by werk-deploy; precedes the bare {host} rule — first match wins.\n  \
              - hostname: {host}\n    path: ^{path}(/.*)?$\n    service: http://127.0.0.1:{port}\n",
@@ -263,7 +326,11 @@ pub fn ingress_rule(r: &PublicRoute, product: &str) -> String {
 /// so the tunnel is not restarted). The rule goes before the first rule for the same host (path
 /// rules before the bare host), or before the final catch-all. Err when there is no ingress list. Pure.
 pub fn with_ingress(config: &str, r: &PublicRoute, product: &str) -> R<Option<String>> {
-    let want = format!("- hostname: {}\n    path: ^{}(/.*)?$\n    service: http://127.0.0.1:{}", r.host, r.path, r.port);
+    let want = if r.path.is_empty() {
+        format!("- hostname: {}\n    service: http://127.0.0.1:{}", r.host, r.port)
+    } else {
+        format!("- hostname: {}\n    path: ^{}(/.*)?$\n    service: http://127.0.0.1:{}", r.host, r.path, r.port)
+    };
     if config.contains(&want) { return Ok(None); }
     let lines: Vec<&str> = config.lines().collect();
     let start = lines.iter().position(|l| l.trim_end() == "ingress:").ok_or("the tunnel config has no ingress: list")?;
@@ -273,10 +340,29 @@ pub fn with_ingress(config: &str, r: &PublicRoute, product: &str) -> R<Option<St
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        if i > start && lines[i].trim() == same && lines.get(i + 1).is_some_and(|l| l.trim() == path_line) {
-            i += 3; // hostname, path, service of the stale rule
+        // #5079 — a whole-host rule's stale twin is the same host with no path line
+        // #5079 (Silas 07:42) — and another host's whole-host rule to the same port is the
+        // product's old sign-in host (wine-diary-id.lightlifeurbangardens.com): replaced too
+        let old_host = r.path.is_empty() && i > start && lines[i].trim().starts_with("- hostname: ") && lines[i].trim() != same
+            && lines.get(i + 1).is_some_and(|l| {
+                let t = l.trim();
+                t == format!("service: http://127.0.0.1:{}", r.port) || t == format!("service: http://localhost:{}", r.port)
+                    || t == format!("service: http://127.0.0.1:{}/", r.port) || t == format!("service: http://localhost:{}/", r.port)
+            });
+        if old_host {
+            i += 2;
+            while out.last().is_some_and(|l| l.trim_start().starts_with("# chorus #5079") || l.trim_start().starts_with("# Generated by werk-deploy")) { out.pop(); }
+            continue;
+        }
+        let stale = if r.path.is_empty() {
+            lines.get(i + 1).is_some_and(|l| l.trim_start().starts_with("service:")).then_some(2)
+        } else {
+            lines.get(i + 1).is_some_and(|l| l.trim() == path_line).then_some(3)
+        };
+        if let (true, Some(n)) = (i > start && lines[i].trim() == same, stale) {
+            i += n; // hostname, (path,) service of the stale rule
             // and the generated comment that headed it, so a replace never stacks comments
-            while out.last().is_some_and(|l| l.trim_start().starts_with("# chorus #5078") || l.trim_start().starts_with("# Generated by werk-deploy")) { out.pop(); }
+            while out.last().is_some_and(|l| l.trim_start().starts_with("# chorus #5078") || l.trim_start().starts_with("# chorus #5079") || l.trim_start().starts_with("# Generated by werk-deploy")) { out.pop(); }
             continue;
         }
         out.push(lines[i].to_string());
@@ -371,33 +457,45 @@ pub(crate) fn deploy_product_prod(home: &Path, werk_s: &str, role: &str, card: u
     let r = Release { binary: name.clone(), cdhash: cdhash.clone(), commit: commit.clone(), card, page: page.as_ref().map(|p| p.1.clone()) };
     // #5078 AC2 — the route is checked before anything ships: a taken port or no chorus checkout refuses
     let route = model_route(werk_s).map_err(|e| die("route-invalid", e))?;
-    if let Some(rt) = &route {
-        if let Some(why) = route_port_refused(rt, &chorus_ports(&home.to_string_lossy())) { return Err(die("route-port-refused", why)); }
+    // #5079 AC1 — and the product's own sign-in host, checked the same way, before anything ships
+    let identity = identity_route(werk_s).map_err(|e| die("identity-route-invalid", e))?;
+    let routes: Vec<&PublicRoute> = route.iter().chain(identity.iter()).collect();
+    let taken = chorus_ports(&home.to_string_lossy());
+    for rt in &routes {
+        if let Some(why) = route_port_refused(rt, &taken) { return Err(die("route-port-refused", why)); }
+    }
+    if let Some(idr) = &identity {
+        let model_issuer = format!("https://{}/", idr.host);
+        if let Some(why) = signin_issuer_refused(&model_issuer, live_issuer(idr.port, &idr.host).as_deref()) {
+            return Err(die("signin-issuer-mismatch", why));
+        }
     }
     // the tunnel's own preconditions too, so a deploy never installs and then finds it cannot route
     let config = format!("{}/.cloudflared/config.yml", std::env::var("HOME").unwrap_or_default());
-    if route.is_some() {
+    if !routes.is_empty() {
         // Kade 16:57 — the land's PATH has no /opt/homebrew/bin: the tunnel's own binary, by path,
         // and a missing one is its own refusal, never read as "the config did not validate"
         if !Path::new(CLOUDFLARED).is_file() {
             return Err(die("cloudflared-missing", format!("{CLOUDFLARED} is absent, so {name}'s route cannot be validated")));
         }
         let old = fs::read_to_string(&config).map_err(|e| die("ingress-refused", format!("read the tunnel config {config}: {e}")))?;
-        with_ingress(&old, route.as_ref().unwrap(), product).map_err(|e| die("ingress-refused", e))?;
+        let mut cfg = old;
+        for rt in &routes {
+            if let Some(next) = with_ingress(&cfg, rt, product).map_err(|e| die("ingress-refused", e))? { cfg = next; }
+        }
     }
     let (id, _) = ship_release_with_page(&root, product, &binary, page.as_ref().map(|p| p.0.as_str()), &r, install_timeout())
         .map_err(|e| die("product-install-refused", e))?;
-    let ingress = match &route {
-        Some(rt) => {
-            let uid = String::from_utf8_lossy(&std::process::Command::new("/usr/bin/id").arg("-u").output().map(|o| o.stdout).unwrap_or_default()).trim().to_string();
-            let validate = |p: &str| std::process::Command::new(CLOUDFLARED).args(["tunnel", "--config", p, "ingress", "validate"]).status().map(|s| s.success()).unwrap_or(false);
-            let reload = || std::process::Command::new("/bin/launchctl").args(["kickstart", "-k", &format!("gui/{uid}/com.cloudflare.tunnel")]).status().map(|s| s.success()).unwrap_or(false);
-            let answers = || tunnel_answers(rt);
-            apply_ingress(&config, rt, product, &TunnelOps { validate: &validate, reload: &reload, answers: &answers })
-                .map_err(|e| die("ingress-refused", format!("{name} is installed (release {id}) but its public route is not: {e}")))?
-        }
-        None => "no public route declared".into(),
-    };
+    let mut done: Vec<String> = Vec::new();
+    for rt in &routes {
+        let uid = String::from_utf8_lossy(&std::process::Command::new("/usr/bin/id").arg("-u").output().map(|o| o.stdout).unwrap_or_default()).trim().to_string();
+        let validate = |p: &str| std::process::Command::new(CLOUDFLARED).args(["tunnel", "--config", p, "ingress", "validate"]).status().map(|s| s.success()).unwrap_or(false);
+        let reload = || std::process::Command::new("/bin/launchctl").args(["kickstart", "-k", &format!("gui/{uid}/com.cloudflare.tunnel")]).status().map(|s| s.success()).unwrap_or(false);
+        let answers = || tunnel_answers(rt);
+        done.push(apply_ingress(&config, rt, product, &TunnelOps { validate: &validate, reload: &reload, answers: &answers })
+            .map_err(|e| die("ingress-refused", format!("{name} is installed (release {id}) but its route {}{} is not: {e}", rt.host, rt.path)))?);
+    }
+    let ingress = if done.is_empty() { "no public route declared".to_string() } else { done.join("; ") };
     crate::emit_spine(home, "deploy.ingress", role, card, trace, &[("product", product), ("ingress", &ingress)]);
     // #5065 AC8 — the Deployment row borg-verify-in-prod reads, from the verified receipt's
     // cdhash (the product's bin/ is its own account's: no chorus account can codesign it).
