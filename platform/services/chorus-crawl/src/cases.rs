@@ -1265,15 +1265,13 @@ pub fn case_rows_in_pass(
     home_pass: bool,
 ) -> Vec<CaseInGraph> {
     rows.into_iter()
-        .filter(|r| {
-            let f = served(&r.fields, "inFile");
-            let key = f.strip_prefix("code-file-").unwrap_or(&f);
-            match file_repo.get(key) {
-                Some(owner) => owner == repo,
-                None => home_pass,
-            }
-        })
+        .filter(|r| test_row_repo::in_pass(&served(&r.fields, "inFile"), file_repo, repo, home_pass))
         .collect()
+}
+
+/// #5090 AC4 — the one rule, shared with werk-test's readers.
+pub mod test_row_repo {
+    include!("../../shared/test_row_repo.rs");
 }
 
 fn served(fields: &[(String, String)], k: &str) -> String {

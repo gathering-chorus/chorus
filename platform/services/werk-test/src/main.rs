@@ -3833,7 +3833,9 @@ fn fetch_rows_tsv() -> Option<String> {
     // 12.8 s (measured 10-02: 1,000 rows 1.5 s, linear) against this 10 s cap,
     // so a run sometimes got 0 rows and "0 tests" read as an answer. Pages of
     // 1,000 each fit the cap; the links.next cursor walks them.
-    let body = match fetch_all_pages(&endpoint) {
+    // #5090 AC4 — Chorus's own Test rows only: a product's untagged test sits in domain
+    // `tests` and would otherwise widen a Chorus card's plan to the product's paths
+    let body = match fetch_chorus_tests_body(&endpoint) {
         Some(b) => b,
         None => return None,
     };
@@ -4787,8 +4789,43 @@ fn unit_for_test(path: &str) -> Option<TestUnit> {
 
 /// #4419 — every page of a generated collection, joined as one `{"data":[…]}`.
 /// None if any page fails: a partial registry is not a registry.
-fn fetch_all_pages(endpoint: &str) -> Option<Vec<u8>> {
-    let base = endpoint.find("://").and_then(|i| endpoint[i + 3..].find('/').map(|j| &endpoint[..i + 3 + j])).unwrap_or(endpoint).to_string();
+/// `scheme://host:port` of an endpoint.
+fn base_of(endpoint: &str) -> String {
+    endpoint.find("://").and_then(|i| endpoint[i + 3..].find('/').map(|j| &endpoint[..i + 3 + j])).unwrap_or(endpoint).to_string()
+}
+
+/// #5090 AC4 — File row name -> repository, for the File rows of every repository but Chorus.
+/// None when any read fails: a reader that cannot tell a product's test from Chorus's does not guess.
+fn foreign_file_index(endpoint: &str) -> Option<std::collections::HashMap<String, String>> {
+    let base = base_of(endpoint);
+    let field = werk_test::run_record::json_str_field;
+    let mut out = std::collections::HashMap::new();
+    for r in fetch_all_rows(&format!("{base}/code/repositories?limit=10000"))? {
+        let Some(repo) = field(&r, "\"name\"") else { continue };
+        if repo == "chorus" {
+            continue;
+        }
+        for f in fetch_all_rows(&format!("{base}/code/files?inRepository=repository-{repo}&limit=10000"))? {
+            if let Some(n) = field(&f, "\"name\"") {
+                out.insert(n, repo.clone());
+            }
+        }
+    }
+    Some(out)
+}
+
+/// #5090 AC4 — the registry's Test rows a Chorus reader takes (Chorus's own; never a product's),
+/// as one `{"data":[…]}` body. The one read werk-test's selection and the nightly census share.
+fn fetch_chorus_tests_body(endpoint: &str) -> Option<Vec<u8>> {
+    let rows = fetch_all_rows(endpoint)?;
+    let index = foreign_file_index(endpoint)?;
+    let kept = werk_test::run_record::chorus_test_rows(rows, &index);
+    Some(format!("{{\"data\":[{}]}}", kept.join(",")).into_bytes())
+}
+
+/// Every row of a paged collection, one compact JSON object each.
+fn fetch_all_rows(endpoint: &str) -> Option<Vec<String>> {
+    let base = base_of(endpoint);
     let first = if endpoint.contains("limit=10000") { endpoint.replace("limit=10000", "limit=1000") } else { endpoint.to_string() };
     let mut url = first;
     let mut rows: Vec<String> = Vec::new();
@@ -4816,7 +4853,7 @@ fn fetch_all_pages(endpoint: &str) -> Option<Vec<u8>> {
         }
         match jq(".links.next // empty")?.trim() {
             next if !next.is_empty() => url = format!("{base}{next}"),
-            _ => return Some(format!("{{\"data\":[{}]}}", rows.join(",")).into_bytes()),
+            _ => return Some(rows),
         }
     }
     None

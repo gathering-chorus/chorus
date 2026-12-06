@@ -316,6 +316,21 @@ pub fn json_str_field(obj: &str, key: &str) -> Option<String> {
     None
 }
 
+/// #5090 AC4 — the one rule for a Test row's repository (shared with chorus-crawl).
+pub mod test_row_repo {
+    include!("../../shared/test_row_repo.rs");
+}
+
+/// #5090 AC4 — the Test rows (one JSON object each) a Chorus reader takes: a row whose
+/// inFile names a File row of another repository is a product's test, never Chorus's,
+/// whatever its covers or path say. `file_repo` holds the File rows of every repository
+/// but Chorus (name -> repository); a file it does not know is Chorus's.
+pub fn chorus_test_rows(rows: Vec<String>, file_repo: &std::collections::HashMap<String, String>) -> Vec<String> {
+    rows.into_iter()
+        .filter(|o| test_row_repo::in_pass(&json_str_field(o, "\"inFile\"").unwrap_or_default(), file_repo, "chorus", true))
+        .collect()
+}
+
 /// Every object in a JSON array body that carries both `a` and `b` as string
 /// fields, as (a, b) pairs, in order. Objects are split on `},` — the bodies
 /// the registry serves are flat rows, never nested objects.
@@ -1981,5 +1996,39 @@ mod slots_from_plist_4251 {
         let log = "RUN|start|2026-09-20T03:00:03|pid=1\nRUN|complete|2026-09-20T04:10:00|suites=2\nRUN|start|2026-09-20T21:11:21|pid=2\nRUN|complete|2026-09-20T22:00:55|suites=424\n";
         assert_eq!(last_complete_stamp(log).as_deref(), Some("2026-09-20T22:00:55"));
         assert_eq!(last_complete_stamp("RUN|start|2026-09-20T03:00:03|pid=1\n"), None);
+    }
+}
+
+#[cfg(test)]
+mod chorus_test_rows_5090 {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn rows() -> Vec<String> {
+        vec![
+            r#"{"name":"t-chorus","filePath":"platform/tests/a.bats","testName":"x","covers":"tests","inFile":"code-file-file-platform-tests-a-bats-11111111"}"#.into(),
+            // a product test at a Chorus-looking path, in Chorus's tests domain (untagged)
+            r#"{"name":"t-wd","filePath":"platform/tests/a.bats","testName":"x","covers":"tests","inFile":"code-file-file-wine-diary-platform-tests-a-bats-22222222"}"#.into(),
+            r#"{"name":"t-unknown","filePath":"platform/tests/gone.bats","testName":"y","covers":"tests","inFile":"code-file-file-gone-33333333"}"#.into(),
+        ]
+    }
+
+    fn names(v: &[String]) -> Vec<String> {
+        v.iter().map(|o| json_str_field(o, "\"name\"").unwrap()).collect()
+    }
+
+    #[test]
+    fn a_chorus_reader_takes_chorus_rows_and_rows_of_unknown_files_only() {
+        let index = HashMap::from([("file-wine-diary-platform-tests-a-bats-22222222".to_string(), "wine-diary".to_string())]);
+        assert_eq!(names(&chorus_test_rows(rows(), &index)), ["t-chorus", "t-unknown"]);
+    }
+
+    #[test]
+    fn negative_proof_without_the_repo_rule_the_product_row_is_taken() {
+        // the same rows with no File index: the product row reads as Chorus's, so the rule is what keeps it out
+        assert!(names(&chorus_test_rows(rows(), &HashMap::new())).contains(&"t-wd".to_string()));
+        // and the pair (filePath, testName) alone cannot tell them apart
+        let pairs = json_rows(&rows().join(","), "filePath", "testName");
+        assert_eq!(pairs[0], pairs[1]);
     }
 }
