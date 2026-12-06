@@ -735,6 +735,26 @@ fn existing_rows(api: &str, token: &str, repo: &str, home_pass: bool) -> Result<
     Ok(chorus_crawl::code_run::rows_in_pass(out, repo, home_pass))
 }
 
+/// #5090 AC4 — File row name -> the repository it lives in, for every File row
+/// that names one: how a Test row (inFile) finds its repo without a copy.
+fn file_repo_index(api: &str, token: &str) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut out = std::collections::HashMap::new();
+    for fields in fetch_rows_with(api, Some(token), "CodeFile", "", chorus_crawl::services::door_page_rows)? {
+        let name = fields.iter().find(|(k, _)| k == "name").map(|(_, v)| v.clone()).unwrap_or_default();
+        if let (false, Some(repo)) = (name.is_empty(), chorus_crawl::code_run::repo_of_row(&fields)) {
+            out.insert(name, repo.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// #5090 AC4 — the Test rows this pass owns: a Chorus pass never compares or
+/// deletes a product's rows, and a product pass sees only its own.
+fn existing_case_rows_in_pass(api: &str, token: &str, repo: &str, home_pass: bool) -> Result<Vec<CaseInGraph>, String> {
+    let index = file_repo_index(api, token)?;
+    Ok(cases::case_rows_in_pass(existing_case_rows(api, token)?, &index, repo, home_pass))
+}
+
 /// #4185 — every Test (case) row the door serves. Identity is filePath +
 /// testName (the model's word, and the runner's join); `name` is whatever the
 /// row was minted as, legacy or ours, and is only used to address it.
@@ -1043,6 +1063,7 @@ fn parse_cases(
     test_files: &[&str],
     valid_domains: &[String],
     card_domain: &dyn Fn(u32) -> Option<String>,
+    file_name: &dyn Fn(&str) -> String,
 ) -> Parsed {
     // #4084's authored unit → domain rows, read once per run.
     let unit_rows = domain::unit_domain_rows(
@@ -1121,7 +1142,8 @@ fn parse_cases(
             p.tag_lines.push(line);
         }
         let covers = cases::covers_from(placement.domain(), fc.concern);
-        let in_file = stable_name(path);
+        // #5090 AC4 — the File row this case lives in, by the same rule the File row was named
+        let in_file = file_name(path);
         for case in names {
             p.desired.push(CaseRow {
                 file: path.to_string(),
@@ -2744,7 +2766,7 @@ fn main() {
     // #4405 reopen 3 — every file row names the repository it lives in
     let home_repo = repo_of_dir(&root);
     if foreign {
-        println!("chorus-crawl: files of {home_repo} ({root}) — the code, case, log, page and endpoint legs are chorus's and do not run");
+        println!("chorus-crawl: files of {home_repo} ({root}) — its files and its tests (#5090); the code, log, page and endpoint legs are chorus's and do not run");
     }
     // #4214 — `--undo <file>`: delete exactly the rows a previous run created,
     // by the names that run recorded. Runs alone, writes nothing else, and says
@@ -2924,10 +2946,10 @@ fn main() {
 
     // #4185 — the case registry, read under the same identity and the same
     // "read before deciding" rule. Empty in a token-less dry run, like `graph`.
-    let case_graph: Vec<CaseInGraph> = if token.is_empty() || foreign {
+    let case_graph: Vec<CaseInGraph> = if token.is_empty() {
         Vec::new()
     } else {
-        match existing_case_rows(&api, &token) {
+        match existing_case_rows_in_pass(&api, &token, &home_repo, !foreign) {
             Ok(g) => g,
             Err(e) => {
                 eprintln!("chorus-crawl: cannot read existing Test rows ({e}) — refusing to plan against an unknown registry");
@@ -2993,9 +3015,10 @@ fn main() {
     // 30 replaces on a run that restates 1,563 rows.
 
     // #4185 — the case pass: every kind=test file this run walked, parsed.
+    // #5090 AC4 — a product repo's tests are found by Chorus's own rules (Jeff
+    // 17:47: "normalize how we build"), never by a second reader of its suite list.
     let test_files: Vec<&str> = disk
         .iter()
-        .filter(|_| !foreign)
         .filter(|f| f.classified)
         .filter(|f| {
             matches!(
@@ -3093,7 +3116,8 @@ fn main() {
     }
 
     let c = counts(&actions);
-    let parsed = parse_cases(&root, &test_files, &valid_domains, &card_domain);
+    let file_name = |p: &str| chorus_crawl::file_row_name(&home_repo, p, !foreign);
+    let parsed = parse_cases(&root, &test_files, &valid_domains, &card_domain, &file_name);
     // A test file we could not read outranks a clean tree read: no deletes.
     let case_read = if parsed.complete {
         read
@@ -3672,7 +3696,10 @@ fn main() {
         for a in &case_actions {
             match a {
                 CaseAction::Post(row) => {
-                    let body = case_row_json(&cases::case_row_name(&row.file, &row.case), row);
+                    // #5090 AC4 — a product's row name carries its repo, as its File row's does;
+                    // Chorus names are unchanged
+                    let key = if foreign { format!("{home_repo}/{}", row.file) } else { row.file.clone() };
+                    let body = case_row_json(&cases::case_row_name(&key, &row.case), row);
                     if !batch_accepts(batch_bytes(&cbatch), body.len(), BATCH_BODY_BUDGET) {
                         cflush(&mut cbatch, &mut failed, &mut wrote);
                     }
@@ -3916,7 +3943,7 @@ fn main() {
             .collect();
         match (
             existing_rows(&api, &token, &home_repo, !foreign),
-            existing_case_rows(&api, &token),
+            existing_case_rows_in_pass(&api, &token, &home_repo, !foreign),
         ) {
             (Ok(g2), Ok(cg2)) => {
                 print_graph_vs_project(

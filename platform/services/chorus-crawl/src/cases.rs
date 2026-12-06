@@ -1253,6 +1253,27 @@ pub fn case_row_name(file: &str, case: &str) -> String {
     format!("test-{slug}-{:08x}", (h & 0xffff_ffff) as u32)
 }
 
+/// #5090 AC4 — the Test rows a pass may compare or delete: its own repository's.
+/// A Test row carries no repo (Silas 2026-12-06: a copy would drift); its repo is
+/// inFile -> File.inRepository, read from `file_repo` (File row name -> repo).
+/// A row whose file the index does not know belongs to the home pass, the same
+/// rule as a File row that names no repository (code_run::row_in_pass).
+pub fn case_rows_in_pass(
+    rows: Vec<CaseInGraph>,
+    file_repo: &std::collections::HashMap<String, String>,
+    repo: &str,
+    home_pass: bool,
+) -> Vec<CaseInGraph> {
+    rows.into_iter()
+        .filter(|r| test_row_repo::in_pass(&served(&r.fields, "inFile"), file_repo, repo, home_pass))
+        .collect()
+}
+
+/// #5090 AC4 — the one rule, shared with werk-test's readers.
+pub mod test_row_repo {
+    include!("../../shared/test_row_repo.rs");
+}
+
 fn served(fields: &[(String, String)], k: &str) -> String {
     fields
         .iter()
@@ -2341,5 +2362,60 @@ mod cases_4185 {
             vec![("services".to_string(), 40), ("x".to_string(), 5)]
         );
         assert!(parse_count_object("[1]").is_err());
+    }
+}
+
+#[cfg(test)]
+mod case_rows_in_pass_5090 {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn row(name: &str, file: &str, in_file: &str) -> CaseInGraph {
+        CaseInGraph {
+            name: name.into(),
+            file: file.into(),
+            case: "check-x.sh".into(),
+            fields: vec![("inFile".into(), in_file.into())],
+        }
+    }
+
+    fn index() -> HashMap<String, String> {
+        HashMap::from([
+            ("file-designing-tests-check-x-sh-11111111".to_string(), "chorus".to_string()),
+            ("file-wine-diary-designing-tests-check-x-sh-22222222".to_string(), "wine-diary".to_string()),
+        ])
+    }
+
+    fn rows() -> Vec<CaseInGraph> {
+        vec![
+            row("t-chorus", "designing/tests/check-x.sh", "code-file-file-designing-tests-check-x-sh-11111111"),
+            row("t-wd", "designing/tests/check-x.sh", "code-file-file-wine-diary-designing-tests-check-x-sh-22222222"),
+            row("t-orphan", "platform/tests/gone.bats", "code-file-file-platform-tests-gone-bats-33333333"),
+        ]
+    }
+
+    fn names(v: &[CaseInGraph]) -> Vec<&str> {
+        v.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn each_pass_sees_only_its_own_repositorys_test_rows() {
+        assert_eq!(names(&case_rows_in_pass(rows(), &index(), "chorus", true)), ["t-chorus", "t-orphan"]);
+        assert_eq!(names(&case_rows_in_pass(rows(), &index(), "wine-diary", false)), ["t-wd"]);
+    }
+
+    #[test]
+    fn negative_proof_an_unscoped_chorus_pass_deletes_the_product_rows_and_a_scoped_one_does_not() {
+        // the same path in two repos: a full Chorus walk that parsed nothing for it
+        let deletes = |graph: &[CaseInGraph]| -> Vec<String> {
+            plan_cases(&[], &[], &[], graph, TreeRead::Complete)
+                .into_iter()
+                .filter_map(|a| match a { CaseAction::Delete { name, .. } => Some(name), _ => None })
+                .collect()
+        };
+        let unscoped = deletes(&rows());
+        assert!(unscoped.contains(&"t-wd".to_string()), "the check must see the hazard: {unscoped:?}");
+        let scoped = deletes(&case_rows_in_pass(rows(), &index(), "chorus", true));
+        assert!(!scoped.contains(&"t-wd".to_string()), "{scoped:?}");
     }
 }

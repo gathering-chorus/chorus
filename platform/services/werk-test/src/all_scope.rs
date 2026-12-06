@@ -493,7 +493,9 @@ fn rows_of(json: &str, a: &str, b: &str) -> Vec<(String, String)> {
 /// ONE read of the registry per run (the wrapper did 385): the owner map and
 /// the registered (file, name) list for the census come from the same body.
 fn read_registry(ctx: &Ctx) -> (HashMap<String, String>, Vec<(String, String)>) {
-    let tests = fetch_json(&format!("{}/tests?limit=25000", ctx.owlapi), 30);
+    // #5090 AC4 — Chorus's own Test rows only: a product's row is never in Chorus's census
+    let tests = crate::fetch_chorus_tests_body(&format!("{}/tests?limit=10000", ctx.owlapi))
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
     let domains = fetch_json(&format!("{}/domains?limit=200", ctx.owlapi), 15);
     match (tests, domains) {
         (Some(t), Some(d)) => {
