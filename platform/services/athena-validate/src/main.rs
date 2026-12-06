@@ -12,6 +12,7 @@ mod checks;
 mod door;
 mod hierarchy;
 mod migration;
+mod product;
 mod ported;
 mod registry;
 mod store;
@@ -107,7 +108,7 @@ fn main() {
     // fell through to a full sweep of prod: on 10-15 one ran 27 minutes under
     // load before anyone noticed.
     if let Err(bad) = known_args(&args[1..]) {
-        eprintln!("athena-validate: unknown argument '{bad}'. Known: migration · --card <n> · --staging · --store-only · --baseline <file> · --write-baseline <file>");
+        eprintln!("athena-validate: unknown argument '{bad}'. Known: migration · --card <n> · --product <name> · --staging · --store-only · --baseline <file> · --write-baseline <file>");
         std::process::exit(2);
     }
     // #4536 — a card is red only on what it adds. `--baseline <file>` holds the
@@ -158,6 +159,17 @@ fn main() {
             Some(n) => std::process::exit(card::run(n)),
             None => {
                 eprintln!("athena-validate: --card needs a card number");
+                std::process::exit(2);
+            }
+        }
+    }
+    // #5081 — `--product <name>`: a product's own model and rows, read where they live.
+    if let Some(i) = args.iter().position(|a| a == "--product") {
+        match args.get(i + 1).filter(|v| !v.starts_with("--")) {
+            Some(name) => std::process::exit(product::run(name)),
+            None => {
+                println!("graph-summary|UNMEASURED|bad-product");
+                eprintln!("athena-validate: --product needs a product name");
                 std::process::exit(2);
             }
         }
@@ -427,7 +439,7 @@ fn known_args(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "migration" if i == 0 => {}
             "--staging" | "--store-only" => {}
-            "--card" | "--baseline" => i += 1,
+            "--card" | "--baseline" | "--product" => i += 1,
             "--write-baseline" => {
                 if args.get(i + 1).is_some_and(|v| !v.starts_with("--")) {
                     i += 1;
