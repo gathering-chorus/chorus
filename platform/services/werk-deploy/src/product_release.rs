@@ -651,10 +651,40 @@ fn unswap_page(root: &str, had_old: bool) {
     if had_old { let _ = fs::rename(&prev, &live); }
 }
 
+/// #5090 AC3 — the account's log folder, where its launchd writes the API's log.
+pub const LOGS: &str = "logs";
+
+/// #5090 AC3 — open the account's logs to Chorus's log shipper, read-only: the folder 0750
+/// and each plain file in it 0640. The group is left as it is (staff, which the shipper's
+/// account is in); the account's home (0750, group chorus) still keeps everyone else out.
+/// Runs on every installer run, so a log launchd re-creates is opened again on the next
+/// deploy. Returns one line per thing it could not do; empty means the logs are readable.
+pub fn open_logs(root: &str) -> Vec<String> {
+    let d = dir(root, LOGS);
+    let mut out = Vec::new();
+    if !d.is_dir() {
+        out.push(format!("logs: no {} — the API's log cannot be shipped", d.display()));
+        return out;
+    }
+    if let Err(e) = fs::set_permissions(&d, fs::Permissions::from_mode(0o750)) {
+        out.push(format!("logs: cannot open {} to its group: {e}", d.display()));
+        return out;
+    }
+    for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+        let p = e.path();
+        let plain = fs::symlink_metadata(&p).map(|m| m.file_type().is_file()).unwrap_or(false);
+        if !plain { continue; }
+        if let Err(err) = fs::set_permissions(&p, fs::Permissions::from_mode(0o640)) {
+            out.push(format!("logs: cannot open {} to its group: {err}", p.display()));
+        }
+    }
+    out
+}
+
 /// One run of the installer: every pending release in order, each answered with a receipt.
 /// Returns one line per release acted on.
 pub fn install_pending(inst: &Installer) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = open_logs(&inst.root);
     for id in pending(&inst.root) {
         let (kind, text) = match install_one(inst, &id) {
             Ok(t) => ("installed", t),

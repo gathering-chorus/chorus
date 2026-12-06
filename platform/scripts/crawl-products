@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# @domain: tests
+# @card: #5090
+# crawl-products — the files crawl for every product repo (#5090 AC1).
+#
+# Jeff, 2026-12-06 14:36: "the crawler isn't just for chorus. It's for any repo
+# that we work on. This is just stuff that we do when we start a project."
+#
+# The Product row is the only input. A product's repo is found by the one rule
+# the Atlas uses (#5081, class-atlas.ts productRoot): a sibling of Chorus's
+# checkout named for the product, PRODUCT_REPOS_DIR overriding the parent. A
+# repo with no Product row is never crawled; a Product with no repo is said.
+# Chorus itself is the nightly's own pass and is skipped here.
+#
+# A product list that cannot be read is a refusal (exit 2), never an empty
+# list that looks fine (#3734).
+#
+# `--list` prints `<product>\t<repo root>` for each product with a repo and crawls
+# nothing: the nightly's product-suites test (#5090 AC2) finds products the same way.
+#
+# Seams (tests hand stubs): CRAWL_PRODUCTS_JSON replaces the API read with a
+# file; CRAWL_PRODUCTS_RUN replaces the herald-run call (gets the repo root).
+set -uo pipefail
+LIST=0; [ "${1:-}" = "--list" ] && LIST=1
+HOME_DIR="${CHORUS_HOME:-/Users/jeffbridwell/CascadeProjects/chorus}"
+API="${CHORUS_OWL_API:-http://localhost:3360}"
+BASE="${PRODUCT_REPOS_DIR:-$(dirname "$HOME_DIR")}"
+
+if [ -n "${CRAWL_PRODUCTS_JSON:-}" ]; then
+  body=$(cat "$CRAWL_PRODUCTS_JSON" 2>/dev/null) || { echo "crawl-products: cannot read $CRAWL_PRODUCTS_JSON — nothing crawled"; exit 2; }
+else
+  body=$(curl -sf --max-time 20 "$API/products/products") || { echo "crawl-products: cannot read the Product rows from $API — nothing crawled"; exit 2; }
+fi
+names=$(python3 -c '
+import json, re, sys
+try:
+    rows = json.loads(sys.stdin.read())["data"]
+except Exception as e:
+    print("unreadable: %s" % e, file=sys.stderr); sys.exit(2)
+for r in rows:
+    n = r.get("name", "")
+    if re.fullmatch(r"[a-z0-9][a-z0-9-]*", n):
+        print(n)
+' <<<"$body") || { echo "crawl-products: the Product rows are unreadable — nothing crawled"; exit 2; }
+
+run() {
+  if [ -n "${CRAWL_PRODUCTS_RUN:-}" ]; then "$CRAWL_PRODUCTS_RUN" "$1"; return; fi
+  "$HOME_DIR/platform/scripts/chorus-mcp-call.sh" kade herald-run \
+    "$(python3 -c 'import json,sys;print(json.dumps({"role":"kade","sensor":"files","target":sys.argv[1],"wait":True}))' "$1")"
+}
+
+home_real=$(cd "$HOME_DIR" 2>/dev/null && pwd -P)
+crawled=0 failed=0
+for n in $names; do
+  root="$BASE/$n"
+  if [ ! -d "$root/.git" ] && [ ! -f "$root/.git" ]; then
+    [ "$LIST" = 1 ] || echo "crawl-products: $n — no repo at $root, not crawled"
+    continue
+  fi
+  [ "$(cd "$root" && pwd -P)" = "$home_real" ] && continue
+  if [ "$LIST" = 1 ]; then printf '%s\t%s\n' "$n" "$root"; continue; fi
+  echo "crawl-products: $n — crawling $root"
+  if run "$root"; then crawled=$((crawled + 1)); else failed=$((failed + 1)); echo "crawl-products: $n — crawl FAILED"; fi
+done
+[ "$LIST" = 1 ] && exit 0
+echo "crawl-products: crawled=$crawled failed=$failed"
+[ "$failed" = 0 ]
