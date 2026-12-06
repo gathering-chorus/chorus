@@ -7,7 +7,7 @@
 # Jeff's Principal carries its old-host WebID in the store; the file moves it to the new host:
 #   the new WebID is admitted (404 on a missing photo, not 403), the old one is refused (403),
 #   and a Principal the API made (Art, seeded) is still admitted.
-# NEGATIVE PROOFS: NP1 the same product without the people file leaves the old Principal: the
+# NEGATIVE PROOFS (NP3 below: a crash loop keeps the pre-move backup): NP1 the same product without the people file leaves the old Principal: the
 #   new WebID is refused (403). NP2 a people file in another graph (domains:access, where sign-in
 #   does not read) refuses to start, by name, and writes nothing. Both must run.
 # Also: people.rs's own unit tests run in the generated crate.
@@ -24,12 +24,20 @@ preseed() { # $1 bin, $2 data dir
   mkdir -p "$2"; people urn:wine:domains:security "$OLD" > "$2/old.trig"
   env -i PATH=/usr/bin:/bin HOME="$2" WINE_STORE_PATH="$2/store" WINE_IDENTITY_ISSUER="$ISS" WINE_SERVER_BYTES_DIR="$2/bytes" "$1" load "$2/old.trig" >/dev/null 2>&1; }
 
+# start again on the same store (a restart): no seeding
+up_again() { # $1 bin, $2 data dir
+  local d="$2"; PORT=$(free_port); BASE="http://127.0.0.1:$PORT"
+  (exec env -i PATH=/usr/bin:/bin HOME="$d" WINE_SERVER_BIND="127.0.0.1:$PORT" WINE_STORE_PATH="$d/store" WINE_IDENTITY_ISSUER="$ISS" WINE_SERVER_BYTES_DIR="$d/bytes" "$1" >"$d/api.log" 2>&1) & API=$!
+  for _ in $(seq 50); do curl -sf -o /dev/null "$BASE/health" && return 0; sleep 0.2; done
+  echo "FAIL the API did not come up again"; tail -5 "$d/api.log"; return 1
+}
+
 # ---- with the people file: Jeff moves to the new host
 mkdir -p "$T/ok/designing/data"; people urn:wine:domains:security "$NEW" > "$T/ok/designing/data/people.trig"
 BIN=$(build ok 1 0) || { echo "FAIL generate/build"; exit 1; }
 check "people.rs generated" "$([ -f "$T/ok/api/src/people.rs" ] && echo yes)" yes
 (cd "$T/ok/api" && CARGO_TARGET_DIR="$TARGET" CARGO_BUILD_JOBS=2 nice -n 15 cargo test --offline --quiet people:: 2>&1) > "$T/unit"
-check "people.rs unit tests (4)" "$(grep -c 'test result: ok. 4 passed' "$T/unit")" 1
+check "people.rs unit tests (5)" "$(grep -c 'test result: ok. 5 passed' "$T/unit")" 1
 DATA="$T/ok-data"; preseed "$BIN" "$DATA"; up "$BIN" "$DATA" || exit 1
 check "the new-host WebID is admitted" "$(code "$NEW")" 404
 check "the old-host WebID is refused" "$(code "$OLD")" 403
@@ -37,6 +45,16 @@ check "an API-made Principal (Art) is still admitted" "$(code https://id.example
 check "the start says what it loaded" "$(grep -c 'people: 1 subject(s), 2 row(s) loaded into <urn:wine:domains:security>' "$DATA/api.log")" 1
 check "a backup was written" "$(ls "$DATA/store-backups" | grep -c '^before-people-')" 1
 down
+# NP3 (Kade 08:55): a crash loop — seven more starts on the same store — keeps the one backup
+# taken before the move: each later start finds the rows already loaded and neither backs up nor
+# writes. Without the skip each start adds a backup and keep-5 prunes the pre-move one: red here.
+first=$(ls "$DATA/store-backups" | grep '^before-people-')
+for _ in 1 2 3 4 5 6 7; do up_again "$BIN" "$DATA" || exit 1; down; done
+check "NP3 still one backup after 7 restarts" "$(ls "$DATA/store-backups" | grep -c '^before-people-')" 1
+check "NP3 it is the pre-move backup" "$(ls "$DATA/store-backups" | grep '^before-people-')" "$first"
+check "NP3 the pre-move backup holds the old WebID" "$(grep -c 'wine-diary-id.lightlifeurbangardens.com' "$DATA/store-backups/$first")" 1
+check "NP3 later starts say already loaded" "$(grep -c 'people: already loaded' "$DATA/api.log")" 1
+np_ran=$((np_ran+1))
 
 # ---- NP1: no people file -> the old Principal stays, the new WebID is refused
 BIN=$(build nopeople 1 0) || { echo "FAIL generate/build (no people)"; exit 1; }
@@ -50,11 +68,14 @@ down; np_ran=$((np_ran+1))
 mkdir -p "$T/wrong/designing/data"; people urn:wine:domains:access "$NEW" > "$T/wrong/designing/data/people.trig"
 BIN=$(build wrong 1 0) || { echo "FAIL generate/build (wrong graph)"; exit 1; }
 DATA="$T/np2-data"; preseed "$BIN" "$DATA"
-env -i PATH=/usr/bin:/bin HOME="$DATA" WINE_SERVER_BIND="127.0.0.1:$(free_port)" WINE_STORE_PATH="$DATA/store" WINE_IDENTITY_ISSUER="$ISS" WINE_SERVER_BYTES_DIR="$DATA/bytes" "$BIN" > "$DATA/api.log" 2>&1
-check "NP2 exit 2" "$?" 2
+# in the background with a deadline: a regression that starts serving fails here, never hangs
+(exec env -i PATH=/usr/bin:/bin HOME="$DATA" WINE_SERVER_BIND="127.0.0.1:$(free_port)" WINE_STORE_PATH="$DATA/store" WINE_IDENTITY_ISSUER="$ISS" WINE_SERVER_BYTES_DIR="$DATA/bytes" "$BIN" > "$DATA/api.log" 2>&1) & API=$!
+for _ in $(seq 100); do kill -0 "$API" 2>/dev/null || break; sleep 0.2; done
+if kill -0 "$API" 2>/dev/null; then echo "FAIL NP2 the API is still running after 20s: the refusal regressed"; down; fail=1; rc=running; else wait "$API"; rc=$?; API=""; fi
+check "NP2 exit 2" "$rc" 2
 check "NP2 refused by name" "$(grep -c 'sign-in reads Principals from <urn:wine:domains:security>; nothing was written; refusing to start' "$DATA/api.log")" 1
 check "NP2 no backup, nothing written" "$(ls "$DATA/store-backups" 2>/dev/null | wc -l | tr -d ' ')" 0
 np_ran=$((np_ran+1))
 
-check "both negative proofs ran" "$np_ran" 2
+check "all three negative proofs ran" "$np_ran" 3
 exit "$fail"

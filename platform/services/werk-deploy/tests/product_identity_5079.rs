@@ -127,3 +127,33 @@ fn negative_proof_the_chorus_sign_in_port_is_taken_5079() {
     assert!(route_port_refused(&id(3001), &ports).unwrap().contains("another chorus product"));
     assert_eq!(route_port_refused(&id(3011), &ports), None, "{ports:?}");
 }
+
+/// NEGATIVE PROOF (gate-code note, Silas 08:55): a removed rule's own keys (originRequest: and
+/// its children) go with it; the next rule and its keys stay.
+#[test]
+fn negative_proof_a_removed_rule_takes_its_keys_5079() {
+    let with_keys = CONFIG.replace("  - service: http_status:404\n",
+        "  - hostname: wine-diary-id.lightlifeurbangardens.com\n    service: http://localhost:3011\n    originRequest:\n      httpHostHeader: old\n      access:\n        audTag:\n          - nested-aud-old\n        required: true\n  - hostname: id.lightlifeurbangardens.com\n    service: http://localhost:3001\n    originRequest:\n      noTLSVerify: true\n  - service: http_status:404\n");
+    let out = with_ingress(&with_keys, &id(3011), "wine-diary").unwrap().expect("a change");
+    assert!(!out.contains("httpHostHeader: old") && !out.contains("wine-diary-id.lightlifeurbangardens.com"), "the old rule and its keys are gone:\n{out}");
+    // a list nested under its keys goes too: no orphaned line is left behind (Silas 08:57)
+    assert!(!out.contains("nested-aud-old") && !out.contains("required: true") && !out.contains("audTag"), "nested keys are gone:\n{out}");
+    assert!(out.contains("- hostname: id.lightlifeurbangardens.com\n    service: http://localhost:3001\n    originRequest:\n      noTLSVerify: true"), "the next rule keeps its keys:\n{out}");
+    // a stale same-host rule with keys is replaced whole, never leaving its keys under the new rule
+    let stale = with_ingress(CONFIG, &id(3999), "wine-diary").unwrap().unwrap()
+        .replace("    service: http://127.0.0.1:3999\n", "    service: http://127.0.0.1:3999\n    originRequest:\n      connectTimeout: 5s\n");
+    let out = with_ingress(&stale, &id(3011), "wine-diary").unwrap().expect("a change");
+    assert!(!out.contains("connectTimeout") && out.matches("wine-diary-id.chorusconsulting.ai").count() == 1, "{out}");
+}
+
+/// NEGATIVE PROOF (gate-quality note): an unread chorus model is empty, so every port is refused;
+/// the sign-in port is never added on its own (else a failed scan would allow every other port).
+#[test]
+fn negative_proof_an_unread_chorus_model_stays_empty_5079() {
+    let d = std::env::temp_dir().join(format!("wd-5079-nogit-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d); fs::create_dir_all(&d).unwrap();
+    let ports = chorus_ports(d.to_str().unwrap());
+    assert!(ports.is_empty(), "{ports:?}");
+    assert!(route_port_refused(&id(3011), &ports).unwrap().contains("no chorus checkout"));
+    let _ = fs::remove_dir_all(&d);
+}

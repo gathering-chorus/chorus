@@ -17,6 +17,6 @@ setup() {
   run env CARGO_BUILD_JOBS=2 nice -n 15 cargo test --offline -p werk-deploy --test product_identity_5079
   echo "$output"
   [ "$status" -eq 0 ]
-  # all seven ran (five of them negative proofs), none filtered away
-  echo "$output" | grep -q "test result: ok. 7 passed"
+  # all nine ran (seven of them negative proofs), none filtered away
+  echo "$output" | grep -q "test result: ok. 9 passed"
 }

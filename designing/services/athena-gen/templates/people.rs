@@ -21,6 +21,10 @@ pub fn plan(trig: &str, allow_graph: &str) -> Result<(Vec<Quad>, String, Vec<Str
         .collect::<Result<_, _>>()
         .map_err(|e| format!("people: the people file does not parse: {e}"))?;
     if quads.is_empty() { return Err("people: the people file has no rows".into()); }
+    // a row the file repeats is one row (the already-loaded count compares against this)
+    let mut unique: Vec<Quad> = Vec::new();
+    for q in quads { if !unique.contains(&q) { unique.push(q); } }
+    let quads = unique;
     let mut graph: Option<String> = None;
     let mut subjects: Vec<String> = Vec::new();
     for q in &quads {
@@ -59,6 +63,22 @@ pub fn replace_update(quads: &[Quad], graph: &str, subjects: &[String]) -> Strin
     u
 }
 
+/// #5079 (Kade 08:55) — the store already holds exactly the file's rows for the named subjects:
+/// every file row is there and those subjects have no other rows in the graph. Then a start
+/// neither backs up nor writes, so a KeepAlive crash loop never prunes away the backup taken
+/// before the first load (the only one holding the pre-move state).
+pub fn already_loaded(e: &dyn crate::store::Engine, quads: &[Quad], graph: &str, subjects: &[String]) -> Result<bool, String> {
+    let count = |q: &str| -> Result<u64, String> {
+        let rows = e.select(q).map_err(|m| format!("people: {m}"))?;
+        Ok(rows.first().and_then(|r| r.get("n")).and_then(|v| v["value"].as_str()).and_then(|v| v.parse().ok()).unwrap_or(0))
+    };
+    let vals: Vec<String> = subjects.iter().map(|s| format!("<{s}>")).collect();
+    let held = count(&format!("SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph}> {{ VALUES ?s {{ {} }} ?s ?p ?o }} }}", vals.join(" ")))?;
+    if held != quads.len() as u64 { return Ok(false); }
+    let triples: Vec<String> = quads.iter().map(|q| format!("{} {} {} .", q.subject, q.predicate, q.object)).collect();
+    Ok(count(&format!("SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph}> {{ {} }} }}", triples.join(" ")))? == 1)
+}
+
 /// Backups kept: a dump on every start would grow without end under KeepAlive restarts (Silas 07:49).
 pub const KEEP_BACKUPS: usize = 5;
 
@@ -76,7 +96,6 @@ pub fn prune_backups(dir: &str, keep: usize) {
 /// At start, before the store opens for serving. Only an embedded store: a remote store is
 /// loaded by its own owner. Returns what it did, for the log.
 pub fn load_at_start(s: &crate::settings::Settings) -> Result<String, String> {
-    if PEOPLE.is_empty() { return Ok("people: none generated".into()); }
     if s.store_kind != "embedded" {
         return Ok(format!("people: store.kind is '{}', not embedded; not loaded here", s.store_kind));
     }
@@ -86,6 +105,9 @@ pub fn load_at_start(s: &crate::settings::Settings) -> Result<String, String> {
     // verifier auth::build makes later reuses it, so the graph checked is the graph sign-in reads.
     let allow = chorus_oidc::oidc::prime_allow_set_graph(|q| e.select_json(q).ok());
     let (quads, graph, subjects) = plan(PEOPLE, &allow)?;
+    if already_loaded(&e, &quads, &graph, &subjects)? {
+        return Ok(format!("people: already loaded in <{graph}> ({} subject(s)); no backup, no write", subjects.len()));
+    }
     let dir = format!("{}-backups", s.store_path.trim_end_matches('/'));
     std::fs::create_dir_all(&dir).map_err(|x| format!("people: backup folder {dir}: {x}"))?;
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -128,6 +150,20 @@ mod tests {
         assert!(pairs.contains(&("urn:wine:principal-invite".into(), "https://x/invite#me".into())), "an API-made Principal survives: {pairs:?}");
         assert!(!pairs.iter().any(|(_, w)| w.contains("lightlifeurbangardens")), "the old WebID row is gone: {pairs:?}");
         assert_eq!(pairs.len(), 2, "{pairs:?}");
+    }
+
+    /// NEGATIVE PROOF: before the load the store is not "already loaded" (old WebID); after it,
+    /// it is; an extra row on a named subject makes it not loaded again.
+    #[test]
+    fn negative_proof_already_loaded_tells_the_two_states_apart_5079() {
+        let e = crate::store::Embedded::memory();
+        e.update(&format!("INSERT DATA {{ GRAPH <{G}> {{ <urn:wine:principal-jeff> <urn:wine:webId> <https://old/#me> . }} }}")).unwrap();
+        let (q, g, subs) = plan(&file(G, "https://new/#me"), G).unwrap();
+        assert!(!already_loaded(&e, &q, &g, &subs).unwrap(), "the old WebID is not the file");
+        e.update(&replace_update(&q, &g, &subs)).unwrap();
+        assert!(already_loaded(&e, &q, &g, &subs).unwrap(), "after the load it is");
+        e.update(&format!("INSERT DATA {{ GRAPH <{G}> {{ <urn:wine:principal-jeff> <urn:wine:note> \"x\" . }} }}")).unwrap();
+        assert!(!already_loaded(&e, &q, &g, &subs).unwrap(), "an extra row on a named subject is a difference");
     }
 
     /// NEGATIVE PROOF: the oldest backups go, the newest five and any other file stay.
