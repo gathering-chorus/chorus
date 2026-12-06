@@ -56,7 +56,12 @@ fn stub(registry: String, patch_status: u16) -> (u16, Arc<Mutex<Vec<String>>>) {
             let Ok(mut c) = c else { continue };
             let req = read_request(&mut c);
             let first = req.lines().next().unwrap_or("").to_string();
-            let resp = if first.starts_with("GET ") && first.contains("/tests") {
+            // #5090 AC4 — the door's repository list: Chorus only, so every Test row is Chorus's
+            let repos = "{\"data\":[{\"name\":\"chorus\"}]}";
+            let resp = if first.starts_with("GET ") && first.contains("/code/repositories") {
+                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    repos.len(), repos)
+            } else if first.starts_with("GET ") && first.contains("/tests") {
                 format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     registry.len(), registry)
             } else if first.starts_with("PATCH ") {
