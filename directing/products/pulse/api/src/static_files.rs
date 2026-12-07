@@ -1,4 +1,4 @@
-// @domain: awareness
+// @domain: tests
 //! #5069 AC2 — the product's built page, served from `server.static_dir`: `index.html` at
 //! `/<product>/` exactly, and any other file under `/<product>/` only as the GET fallback after
 //! the router found no route, so a file can never shadow /health, a collection, an OpenAPI

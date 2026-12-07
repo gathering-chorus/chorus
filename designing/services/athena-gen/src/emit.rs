@@ -52,7 +52,7 @@ pub fn add_people(files: &mut BTreeMap<String, String>, p: &Product, trig: &str)
     let domain = p.domains.first().map(|d| d.name.as_str()).unwrap_or("domains");
     if trig.trim().is_empty() { return Err("designing/data/people.trig is empty".into()); }
     files.insert("src/main.rs".into(), main_rs(domain, true));
-    files.insert("src/people.rs".into(), people_rs(domain, trig)?);
+    files.insert("src/people.rs".into(), people_rs(people_domain(p), trig)?);
     Ok(())
 }
 
@@ -223,8 +223,32 @@ fn cargo_toml(p: &Product, oidc: &str) -> String {
     )
 }
 
+/// #5097 — the home of a generated test that proves no product domain: the tests domain,
+/// the crawler's own home for the unplaced (chorus-crawl `cases::UNPLACED_HOME`). The
+/// product's first domain is never a test's domain by default: that labelled every Wine
+/// Diary template test "access" (17 of 30, 2026-12-06).
+pub const UNPLACED: &str = "tests";
+
+/// #5097 — the domain each generated test proves, read from the model: bytes.rs proves the
+/// product's byte Operation, so it carries that Operation's home domain; people.rs proves who
+/// may sign in, so it carries the domain that defines Principal. Every other test template
+/// (requirements, door, embedded, spine, reqlog, static_files, the model test) proves the
+/// generator's own behavior, no product domain, so it carries `UNPLACED`.
+pub fn bytes_domain(p: &Product) -> &str {
+    p.byte_ops.first().map(|o| o.domain.as_str()).unwrap_or(UNPLACED)
+}
+
+/// #5097 — see `bytes_domain`.
+pub fn people_domain(p: &Product) -> &str {
+    p.domains
+        .iter()
+        .find(|d| d.classes.iter().any(|c| c.name == "Principal"))
+        .map(|d| d.name.as_str())
+        .unwrap_or(UNPLACED)
+}
+
 /// A template is tagged with the generator's own domain; the copy in a product's crate
-/// carries the product's first domain instead, so the crawler places it (#4419).
+/// carries the domain given here instead, so the crawler places it (#4419, #5097).
 fn retag(template: &str, domain: &str) -> String {
     let body = template.strip_prefix("// @domain: domains\n").unwrap_or(template);
     format!("// @domain: {domain}\n{body}")
@@ -247,20 +271,20 @@ pub fn crate_files_ops(p: &Product, model_version: &str, settings: &[(String, St
     let mut out = BTreeMap::new();
     out.insert("Cargo.toml".into(), cargo_toml(p, oidc));
     out.insert("src/auth.rs".into(), retag(AUTH, domain));
-    out.insert("src/bytes.rs".into(), retag(BYTES, domain));
-    out.insert("src/static_files.rs".into(), retag(STATIC_FILES, domain));
-    out.insert("src/reqlog.rs".into(), retag(REQLOG, domain));
+    out.insert("src/bytes.rs".into(), retag(BYTES, bytes_domain(p)));
+    out.insert("src/static_files.rs".into(), retag(STATIC_FILES, UNPLACED));
+    out.insert("src/reqlog.rs".into(), retag(REQLOG, UNPLACED));
     out.insert("src/main.rs".into(), main_rs(domain, false));
     out.insert("src/rules.rs".into(), retag(RULES, domain));
     out.insert("src/checks.rs".into(), retag(CHECKS, domain));
-    out.insert("src/requirements_tests.rs".into(), retag(REQUIREMENTS, domain));
-    out.insert("src/embedded_tests.rs".into(), retag(EMBEDDED_TESTS, domain));
-    out.insert("src/door_tests.rs".into(), retag(DOOR_TESTS, domain));
-    out.insert("tests/model.rs".into(), retag(MODEL_TEST, domain));
+    out.insert("src/requirements_tests.rs".into(), retag(REQUIREMENTS, UNPLACED));
+    out.insert("src/embedded_tests.rs".into(), retag(EMBEDDED_TESTS, UNPLACED));
+    out.insert("src/door_tests.rs".into(), retag(DOOR_TESTS, UNPLACED));
+    out.insert("tests/model.rs".into(), retag(MODEL_TEST, UNPLACED));
     out.insert("src/store.rs".into(), retag(STORE, domain));
     out.insert("src/spine.rs".into(), retag(SPINE, domain));
     out.insert("src/spine_log.rs".into(), retag(SPINE_LOG, domain));
-    out.insert("src/spine_tests.rs".into(), retag(SPINE_TESTS, domain));
+    out.insert("src/spine_tests.rs".into(), retag(SPINE_TESTS, UNPLACED));
     out.insert("src/settings.rs".into(), retag(SETTINGS, domain));
     out.insert("src/model.rs".into(), format!("// @domain: {domain}\n{}", model_rs(p, model_version, settings)));
     out.insert("src/ops.rs".into(), format!("// @domain: {domain}\n{}", ops_rs(p, handlers)));

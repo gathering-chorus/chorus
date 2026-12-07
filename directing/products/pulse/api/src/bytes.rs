@@ -1,4 +1,4 @@
-// @domain: awareness
+// @domain: tests
 //! #5069 AC1 — byte operations: `POST <route>/<sha256>` stores the body under its sha,
 //! `GET <route>/<sha256>` returns it. The model declares each one (`c:operationKind "bytes"`,
 //! its media types, its max size); the bytes live under the product's `server.bytes_dir`,
