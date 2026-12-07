@@ -33,14 +33,14 @@ include!("../../shared/target_werk.rs");
 /// #4522 (Kade 10:18/10:28) — a check built for the chorus tree (dependency-cruiser over its TS
 /// packages, policy-validate against chorus baselines) on another repo's werk: None for a chorus
 /// werk (the check runs as before), a pass that says it measured nothing for a target repo
-/// (its own checks are its werk-test.suites), and an error for a werk that is neither. The text
+/// (its own checks are its registry suites, #5098), and an error for a werk that is neither. The text
 /// starts with `label`: a `note:` keeps a skipped review out of the findings ledger's reds, a
 /// `policies:` keeps it out of the carried findings (without_policies). Pure.
 pub fn chorus_only_check(kind: &WerkKind, label: &str) -> Option<(String, String)> {
     match kind {
         WerkKind::Chorus => None,
         WerkKind::Target(repo) => Some(("pass".to_string(),
-            format!("{label} not run — {repo} is a target repo; its checks are its own {TARGET_MANIFEST}"))),
+            format!("{label} not run — {repo} is a target repo; its checks are its own registry suites (#5098)"))),
         WerkKind::Refused(why) => Some(("error".to_string(), format!("{label} {why}"))),
     }
 }

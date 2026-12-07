@@ -25,6 +25,10 @@ use werk_test::{
 
 mod all_scope;
 mod repo_suites;
+// #5098 AC2 — the one target-repo answer every verb and pipeline script asks
+mod target_werk {
+    include!("../../shared/target_werk.rs");
+}
 
 // #4446 — a scheduled job logs its own failure.
 #[allow(dead_code)] // each crate uses part of the shared helper
@@ -36,6 +40,17 @@ fn main() {
     // #4446 — under launchd, a failed run is logged as service.failed (shared/service_lifecycle.rs).
     service_lifecycle::run_as_job();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // #5098 AC2 — `werk-test werk-kind <werk>`: the bash callers' door to target_werk. Prints
+    // `chorus`, `target <name>` (exit 0) or `refused <why>` (exit 2); never a default.
+    if args.first().map(String::as_str) == Some("werk-kind") {
+        std::process::exit(werk_kind_cli(args.get(1).map(String::as_str)));
+    }
+    // #5098 AC2 — `werk-test registry-suites <repo> <root>`: the suites the registry holds for a
+    // product repo's checkout, one per line (the nightly's product pass reads them); a refusal
+    // (unregistered suite, no suite, registry unreachable) prints `refused <why>` and exits 2.
+    if args.first().map(String::as_str) == Some("registry-suites") {
+        std::process::exit(registry_suites_cli(args.get(1).map(String::as_str), args.get(2).map(String::as_str)));
+    }
     match run(&args) {
         Ok(code) => {
             record_demo_verdict(&args, code);
@@ -48,6 +63,26 @@ fn main() {
             eprintln!("werk-test: {}", v.label());
             std::process::exit(v.exit_code());
         }
+    }
+}
+
+fn registry_suites_cli(repo: Option<&str>, root: Option<&str>) -> i32 {
+    let (Some(repo), Some(root)) = (repo, root) else { println!("refused usage: werk-test registry-suites <repo> <root>"); return 2 };
+    match target_suites(repo, root, &[]) {
+        Ok(suites) => { for s in suites { println!("{s}"); } 0 }
+        Err(why) => { println!("refused {why}"); 2 }
+    }
+}
+
+fn werk_kind_cli(werk: Option<&str>) -> i32 {
+    let Some(werk) = werk else { println!("refused usage: werk-test werk-kind <werk>"); return 2 };
+    let Some(home) = std::env::var("CHORUS_HOME").ok().filter(|h| !h.is_empty()) else {
+        println!("refused CHORUS_HOME is not set, so chorus cannot be told from a target"); return 2;
+    };
+    match target_werk::werk_kind(Path::new(werk), Path::new(&home)) {
+        target_werk::WerkKind::Chorus => { println!("chorus"); 0 }
+        target_werk::WerkKind::Target(n) => { println!("target {n}"); 0 }
+        target_werk::WerkKind::Refused(why) => { println!("refused {why}"); 2 }
     }
 }
 
@@ -315,10 +350,10 @@ fn rows_from(dir: &werk_test::run_dir::RunDir) -> Result<(Vec<TestRow>, Vec<Stri
     let tsv = dir.need("rows", "scope")?.join("\n");
     let source = dir.need("source", "scope")?;
     let (rows, names, entities) = parse_rows_and_names(&tsv);
-    // #4522 AC11 — a manifest plan is its own source, not a degraded registry read
+    // #4522 AC11, #5098 — a target repo's registry plan is its own source, not a degraded read
     let label = match source.first().map(String::as_str) {
         Some("model") => plan_source_label(true, rows.len()),
-        Some("manifest") => "manifest",
+        Some("registry") => "registry",
         _ => plan_source_label(false, 0),
     };
     Ok((rows, names, entities, label))
@@ -375,18 +410,35 @@ impl Picks {
 fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
     let (args, werk, changed, role, card, trace) = (&ctx.args[..], ctx.werk.as_str(), &ctx.changed, ctx.role.as_str(), ctx.card.as_str(), ctx.trace.as_str());
 
-    // #4522 AC11 — a target repo's werk (#3842 `repo:<name>`) runs the suites its own
-    // manifest names, never chorus's registry plan; with no manifest it is refused.
+    // #4522 AC11, #5098 AC1 — a target repo's werk (#3842 `repo:<name>`) runs its own suites,
+    // picked from the test registry like Chorus's; never chorus's plan, and never a silent skip.
     let home = std::env::var("CHORUS_HOME").ok().filter(|h| !h.is_empty());
-    match repo_suites::plan_for(Path::new(werk), home.as_deref().map(Path::new)) {
-        Err(why) => {
-            emit_spine("test.scope.refused", role, card, trace, &[("reason", &why)]);
-            eprintln!("scope: REFUSED — {why}");
-            eprintln!("  Nothing ran. A target repo names its suites in {}; it is never judged by chorus's.", repo_suites::MANIFEST);
-            std::process::exit(2);
+    let refuse = |why: &str| -> ! {
+        emit_spine("test.scope.refused", role, card, trace, &[("reason", why)]);
+        eprintln!("scope: REFUSED — {why}");
+        eprintln!("  Nothing ran. A target repo's suites come from the test registry; it is never judged by chorus's.");
+        std::process::exit(2);
+    };
+    // CHORUS_HOME unset (a fixture run of this binary) plans as chorus, as before #5098; every
+    // pipeline sets it, and then the werk is told by target_werk alone
+    let kind = match home.as_deref() {
+        None => target_werk::WerkKind::Chorus,
+        Some(h) => target_werk::werk_kind(Path::new(werk), Path::new(h)),
+    };
+    match kind {
+        target_werk::WerkKind::Refused(why) => refuse(&why),
+        target_werk::WerkKind::Target(repo) => {
+            // #5098 AC2 — the retired list is reported, never read
+            if Path::new(werk).join(repo_suites::MANIFEST).is_file() {
+                println!("scope(registry): {} is retired and was NOT read — remove it from {repo}", repo_suites::MANIFEST);
+                emit_spine("test.scope.manifest_retired", role, card, trace, &[("repo", &repo)]);
+            }
+            match target_suites(&repo, werk, changed) {
+                Ok(suites) => return plan_target(ctx, &repo, &suites),
+                Err(why) => refuse(&why),
+            }
         }
-        Ok(repo_suites::Plan::Manifest(suites)) => return plan_manifest(ctx, &suites),
-        Ok(repo_suites::Plan::Home) => {}
+        target_werk::WerkKind::Chorus => {}
     }
 
     refuse_unlisted_domains(werk, changed, role, card, trace);
@@ -727,19 +779,45 @@ fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
     Ok(None)
 }
 
-/// #4522 AC11 — scope for a target repo: exactly the manifest's suites, run as shell
-/// suites in the werk. No registry rows, no jest, nothing left to the nightly.
-fn plan_manifest(ctx: &Ctx, suites: &[String]) -> Result<Option<i32>, String> {
+/// #5098 AC1 — the file paths of every Test row the registry holds for `repo`'s files.
+fn registry_files_of(repo: &str) -> Option<Vec<String>> {
+    let endpoint = std::env::var("OWL_API_TESTS").unwrap_or_else(|_| "http://localhost:3360/tests?limit=10000".to_string());
+    let rows = fetch_all_rows(&endpoint)?;
+    let index = foreign_file_index(&endpoint)?;
+    let mut files: Vec<String> = werk_test::run_record::repo_test_rows(rows, &index, repo).iter()
+        .filter_map(|o| werk_test::run_record::json_str_field(o, "\"filePath\""))
+        .collect();
+    files.sort();
+    files.dedup();
+    Some(files)
+}
+
+/// #5098 AC1 — a product checkout's suites: the registry's for `repo`, against what `root`
+/// tracks, plus `changed` (a card's new suites). One rule for a card's run and the nightly's.
+fn target_suites(repo: &str, root: &str, changed: &[String]) -> Result<Vec<String>, String> {
+    let registered = registry_files_of(repo).ok_or_else(|| format!(
+        "registry-unreachable: the test registry did not answer for {repo}; nothing is planned, never a guess"))?;
+    let tracked: Vec<String> = Command::new("git").args(["-C", root, "ls-files"]).output().ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect())
+        .ok_or_else(|| format!("git cannot list the files of {root}"))?;
+    repo_suites::registry_suites(&registered, &tracked, changed)
+}
+
+/// #4522 AC11, #5098 — scope for a target repo: its registry suites, run as shell suites in the
+/// werk. No Chorus registry rows, no jest, nothing left to the nightly.
+fn plan_target(ctx: &Ctx, repo: &str, suites: &[String]) -> Result<Option<i32>, String> {
     let units: Vec<TestUnit> = suites.iter().map(|s| TestUnit::BatsSuite(s.clone())).collect();
-    println!("scope(manifest): {} suite(s) from {}", units.len(), repo_suites::MANIFEST);
+    println!("scope(registry): {} suite(s) of {repo} from the test registry", units.len());
     for s in suites {
-        println!("scope(manifest):   {s}");
+        println!("scope(registry):   {s}");
     }
     emit_spine("test.scoped", &ctx.role, &ctx.card, &ctx.trace,
-        &[("changed", &ctx.changed.len().to_string()), ("scoped", &units.len().to_string()), ("source", "manifest")]);
+        &[("changed", &ctx.changed.len().to_string()), ("scoped", &units.len().to_string()), ("source", "registry"), ("repo", repo)]);
     let d = &ctx.dir;
     d.put("rows", &[])?;
-    d.put("source", &["manifest".to_string()])?;
+    d.put("source", &["registry".to_string()])?;
+    d.put("repo", &[repo.to_string()])?;
     d.put("units", &werk_test::run_dir::units_lines(&units))?;
     d.put("jest", &werk_test::run_dir::jest_lines(&JestPlan::Selected(Vec::new())))?;
     d.put("nightly", &[])?;
@@ -1150,8 +1228,15 @@ fn step_report(ctx: &Ctx, steps: bool) -> Result<i32, String> {
     print!("{}", werk_test::slowest_units_report(&unit_costs, 10, phase_elapsed));
     let budgets_path = format!("{}/platform/config/werk-phase-budgets.tsv",
         std::env::var("CHORUS_HOME").unwrap_or_default());
+    // #5098 AC4 — a product repo's run is judged by its own row (test:<repo>)
+    let repo = d.get("repo").and_then(|l| l.into_iter().next()).filter(|r| !r.is_empty());
     let target = std::fs::read_to_string(&budgets_path).ok()
-        .and_then(|t| werk_test::phase_target(&t, "test"));
+        .and_then(|t| werk_test::test_budget(&t, repo.as_deref()));
+    if target.is_none() {
+        if let Some(r) = &repo {
+            println!("!! budget: {r} has no test:{r} row in werk-phase-budgets.tsv — its test step is unbudgeted (a warning, never a fail)");
+        }
+    }
     if let Some(budget) = target {
         if let Some(warning) = werk_test::budget_verdict(phase_elapsed, budget) {
             eprintln!("{}", warning);
@@ -3555,10 +3640,10 @@ fn run_clippy_ratchet(werk: &str) -> bool {
 /// `doc-coherence-ratchet.test.sh` — the repo-wide doc-inventory floor, run with
 /// CHORUS_REPO pinned to the werk so it checks THIS card's docs (#2994).
 fn run_doc_coherence(werk: &str) -> bool {
-    // #4522 AC11 — the ratchet is chorus's doc inventory; a target repo planned from its
-    // manifest has none (plan_for already refused a manifest in the chorus repo)
-    if repo_suites::is_manifest_werk(Path::new(werk)) {
-        println!("   doc-coherence: not run — a target repo ({}) carries no chorus docs", repo_suites::MANIFEST);
+    // #4522 AC11 — the ratchet is chorus's doc inventory; a target repo has none
+    let home = std::env::var("CHORUS_HOME").unwrap_or_default();
+    if matches!(target_werk::werk_kind(Path::new(werk), Path::new(&home)), target_werk::WerkKind::Target(_)) {
+        println!("   doc-coherence: not run — a target repo carries no chorus docs");
         return true;
     }
     let script = format!("{}/platform/tests/doc-coherence-ratchet.test.sh", werk);

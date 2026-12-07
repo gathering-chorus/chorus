@@ -5739,6 +5739,24 @@
         "trace_id": "Werk trace join key"
       }
     },
+    "test.scope.manifest_retired": {
+      "producer": "tests",
+      "about": "TestResult",
+      "category": "fact",
+      "version": "1",
+      "vertebra": "proving",
+      "source": "werk-test",
+      "description": "A target repo's werk still carries werk-test.suites, the list #5098 retired: it was reported and NOT read; the suites came from the test registry.",
+      "keys": [
+        "repo"
+      ],
+      "fields": {
+        "card_id": "Card whose werk carries the retired list",
+        "repo": "The target repository",
+        "role": "Acting role",
+        "trace_id": "Werk trace join key"
+      }
+    },
     "test.scope.nothing": {
       "producer": "tests",
       "about": "TestResult",
@@ -5768,8 +5786,10 @@
       "fields": {
         "changed": "Count of changed files in the diff",
         "of": "Total units available (scoped < of is the saving)",
+        "repo": "#5098 — a target repo's run: the repository its registry suites came from",
         "role": "Acting role",
         "scoped": "Count of units the change scoped to",
+        "source": "Where the plan came from (registry: a target repo's registry suites, #5098)",
         "trace_id": "Werk trace join key"
       }
     },

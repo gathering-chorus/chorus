@@ -1122,6 +1122,65 @@ pub fn check_shares(counts: &[(String, usize)], cap: f64, min_corpus: usize) -> 
     Ok(())
 }
 
+/// #5098 AC5 (Jeff 2026-12-07 14:32, option A on #5088) — a product's corpus is judged by the
+/// product rule, not the share cap: every domain the product models has at least one test. A
+/// heavy domain is fine (Wine Diary's access, who may get in and sharing, honestly carries the
+/// most); an empty one is refused by name. A product that models no domain is refused too: an
+/// empty rule would pass every corpus.
+pub fn check_product_domains(counts: &[(String, usize)], modeled: &[String]) -> Result<(), String> {
+    if modeled.is_empty() {
+        return Err("product-domain gate RED (#5098): the product models no domain, so there is nothing to judge its tests by".into());
+    }
+    let empty: Vec<&str> = modeled.iter()
+        .filter(|d| !counts.iter().any(|(c, n)| c == *d && *n > 0))
+        .map(String::as_str)
+        .collect();
+    if empty.is_empty() {
+        return Ok(());
+    }
+    Err(format!("product-domain gate RED (#5098): modeled domain(s) with no test: {} — refusing to write the case rows", empty.join(", ")))
+}
+
+/// #5098 AC5 — the whole product verdict from the door's answer: an unreadable /products refuses
+/// (never passes, never falls back to the share cap); otherwise the product rule over the
+/// domains the products in `repo` model.
+pub fn product_verdict(products: Result<String, String>, counts: &[(String, usize)], repo: &str) -> Result<(), String> {
+    match products {
+        Ok(body) => check_product_domains(counts, &product_domains(&body, repo)),
+        Err(e) => Err(format!("product-domain gate RED (#5098): cannot read {repo}'s products: {e} — the share cap is not applied instead")),
+    }
+}
+
+/// #5098 AC5 — the domains the products living in `repo` model: every Product row of a
+/// `/products` list body whose inRepository is `repository-<repo>`, its hasDomain values (bare
+/// names), sorted and deduplicated. std only: the body is the door's flat list, one object per
+/// row, so it is read the way werk-test reads the registry (split on `},`).
+pub fn product_domains(body: &str, repo: &str) -> Vec<String> {
+    // a bare name from an IRI, a `chorus:` CURIE or a bare name
+    let bare = |v: &str| v.trim().trim_matches('"').rsplit([':', '#']).next().unwrap_or("").to_string();
+    // the text after `"key"` up to the end of its value: a string, or a `[...]` list
+    let value_of = |obj: &str, key: &str| -> Option<String> {
+        let tail = &obj[obj.find(&format!("\"{key}\""))? + key.len() + 2..];
+        let tail = tail.trim_start().strip_prefix(':')?.trim_start();
+        let end = if tail.starts_with('[') { tail.find(']')? + 1 } else { tail[1..].find('"')? + 2 };
+        Some(tail[..end].to_string())
+    };
+    let mut out: Vec<String> = Vec::new();
+    for obj in body.split("},") {
+        if value_of(obj, "inRepository").map(|v| bare(&v)) != Some(format!("repository-{repo}")) {
+            continue;
+        }
+        let Some(list) = value_of(obj, "hasDomain") else { continue };
+        for d in list.trim_matches(|c| c == '[' || c == ']').split(',').map(bare).filter(|d| !d.is_empty()) {
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 // ─────────────────────────── the rows ───────────────────────────
 
 /// One case as this run wants it in the graph.

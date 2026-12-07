@@ -3719,6 +3719,15 @@ pub fn phase_target(tsv: &str, phase: &str) -> Option<f64> {
         .next()
 }
 
+/// #5098 AC4 — the budget table row a run is judged by: `test` for chorus, `test:<repo>` for a
+/// product repo's run. A product with no row of its own is told so (None), never given chorus's.
+pub fn test_budget(tsv: &str, repo: Option<&str>) -> Option<f64> {
+    match repo {
+        None => phase_target(tsv, "test"),
+        Some(r) => phase_target(tsv, &format!("test:{r}")),
+    }
+}
+
 /// #3953/#3955 — the budget verdict. Jeff's ruling (2026-08-21, after run 66
 /// blocked a 1642-green suite at 701s): over-budget WARNS LOUDLY — spine event,
 /// cost table, named number — but NEVER blocks a green run. "Let it run 10

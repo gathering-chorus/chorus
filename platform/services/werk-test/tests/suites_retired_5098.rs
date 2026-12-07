@@ -1,0 +1,80 @@
+// @domain: tests
+// @test-type: unit — shared/target_werk.rs (compiled here as written): the one target-repo answer
+// @card: #5098
+// @owner: silas
+//! #5098 AC2 — werk-test.suites is retired. Which werk is a target repo's is decided by the card's
+//! `repo:<name>` label resolved through that repository's Repository row (Wren 12-07 15:00), the
+//! one answer every verb and pipeline script asks; the file is never read as a marker.
+//! NEGATIVE PROOFS (Kade 12-04, Wren 15:00): a label with no Repository row, an unreadable door,
+//! an unreadable card, and a non-chorus werk with no label each refuse by name; none defaults to
+//! chorus. A werk-test.suites file makes no werk a target.
+#[path = "../../shared/target_werk.rs"]
+#[allow(dead_code)]
+mod target_werk;
+use target_werk::{card_of_werk, classify_werk, repo_label, repository_names, werk_kind, WerkKind};
+use std::path::Path;
+
+fn repos() -> Result<Vec<String>, String> {
+    Ok(vec!["chorus".into(), "wine-diary".into()])
+}
+fn label(n: &str) -> Result<Option<String>, String> {
+    Ok(Some(n.into()))
+}
+
+#[test]
+fn a_labelled_werk_of_a_known_repository_is_that_target_5098() {
+    assert_eq!(classify_werk(Some(false), label("wine-diary"), repos), WerkKind::Target("wine-diary".into()));
+}
+
+#[test]
+fn a_chorus_worktree_is_chorus_5098() {
+    assert_eq!(classify_werk(Some(true), Ok(None), repos), WerkKind::Chorus);
+}
+
+#[test]
+fn negative_proof_a_label_with_no_repository_row_refuses_by_name_5098() {
+    let k = classify_werk(Some(false), label("atlas"), repos);
+    assert!(matches!(&k, WerkKind::Refused(w) if w.starts_with("repo-label-no-row") && w.contains("atlas")), "{k:?}");
+}
+
+#[test]
+fn negative_proof_an_unreadable_door_refuses_never_chorus_5098() {
+    let k = classify_werk(Some(false), label("wine-diary"), || Err("curl exit Some(7)".into()));
+    assert!(matches!(&k, WerkKind::Refused(w) if w.starts_with("door-unreadable")), "{k:?}");
+}
+
+#[test]
+fn negative_proof_an_unreadable_card_or_no_label_refuses_never_chorus_5098() {
+    let k = classify_werk(Some(false), Err("cards view 1: exit Some(1)".into()), repos);
+    assert!(matches!(&k, WerkKind::Refused(w) if w.starts_with("card-unreadable")), "{k:?}");
+    let k = classify_werk(Some(false), Ok(None), repos);
+    assert!(matches!(&k, WerkKind::Refused(w) if w.starts_with("target-repo-no-label")), "{k:?}");
+    let k = classify_werk(None, Ok(None), repos);
+    assert!(matches!(&k, WerkKind::Refused(w) if w.starts_with("werk-unreadable")), "{k:?}");
+}
+
+#[test]
+fn the_label_and_the_rows_are_read_as_the_board_and_door_serve_them_5098() {
+    assert_eq!(repo_label(r#"{"id": 5088, "domains": ["domain:chorus", "repo:wine-diary"]}"#).unwrap(), Some("wine-diary".into()));
+    assert_eq!(repo_label(r#"{"domains": ["domain:chorus"]}"#).unwrap(), None);
+    assert!(repo_label(r#"{"domains": ["repo:../etc"]}"#).is_err());
+    assert_eq!(repository_names(r#"{"data": [{"name": "chorus", "label": "x"}, {"name": "repository-wine-diary"}]}"#), ["chorus", "wine-diary"]);
+    assert_eq!(card_of_werk(Path::new("/w/silas-5098")).as_deref(), Some("5098"));
+    assert_eq!(card_of_werk(Path::new("/w/wine-diary")), None);
+}
+
+#[test]
+fn negative_proof_a_suites_file_makes_no_werk_a_target_5098() {
+    // a repo with werk-test.suites, outside chorus, whose werk name names no card: refused, not Target
+    let t = std::env::temp_dir().join(format!("wt-5098-retired-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&t);
+    let (home, other) = (t.join("chorus"), t.join("wine-diary"));
+    for d in [&home, &other] {
+        std::fs::create_dir_all(d).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(d).args(["init", "-q"]).status().unwrap().success());
+    }
+    std::fs::write(other.join("werk-test.suites"), "designing/tests/test-shapes.sh\n").unwrap();
+    let k = werk_kind(&other, &home);
+    assert!(matches!(&k, WerkKind::Refused(w) if w.starts_with("card-unreadable")), "{k:?}");
+    let _ = std::fs::remove_dir_all(&t);
+}

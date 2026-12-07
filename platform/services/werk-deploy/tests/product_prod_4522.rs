@@ -104,6 +104,25 @@ fn door_stub(post_code: u16) -> String {
     url
 }
 
+/// #5098 AC2 — a target werk is told by its card's repo:<name> label and that repository's
+/// row. One board and one door stand-in per test process (process env): `label(card)` gives a
+/// card repo:wine-diary; every other card has no repo label.
+fn label(card: u64) {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let d = DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("seams-5098-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("cards"), format!("#!/bin/sh\nif grep -qx \"$2\" '{}/labelled' 2>/dev/null; then echo '{{\"domains\": [\"repo:wine-diary\"]}}'; else echo '{{\"domains\": []}}'; fi\n", d.display())).unwrap();
+        std::fs::write(d.join("repositories.json"), r#"{"data": [{"name": "chorus"}, {"name": "wine-diary"}]}"#).unwrap();
+        std::env::set_var("CHORUS_CARDS_BIN", d.join("cards"));
+        std::env::set_var("CHORUS_REPOSITORIES_URL", format!("file://{}", d.join("repositories.json").display()));
+        d
+    });
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(d.join("labelled")).unwrap();
+    writeln!(f, "{card}").unwrap();
+}
+
 fn release(bin: &(String, String)) -> Release {
     Release { binary: API.into(), cdhash: bin.1.clone(), commit: "0123456789abcdef".into(), card: 94530, page: None }
 }
@@ -119,7 +138,7 @@ fn deploy_prod_ships_the_bundled_product_and_its_own_account_installs_it_4522() 
     git(&home, &["commit", "-q", "--allow-empty", "-m", "base"]);
     let src = t.join("wine-diary");
     fs::create_dir_all(&src).unwrap();
-    fs::write(src.join("werk-test.suites"), "designing/check.sh\n").unwrap();
+    label(94530);
     fs::write(src.join(".gitignore"), "target/\n").unwrap();
     git(&src, &["init", "-q", "-b", "main"]);
     git(&src, &["add", "-A"]);

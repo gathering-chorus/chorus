@@ -25,7 +25,26 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// home (chorus-like repo) and a target repo `wine-diary` whose worktree is the werk
-/// silas-<card> on branch silas/<card>; `manifest` writes werk-test.suites.
+/// #5098 AC2 — a target werk is told by its card's repo:<name> label and that repository's
+/// row. One board and one door stand-in per test process (process env): `label(card)` gives a
+/// card repo:wine-diary; every other card has no repo label.
+fn label(card: u64) {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let d = DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("seams-5098-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("cards"), format!("#!/bin/sh\nif grep -qx \"$2\" '{}/labelled' 2>/dev/null; then echo '{{\"domains\": [\"repo:wine-diary\"]}}'; else echo '{{\"domains\": []}}'; fi\n", d.display())).unwrap();
+        std::fs::write(d.join("repositories.json"), r#"{"data": [{"name": "chorus"}, {"name": "wine-diary"}]}"#).unwrap();
+        std::env::set_var("CHORUS_CARDS_BIN", d.join("cards"));
+        std::env::set_var("CHORUS_REPOSITORIES_URL", format!("file://{}", d.join("repositories.json").display()));
+        d
+    });
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(d.join("labelled")).unwrap();
+    writeln!(f, "{card}").unwrap();
+}
+
+/// silas-<card> on branch silas/<card>; `manifest` labels the card repo:wine-diary (#5098).
 fn world(tag: &str, card: u64, manifest: bool) -> (PathBuf, PathBuf, PathBuf) {
     let t = tmp(tag);
     let home = t.join("chorus");
@@ -37,7 +56,7 @@ fn world(tag: &str, card: u64, manifest: bool) -> (PathBuf, PathBuf, PathBuf) {
     fs::write(src.join("designing/model.ttl"), "# model\n").unwrap();
     fs::write(src.join(".gitignore"), "target/\n").unwrap();
     if manifest {
-        fs::write(src.join("werk-test.suites"), "designing/check.sh\n").unwrap();
+        label(card);
     }
     git(&src, &["init", "-q", "-b", "main"]);
     git(&src, &["add", "-A"]);
@@ -87,10 +106,10 @@ fn negative_proof_a_target_repo_without_its_manifest_is_refused_by_deploy_and_en
     let (home, base, t) = world("nomanifest", 94524, false);
     std::env::set_var("CHORUS_HOME", &home);
     let e = deploy(94524, "silas", "werk", &home, &base).unwrap_err();
-    assert!(e.contains("target-repo-no-manifest"), "{e}");
+    assert!(e.contains("target-repo-no-label"), "{e}");
     let werk = base.join("silas-94524");
     let e = werk_deploy::demo_env::env_up("silas", werk.to_str().unwrap(), home.to_str().unwrap(), 94524, "t").unwrap_err();
-    assert!(e.contains("target-repo-no-manifest"), "env-up never builds chorus services there: {e}");
+    assert!(e.contains("target-repo-no-label"), "env-up never builds chorus services there: {e}");
     let _ = fs::remove_dir_all(&t);
 }
 

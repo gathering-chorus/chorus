@@ -11,6 +11,9 @@ build	360
 # be ratcheted DOWN, and #3929 (nextest) + #3922 (selection by concern) own
 # driving it to the 600s target. Any regression past today's worst is a RED.
 test	1650	600
+# #5098 AC4 — a product repo's test step has its own in-run target, `test:<repo>` (Jeff 12-07
+# 10:35 via #5090 AC9: wine-diary 120s, the shared API build excluded). Over it WARNS, never fails.
+test:wine-diary	1650	120
 review	30
 deploy-werk	240
 env-up	60

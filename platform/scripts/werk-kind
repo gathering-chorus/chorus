@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# @domain: pipelines
+# werk-kind <werk> — is this werk chorus's or a target repo's? (#5098 AC2)
+# The bash callers' door to the one answer every verb asks (shared/target_werk.rs, through
+# `werk-test werk-kind`): the card's repo:<name> label resolved through that repository's
+# Repository row. Prints `chorus` or `target <name>` and exits 0; anything else, including an
+# unreadable card or door, a label with no row, or a werk-test too old to answer, is a refusal
+# by name on stderr with exit 2. Never a default to chorus.
+set -uo pipefail
+werk="${1:-}"
+[ -n "$werk" ] || { echo "refused usage: werk-kind <werk>" >&2; exit 2; }
+bin="${WERK_TEST_BIN:-${CHORUS_BIN:-$HOME/.chorus/bin}/werk-test}"
+out="$("$bin" werk-kind "$werk" 2>/dev/null | head -1)"
+case "$out" in
+  chorus|"target "?*) echo "$out"; exit 0 ;;
+  "refused "*) echo "$out" >&2; exit 2 ;;
+  *) echo "refused werk-kind: $bin gave no answer for $werk (${out:-nothing}); is it older than #5098?" >&2; exit 2 ;;
+esac

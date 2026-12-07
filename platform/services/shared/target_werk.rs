@@ -1,20 +1,20 @@
 // #4522 — which repo is this werk, and may a verb act on it? The ONE answer every verb
-// asks, source-included (like target_repo.rs). A target repo's werk (#3842 `repo:<name>`)
-// carries the werk-test.suites manifest (AC11) and is a worktree of some repo other than
-// chorus (CHORUS_HOME); two worktrees of one repo share a git common dir. Three answers,
-// never a bool (Kade 10:07): a werk that is neither plainly chorus nor plainly a target
-// is Refused, so no verb reads "not a target" as "chorus" and goes green on the wrong repo.
-
-/// The manifest a target repo carries at its root: its own test suites, one per line.
-pub const TARGET_MANIFEST: &str = "werk-test.suites";
+// asks, source-included (like target_repo.rs). #5098 AC2 (Wren 12-07 15:00): the marker is the
+// card's `repo:<name>` label (#3842, the one werk-pull reads to make the werk), resolved through
+// that repository's Repository row — no longer a werk-test.suites file in the repo. Three
+// answers, never a bool (Kade 12-04 10:07): a werk that is neither plainly chorus nor plainly a
+// target is Refused, so no verb reads "not a target" as "chorus" and goes green on the wrong
+// repo. An unreadable card, an unreadable door, or a label with no Repository row refuses by
+// name; none of them ever defaults to chorus. Bash callers ask the same function through
+// `werk-test werk-kind <werk>`.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WerkKind {
-    /// A worktree of the chorus repo, with no manifest.
+    /// A worktree of the chorus repo, for a card with no repo label.
     Chorus,
-    /// Another repo's worktree carrying the manifest: the repo's bare name.
+    /// A worktree of the labelled repo, which has a Repository row: the repo's bare name.
     Target(String),
-    /// Neither: git cannot read it, another repo with no manifest, or a manifest in chorus.
+    /// Neither, or not knowable: said by name.
     Refused(String),
 }
 
@@ -62,21 +62,93 @@ pub fn pinned_generator() -> Result<(String, String), String> {
     Ok((abs, sha))
 }
 
-/// Which werk this is, against the chorus repo at `home`.
-pub fn werk_kind(werk: &std::path::Path, home: &std::path::Path) -> WerkKind {
-    let manifest = werk.join(TARGET_MANIFEST).is_file();
-    let (Some(w), Some(h)) = (git_common_dir(werk), git_common_dir(home)) else {
-        return WerkKind::Refused(format!("git cannot read {} or {} as a repo", werk.display(), home.display()));
+/// #5098 AC2 — the pure decision. `same_as_home`: is the werk a worktree of chorus (None: git
+/// cannot read it). `label`: the card's repo label (Ok(None): no label; Err: the card cannot be
+/// read). `repositories`: the Repository rows' bare names, asked only when a label needs them.
+pub fn classify_werk(
+    same_as_home: Option<bool>,
+    label: Result<Option<String>, String>,
+    repositories: impl FnOnce() -> Result<Vec<String>, String>,
+) -> WerkKind {
+    let Some(same) = same_as_home else {
+        return WerkKind::Refused("werk-unreadable: git cannot read the werk or the chorus repo as a repo".into());
     };
-    match (w == h, manifest) {
-        (true, false) => WerkKind::Chorus,
-        (true, true) => WerkKind::Refused(format!(
-            "manifest-in-home: {} is the chorus repo and carries {TARGET_MANIFEST}; chorus is never a target repo", werk.display())),
-        (false, false) => WerkKind::Refused(format!(
-            "target-repo-no-manifest: {} is not the chorus repo and has no {TARGET_MANIFEST}", werk.display())),
-        (false, true) => match w.parent().and_then(|p| p.file_name()) {
-            Some(n) => WerkKind::Target(n.to_string_lossy().into_owned()),
-            None => WerkKind::Refused(format!("cannot name the repo of {}", werk.display())),
+    let label = match label {
+        Ok(l) => l,
+        Err(e) => return WerkKind::Refused(format!("card-unreadable: {e}; the repo label decides the werk, so nothing is assumed")),
+    };
+    match (label, same) {
+        (None, true) => WerkKind::Chorus,
+        (None, false) => WerkKind::Refused("target-repo-no-label: the werk is not the chorus repo and its card has no repo:<name> label".into()),
+        (Some(n), true) => WerkKind::Refused(format!("label-on-chorus: the card says repo:{n} but its werk is the chorus repo")),
+        (Some(n), false) => match repositories() {
+            Err(e) => WerkKind::Refused(format!("door-unreadable: cannot read the Repository rows ({e}); repo:{n} is not assumed")),
+            Ok(rows) if rows.iter().any(|r| r == &n) => WerkKind::Target(n),
+            Ok(_) => WerkKind::Refused(format!("repo-label-no-row: the card says repo:{n} and no Repository row is named {n}")),
         },
     }
+}
+
+/// The card a werk belongs to: `<role>-<card>` (the werk-pull layout), digits only.
+pub fn card_of_werk(werk: &std::path::Path) -> Option<String> {
+    let name = werk.file_name()?.to_string_lossy().into_owned();
+    let card = name.rsplit('-').next()?;
+    (!card.is_empty() && card.chars().all(|c| c.is_ascii_digit()) && name.contains('-')).then(|| card.to_string())
+}
+
+/// The bare `repo:<name>` label in a card's `cards view --json` body, if any.
+pub fn repo_label(card_json: &str) -> Result<Option<String>, String> {
+    let Some(i) = card_json.find("\"repo:") else { return Ok(None) };
+    let after = &card_json[i + 6..];
+    let end = after.find('"').ok_or("unterminated repo label")?;
+    let name = &after[..end];
+    if name.is_empty() || name.contains('/') || name.contains("..") {
+        return Err(format!("label repo:{name} is not a bare repository name"));
+    }
+    Ok(Some(name.to_string()))
+}
+
+/// The bare names of the Repository rows in a door `/code/repositories` list body.
+pub fn repository_names(body: &str) -> Vec<String> {
+    body.split("\"name\"").skip(1).filter_map(|t| {
+        let t = t.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        let n = &t[..t.find('"')?];
+        Some(n.strip_prefix("repository-").unwrap_or(n).to_string())
+    }).collect()
+}
+
+/// Which werk this is, against the chorus repo at `home`: its card's label, read with the board
+/// CLI, and the Repository rows, read from the door (localhost:3360).
+pub fn werk_kind(werk: &std::path::Path, home: &std::path::Path) -> WerkKind {
+    let same = match (git_common_dir(werk), git_common_dir(home)) {
+        (Some(w), Some(h)) => Some(w == h),
+        _ => None,
+    };
+    // a worktree of chorus is chorus (werk-pull makes a labelled card's werk in its own repo), so
+    // the board is asked only about a werk that is not chorus's
+    let label = match card_of_werk(werk) {
+        _ if same != Some(false) => Ok(None),
+        None => Err(format!("{} is not a <role>-<card> werk", werk.display())),
+        Some(card) => {
+            // CHORUS_CARDS_BIN: the tests' seam for the board (a script printing the card's JSON)
+            let cards = std::env::var("CHORUS_CARDS_BIN").ok().filter(|c| !c.is_empty())
+                .map(std::path::PathBuf::from).unwrap_or_else(|| home.join("platform/scripts/cards"));
+            match std::process::Command::new("bash").arg(&cards).args(["view", &card, "--json"]).output() {
+                Ok(o) if o.status.success() => repo_label(&String::from_utf8_lossy(&o.stdout)),
+                Ok(o) => Err(format!("cards view {card}: exit {:?}", o.status.code())),
+                Err(e) => Err(format!("cards view {card}: {e}")),
+            }
+        }
+    };
+    classify_werk(same, label, || {
+        // CHORUS_REPOSITORIES_URL: the tests' seam for the door (a file:// list body)
+        let url = std::env::var("CHORUS_REPOSITORIES_URL").ok().filter(|u| !u.is_empty())
+            .unwrap_or_else(|| "http://localhost:3360/code/repositories?limit=1000".into());
+        let o = std::process::Command::new("curl").args(["-sf", "--max-time", "10", &url])
+            .output().map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            return Err(format!("curl exit {:?}", o.status.code()));
+        }
+        Ok(repository_names(&String::from_utf8_lossy(&o.stdout)))
+    })
 }

@@ -39,10 +39,15 @@ fi
 : "${CHORUS_HOME:?pipeline-start: CHORUS_HOME not set}"
 : "${CHORUS_WERK_BASE:?pipeline-start: CHORUS_WERK_BASE not set}"
 werk="$CHORUS_WERK_BASE/$role-$card"
-# #4522 AC12 — a card whose werk is another repo (werk-test.suites) has no
-# platform/pipelines: pipeline-child names canonical's file for it, and the
-# werk's own for a chorus card, as before
-target_repo=""; [ -f "$werk/werk-test.suites" ] && target_repo=1
+# #4522 AC12, #5098 AC2 — a card whose werk is another repo (werk-kind: its repo:<name>
+# label) has no platform/pipelines: pipeline-child names canonical's file for it, and the
+# werk's own for a chorus card, as before. A werk that cannot be told is refused (below,
+# by pipeline-child); a werk not made yet is chorus's question to answer later.
+target_repo=""
+if [ -d "$werk" ]; then
+  kind="$("${WERK_KIND_BIN:-$(dirname "$0")/werk-kind}" "$werk")" || { echo "pipeline-start: cannot tell $werk's repo; nothing was enqueued" >&2; exit 1; }
+  [[ "$kind" == target\ * ]] && target_repo=1
+fi
 if ! workflow="$("${PIPELINE_CHILD_BIN:-$(dirname "$0")/pipeline-child}" path "$pipeline" "$card" "$role" 2>&1)"; then
   echo "pipeline-start: $pipeline has no generated pipeline yet: ${workflow:-no workflow} (chorus-make generates it from the graph); nothing was enqueued" >&2
   exit 1
