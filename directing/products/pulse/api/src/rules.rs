@@ -96,7 +96,11 @@ pub fn cells(store: &dyn RowStore, class: &ClassDef, body: &Map<String, Value>, 
             let val = if f.datatype == "decimal" && !f.link {
                 canonical_decimal(&val).ok_or_else(|| refuse(422, "bad-value", format!("{k}: '{val}' is not a decimal")).on(k))?
             } else { val };
-            cs.push(if f.link { Cell::Link(link_iri(store, f, &val)?) } else { Cell::Literal(val, f.datatype) });
+            // #5100 — an enum of IRIs (sh:in over IRIs) is written as the IRI its name stands for
+            let iri_enum = f.allowed.iter().position(|a| *a == val).and_then(|i| f.allowed_iris.get(i));
+            cs.push(if f.link { Cell::Link(link_iri(store, f, &val)?) }
+                    else if let Some(iri) = iri_enum { Cell::Link(iri.to_string()) }
+                    else { Cell::Literal(val, f.datatype) });
         }
         out.push((k.clone(), cs));
     }

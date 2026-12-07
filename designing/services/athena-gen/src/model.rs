@@ -43,6 +43,10 @@ pub struct Field {
     pub many: bool,
     /// sh:in — the only values a field may hold, in model order.
     pub allowed: Vec<String>,
+    /// #5100 — when sh:in lists IRIs (Permission.mode in acl:Read..), the IRIs, in the same
+    /// order as `allowed` (which holds their local names, the API's words). The generated API
+    /// writes the IRI, so a read filter that matches acl:Read finds what the API wrote.
+    pub allowed_iris: Vec<String>,
     /// #5065 AC6 — the value rules the shape puts on the field (bounds, lengths, pattern)
     pub checks: Checks,
 }
@@ -499,11 +503,16 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
         }
         let fname = local_name(&path);
         // sh:in in model order: a member's position is how many list cells precede it
-        let allowed: Vec<String> = select(store, &format!(
-            "SELECT ?v (COUNT(?mid) AS ?pos) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:property ?p . \
-             ?p sh:path <{path}> ; sh:in ?l . ?l rdf:rest* ?mid . ?mid rdf:rest* ?node . ?node rdf:first ?v }} \
-             GROUP BY ?v ?node ORDER BY ?pos"))?
-            .into_iter().map(|r| r["v"].clone()).collect();
+        // #5100 — ?isIri tells an IRI member from a literal that merely looks like one
+        let members: Vec<(String, bool)> = select_iri(store, &format!(
+            "SELECT ?v ?isIri (COUNT(?mid) AS ?pos) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:property ?p . \
+             ?p sh:path <{path}> ; sh:in ?l . ?l rdf:rest* ?mid . ?mid rdf:rest* ?node . ?node rdf:first ?v BIND(isIRI(?v) AS ?isIri) }} \
+             GROUP BY ?v ?isIri ?node ORDER BY ?pos"))?
+            .into_iter().map(|r| (r["v"].clone(), r["isIri"] == "true")).collect();
+        // #5100 — IRI members: the API speaks their local names and writes the IRIs
+        let iri_enum = !members.is_empty() && members.iter().all(|(_, i)| *i);
+        let allowed: Vec<String> = members.iter().map(|(m, _)| if iri_enum { local_name(m) } else { m.clone() }).collect();
+        let allowed_iris: Vec<String> = if iri_enum { members.into_iter().map(|(m, _)| m).collect() } else { Vec::new() };
         let is_link = p.contains_key("class") || p.get("nodeKind").is_some_and(|k| k.ends_with("#IRI"));
         let kind = if is_link {
             Kind::Link { class: p.get("class").map(|c| local_name(c)) }
@@ -519,6 +528,7 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
             // an uncapped literal is served as one value
             many: is_link && p.get("max").and_then(|m| m.parse::<u32>().ok()).is_none_or(|m| m > 1),
             allowed,
+            allowed_iris,
             checks: Checks {
                 min_inclusive: p.get("minIncl").cloned(),
                 max_inclusive: p.get("maxIncl").cloned(),
@@ -538,7 +548,7 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
                 m.iris.extend(f.iris);
                 m.required |= f.required;
                 m.many |= f.many;
-                if m.allowed.is_empty() { m.allowed = f.allowed; }
+                if m.allowed.is_empty() { m.allowed = f.allowed; m.allowed_iris = f.allowed_iris; }
                 m.checks = std::mem::take(&mut m.checks).or(f.checks);
             }
             None => merged.push(f),

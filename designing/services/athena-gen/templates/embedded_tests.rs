@@ -15,7 +15,7 @@ fn class_with_link() -> &'static ClassDef {
     CLASSES.iter().find(|c| c.fields.iter().any(|f| f.link && f.name != "ownedBy")).unwrap_or_else(|| {
         let owned = CLASSES.first().expect("a class");
         let mut f: Vec<crate::model::FieldDef> = owned.fields.to_vec();
-        f.push(crate::model::FieldDef { name: "relatesTo", iris: &[], link: true, datatype: "", required: false, many: false, allowed: &[] });
+        f.push(crate::model::FieldDef { name: "relatesTo", iris: &[], link: true, datatype: "", required: false, many: false, allowed: &[], allowed_iris: &[] });
         Box::leak(Box::new(ClassDef { fields: Box::leak(f.into_boxed_slice()), composed: false, ..*owned }))
     })
 }

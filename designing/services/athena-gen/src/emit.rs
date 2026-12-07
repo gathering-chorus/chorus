@@ -142,7 +142,7 @@ pub fn model_rs(p: &Product, model_version: &str, settings: &[(String, String)])
     }
     s.push_str("];\n\n");
     s.push_str(
-        "#[derive(Clone, Copy)]\npub struct FieldDef {\n    pub name: &'static str,\n    /// #4995 — every predicate IRI with this name, the namespace's first (read: first with a value; write: all)\n    pub iris: &'static [&'static str],\n    pub link: bool,\n    pub datatype: &'static str,\n    pub required: bool,\n    pub many: bool,\n    pub allowed: &'static [&'static str],\n}\n\n\
+        "#[derive(Clone, Copy)]\npub struct FieldDef {\n    pub name: &'static str,\n    /// #4995 — every predicate IRI with this name, the namespace's first (read: first with a value; write: all)\n    pub iris: &'static [&'static str],\n    pub link: bool,\n    pub datatype: &'static str,\n    pub required: bool,\n    pub many: bool,\n    pub allowed: &'static [&'static str],\n    /// #5100 — sh:in over IRIs: the IRI written for each allowed name, same order (empty otherwise)\n    pub allowed_iris: &'static [&'static str],\n}\n\n\
          pub struct ClassDef {\n    pub domain: &'static str,\n    pub name: &'static str,\n    pub kind: &'static str,\n    pub plural: &'static str,\n    pub segment: &'static str,\n    pub graph: &'static str,\n    /// #4766 — where the rows live: \"graph\" or \"spine\" (the spine log, read from its end)\n    pub store: &'static str,\n    /// #4742 — homed in another product and composed here: read-only\n    pub composed: bool,\n    /// #5042 — the class's own OpenAPI document (surfaces/<Class>.openapi.json), served at\n    /// <route>/openapi.json; a composed class has none here (its home product serves it)\n    pub openapi: Option<&'static str>,\n    pub fields: &'static [FieldDef],\n}\n\n\
          pub const CLASSES: &[ClassDef] = &[\n",
     );
@@ -157,7 +157,7 @@ pub fn model_rs(p: &Product, model_version: &str, settings: &[(String, String)])
             for f in &c.fields {
                 let allowed: Vec<String> = f.allowed.iter().map(|a| lit(a)).collect();
                 s.push_str(&format!(
-                    "            FieldDef {{ name: {}, iris: &[{}], link: {}, datatype: {}, required: {}, many: {}, allowed: &[{}] }},\n",
+                    "            FieldDef {{ name: {}, iris: &[{}], link: {}, datatype: {}, required: {}, many: {}, allowed: &[{}], allowed_iris: &[{}] }},\n",
                     lit(&f.name),
                     f.iris.iter().map(|i| lit(i)).collect::<Vec<_>>().join(", "),
                     matches!(f.kind, Kind::Link { .. }),
@@ -165,6 +165,7 @@ pub fn model_rs(p: &Product, model_version: &str, settings: &[(String, String)])
                     f.required,
                     f.many,
                     allowed.join(", "),
+                    f.allowed_iris.iter().map(|i| lit(i)).collect::<Vec<_>>().join(", "),
                 ));
             }
             s.push_str("        ],\n    },\n");

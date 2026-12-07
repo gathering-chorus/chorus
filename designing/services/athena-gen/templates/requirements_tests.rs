@@ -99,7 +99,7 @@ fn class_with_link() -> &'static ClassDef {
     CLASSES.iter().find(|c| c.fields.iter().any(|f| f.link && f.name != "ownedBy")).unwrap_or_else(|| {
         let owned = CLASSES.first().expect("a class");
         let mut f: Vec<crate::model::FieldDef> = owned.fields.to_vec();
-        f.push(crate::model::FieldDef { name: "relatesTo", iris: &[], link: true, datatype: "", required: false, many: false, allowed: &[] });
+        f.push(crate::model::FieldDef { name: "relatesTo", iris: &[], link: true, datatype: "", required: false, many: false, allowed: &[], allowed_iris: &[] });
         Box::leak(Box::new(ClassDef { fields: Box::leak(f.into_boxed_slice()), composed: false, ..*owned }))
     })
 }
@@ -302,7 +302,7 @@ fn a_write_to_a_composed_domain_is_refused_and_writes_nothing() {
 fn decimal_class() -> &'static ClassDef {
     let owned = CLASSES.first().expect("a class");
     let f: &'static [crate::model::FieldDef] = Box::leak(Box::new([crate::model::FieldDef {
-        name: "reading", iris: &[], link: false, datatype: "decimal", required: false, many: false, allowed: &[] }]));
+        name: "reading", iris: &[], link: false, datatype: "decimal", required: false, many: false, allowed: &[], allowed_iris: &[] }]));
     Box::leak(Box::new(ClassDef { fields: f, composed: false, ..*owned }))
 }
 
@@ -408,4 +408,40 @@ fn negative_proof_no_document_where_no_owned_collection_is() {
         let (code, out) = crate::route(&public, "GET", &format!("{}/openapi.json", crate::model::route_of(c)), None, "");
         assert_eq!(code, 404, "composed {} served a document: {out}", c.name);
     }
+}
+
+// #5100 (Wren 12:41) — an enum of IRIs round-trips: the API speaks "Read", the store holds the
+// acl:Read IRI (what the read filter matches), GET answers "Read", and a PUT of what GET returned
+// passes sh:in. `iris` empty is the pre-#5100 FieldDef.
+fn iri_enum_class(iris: &'static [&'static str]) -> &'static ClassDef {
+    let owned = CLASSES.iter().find(|c| !c.composed).expect("an owned class");
+    let f: &'static [crate::model::FieldDef] = Box::leak(Box::new([crate::model::FieldDef {
+        name: "mode", iris: &[], link: false, datatype: "string", required: true, many: false, allowed: &["Read"], allowed_iris: iris }]));
+    Box::leak(Box::new(ClassDef { fields: f, composed: false, ..*owned }))
+}
+
+const ACL_READ: &str = "http://www.w3.org/ns/auth/acl#Read";
+
+#[test]
+fn an_enum_of_iris_round_trips_post_get_put_5100() {
+    let store = Mem::default();
+    let c = iri_enum_class(&[ACL_READ]);
+    let who = caller("art", &[c.graph]);
+    let (code, out) = write(&ctx(&store), &who, "POST", c, None, &json!({ "name": "share", "mode": "Read" }).to_string());
+    assert_eq!(code, 201, "{out}");
+    assert_eq!(store.values(&iri(c, "share"), "mode"), [format!("<{ACL_READ}>")], "stored as the IRI the read filter matches");
+    let got = store.get(c, "share").unwrap().expect("the row");
+    assert_eq!(got["mode"], json!("Read"), "GET answers the API's word");
+    let (code, out) = write(&ctx(&store), &who, "PUT", c, Some("share"), &json!({ "mode": got["mode"] }).to_string());
+    assert_eq!(code, 200, "a PUT of what GET returned passes sh:in: {out}");
+    assert_eq!(store.values(&iri(c, "share"), "mode"), [format!("<{ACL_READ}>")], "and stays the IRI");
+}
+
+#[test]
+fn negative_proof_without_the_iris_the_mode_is_stored_as_text_5100() {
+    let store = Mem::default();
+    let c = iri_enum_class(&[]);
+    let (code, out) = write(&ctx(&store), &caller("art", &[c.graph]), "POST", c, None, &json!({ "name": "share", "mode": "Read" }).to_string());
+    assert_eq!(code, 201, "{out}");
+    assert_eq!(store.values(&iri(c, "share"), "mode"), ["Read"], "the pre-#5100 form: text the read filter never matches");
 }

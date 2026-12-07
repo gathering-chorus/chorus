@@ -25,6 +25,7 @@ fn pulse() -> Product {
                     required: true,
                     many: false,
                     allowed: vec!["idle".into(), "building".into()],
+                    allowed_iris: vec![],
                     checks: Default::default(),
                 }],
                 sparql_rules: Vec::new(),
