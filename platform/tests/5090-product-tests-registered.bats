@@ -20,7 +20,8 @@ setup() {
   printf 'echo fine\n' > "$W/repos/cellar/t/good.sh"
   printf 'echo "FAIL the shelf is empty"; exit 1\n' > "$W/repos/cellar/t/bad.sh"
   # the registry, stubbed: cellar holds two suites; bare's are refused, as an empty repo's are
-  printf '#!/bin/sh\ncase "$2" in cellar) printf "t/good.sh\\nt/bad.sh\\n" ;; *) echo "refused target-repo-no-suites"; exit 2 ;; esac\n' > "$W/registry-suites"
+  # (#5098 AC7: like werk-test, it names a non-suite on stderr; that line must never become a case)
+  printf '#!/bin/sh\ncase "$2" in cellar) echo "not a suite: api/src/rules.rs" >&2; printf "t/good.sh\\nt/bad.sh\\n" ;; *) echo "refused target-repo-no-suites"; exit 2 ;; esac\n' > "$W/registry-suites"
   chmod +x "$W/registry-suites"
   export REGISTRY_SUITES_BIN="$W/registry-suites"
   git init -q "$W/repos/bare"
@@ -65,4 +66,11 @@ teardown() { rm -rf "$W"; }
   run bats "$SUITES"
   [ "$status" -ne 0 ]
   [[ "$output" == *"not ok 1 no product repo found"* ]] || return 1
+}
+
+@test "#5098 AC7 NEGATIVE PROOF: a stderr not-a-suite note is never read as a suite" {
+  run bats "$SUITES"
+  [[ "$output" != *"not a suite: api/src/rules.rs"* ]] || return 1
+  [[ "$output" != *"cellar: not a suite"* ]] || return 1
+  [[ "$output" == *"ok 1 cellar: t/good.sh"* ]] || return 1
 }

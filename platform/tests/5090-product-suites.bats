@@ -32,7 +32,9 @@ if [ "$rc" = 0 ] && [ -z "$out" ]; then
 elif [ "$rc" = 0 ]; then
   while IFS=$'\t' read -r name root; do
     [ -n "$name" ] || continue
-    src=0; suites="$("$SUITES_BIN" registry-suites "$name" "$root" 2>&1)" || src=$?
+    # #5098 AC7 — stdout only: the suites, or `refused <why>`. stderr's `not a suite: <name>` notes
+    # (Rust and .mjs tests that run inside the suites) are never cases; the card run's plan names them
+    src=0; suites="$("$SUITES_BIN" registry-suites "$name" "$root" 2>/dev/null)" || src=$?
     if [ "$src" != 0 ]; then
       bats_test_function --description "$name: no registry suites" -- no_suites "$name: ${suites:-no answer}"
       continue
