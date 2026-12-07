@@ -19,7 +19,7 @@ setup() {
   printf 'echo "FAIL the shelf is empty"; exit 1\n' > "$W/repos/cellar/t/bad.sh"
   printf '# suites\nt/good.sh\nt/bad.sh\n' > "$W/repos/cellar/werk-test.suites"
   git init -q "$W/repos/bare"
-  printf '{"data":[{"name":"chorus"},{"name":"cellar"},{"name":"bare"}]}' > "$W/products.json"
+  printf '{"data":[{"name":"chorus","inRepository":"repository-chorus"},{"name":"cellar","inRepository":"repository-cellar"},{"name":"bare","inRepository":"repository-bare"}]}' > "$W/products.json"
   export CHORUS_HOME="$W/repos/chorus" PRODUCT_REPOS_DIR="$W/repos" CRAWL_PRODUCTS_JSON="$W/products.json"
 }
 teardown() { rm -rf "$W"; }
@@ -38,7 +38,7 @@ teardown() { rm -rf "$W"; }
   [[ "$output" == *"FAIL the shelf is empty"* ]] || return 1
   # the proof can go red: fix the suite and the file passes for cellar
   printf 'echo fixed\n' > "$W/repos/cellar/t/bad.sh"
-  printf '{"data":[{"name":"cellar"}]}' > "$W/products.json"
+  printf '{"data":[{"name":"cellar","inRepository":"repository-cellar"}]}' > "$W/products.json"
   run bats "$SUITES"
   [ "$status" -eq 0 ]
 }
@@ -56,7 +56,7 @@ teardown() { rm -rf "$W"; }
 }
 
 @test "NEGATIVE PROOF: no product repo at all fails, never zero cases" {
-  printf '{"data":[{"name":"chorus"}]}' > "$W/products.json"
+  printf '{"data":[{"name":"chorus","inRepository":"repository-chorus"}]}' > "$W/products.json"
   run bats "$SUITES"
   [ "$status" -ne 0 ]
   [[ "$output" == *"not ok 1 no product repo found"* ]] || return 1

@@ -19,7 +19,7 @@ setup() {
 }
 teardown() { rm -rf "$W"; }
 
-products() { python3 -c 'import json,sys;print(json.dumps({"data":[{"name":n} for n in sys.argv[1:]]}))' "$@" > "$W/products.json"; export CRAWL_PRODUCTS_JSON="$W/products.json"; }
+products() { python3 -c 'import json,sys;print(json.dumps({"data":[{"name":n,"inRepository":"repository-"+n} for n in sys.argv[1:]]}))' "$@" > "$W/products.json"; export CRAWL_PRODUCTS_JSON="$W/products.json"; }
 
 @test "a product with a repo is crawled; chorus is left to the nightly's own pass" {
   products chorus wine-diary

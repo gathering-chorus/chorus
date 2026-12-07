@@ -6,10 +6,12 @@
 # Jeff, 2026-12-06 14:36: "the crawler isn't just for chorus. It's for any repo
 # that we work on. This is just stuff that we do when we start a project."
 #
-# The Product row is the only input. A product's repo is found by the one rule
-# the Atlas uses (#5081, class-atlas.ts productRoot): a sibling of Chorus's
-# checkout named for the product, PRODUCT_REPOS_DIR overriding the parent. A
-# repo with no Product row is never crawled; a Product with no repo is said.
+# The Product row is the only input. #5096: a product's repo is the Repository its
+# row names (chorus:inRepository, e.g. repository-wine-diary), checked out as a
+# sibling of Chorus's checkout named for that repository, PRODUCT_REPOS_DIR
+# overriding the parent. A repo with no Product row is never crawled; a Product
+# with no repository link, or a link to a repo that is not checked out, is said
+# by name and never guessed from the product's own name.
 # Chorus itself is the nightly's own pass and is skipped here.
 #
 # A product list that cannot be read is a refusal (exit 2), never an empty
@@ -17,11 +19,19 @@
 #
 # `--list` prints `<product>\t<repo root>` for each product with a repo and crawls
 # nothing: the nightly's product-suites test (#5090 AC2) finds products the same way.
+# `--root <product>` prints that one product's repo root, or says why there is none on
+# stderr and exits 3 (#5096): the Atlas and athena-validate --product ask this, so the
+# three tools share one rule for where a product's code lives.
 #
 # Seams (tests hand stubs): CRAWL_PRODUCTS_JSON replaces the API read with a
 # file; CRAWL_PRODUCTS_RUN replaces the herald-run call (gets the repo root).
 set -uo pipefail
 LIST=0; [ "${1:-}" = "--list" ] && LIST=1
+ONE=""
+if [ "${1:-}" = "--root" ]; then
+  ONE="${2:-}"; LIST=1
+  [[ "$ONE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "crawl-products: '$ONE' is not a product name" >&2; exit 3; }
+fi
 HOME_DIR="${CHORUS_HOME:-/Users/jeffbridwell/CascadeProjects/chorus}"
 API="${CHORUS_OWL_API:-http://localhost:3360}"
 BASE="${PRODUCT_REPOS_DIR:-$(dirname "$HOME_DIR")}"
@@ -39,8 +49,14 @@ except Exception as e:
     print("unreadable: %s" % e, file=sys.stderr); sys.exit(2)
 for r in rows:
     n = r.get("name", "")
-    if re.fullmatch(r"[a-z0-9][a-z0-9-]*", n):
-        print(n)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", n):
+        continue
+    repo = r.get("inRepository") or ""
+    if isinstance(repo, list):
+        repo = repo[0] if repo else ""
+    repo = re.sub(r"^.*[#/]", "", str(repo))
+    repo = repo[len("repository-"):] if repo.startswith("repository-") else ""
+    print("%s:%s" % (n, repo if re.fullmatch(r"[a-z0-9][a-z0-9-]*", repo) else "-"))
 ' <<<"$body") || { echo "crawl-products: the Product rows are unreadable — nothing crawled"; exit 2; }
 
 run() {
@@ -51,8 +67,25 @@ run() {
 
 home_real=$(cd "$HOME_DIR" 2>/dev/null && pwd -P)
 crawled=0 failed=0
-for n in $names; do
-  root="$BASE/$n"
+if [ -n "$ONE" ]; then
+  for pair in $names; do
+    [ "${pair%%:*}" = "$ONE" ] || continue
+    repo="${pair#*:}"
+    [ "$repo" = "-" ] && { echo "crawl-products: $ONE has no repository link (inRepository)" >&2; exit 3; }
+    root="$BASE/$repo"
+    [ -d "$root/.git" ] || [ -f "$root/.git" ] || { echo "crawl-products: $ONE links repository-$repo, which is not checked out at $root" >&2; exit 3; }
+    printf '%s\n' "$root"; exit 0
+  done
+  echo "crawl-products: no Product row named $ONE" >&2; exit 3
+fi
+
+for pair in $names; do
+  n="${pair%%:*}"; repo="${pair#*:}"
+  if [ "$repo" = "-" ]; then
+    [ "$LIST" = 1 ] || echo "crawl-products: $n — no repository link (inRepository), not crawled"
+    continue
+  fi
+  root="$BASE/$repo"
   if [ ! -d "$root/.git" ] && [ ! -f "$root/.git" ]; then
     [ "$LIST" = 1 ] || echo "crawl-products: $n — no repo at $root, not crawled"
     continue

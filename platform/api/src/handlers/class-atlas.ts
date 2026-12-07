@@ -126,9 +126,11 @@ function addPropertyRow(
 
 interface EdgeSpec { name: string; rangeClass: string; min: number; max: number | null; inverse: boolean; dom: string }
 
-/** #4358 — the field's shape description, else its property's rdfs:comment. */
+/** #4358 — the field's shape description, else its property's rdfs:comment; #5096 AC3 —
+ *  else, for an inverse path (edge or attribute), the comment of the predicate it inverts,
+ *  as athena-validate --product reads it. */
 function fieldDefinition(row: SparqlBinding): string | undefined {
-  return row.shapeDef?.value ?? row.propDef?.value;
+  return row.shapeDef?.value ?? row.propDef?.value ?? row.invDef?.value;
 }
 
 /** Split out to keep addPropertyRow under the complexity ratchet. */
@@ -139,8 +141,7 @@ function addEdgeRow(
   classHomes: ReadonlyMap<string, string>
 ): void {
   if (entry.edges.some((e) => e.name === spec.name && e.to === spec.rangeClass)) return;
-  // An inverse edge takes its definition from the predicate being inverted.
-  const definition = fieldDefinition(row) ?? row.invDef?.value;
+  const definition = fieldDefinition(row);
   // cross-domain when the target class's home domain is not this one;
   // an unknown home is treated as cross — an honest "elsewhere".
   entry.edges.push({
@@ -407,19 +408,32 @@ export const athenaGenReader = (bin: string): ModelReader => (root, query) =>
     p.stdin.end(query);
   });
 
-/** Where a product's repo is: a sibling of Chorus's (PRODUCT_REPOS_DIR overrides). */
-export function productRoot(product: string): string | undefined {
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(product)) return undefined;
-  const base = process.env.PRODUCT_REPOS_DIR || path.dirname(process.env.CHORUS_HOME || path.resolve(process.cwd(), '../..'));
-  return path.join(base, product);
-}
+/** #5096 — where a product's repo is: the Repository its Product row links (inRepository),
+ *  asked of crawl-products --root, the one rule the crawler and athena-validate --product
+ *  share. Resolves the root, or rejects with the resolver's reason (no row, no link, or the
+ *  linked repo is not checked out), never a folder-name guess. */
+export type RootResolver = (product: string) => Promise<string>;
+export const crawlProductsRoot: RootResolver = (product) => new Promise((resolve, reject) => {
+  const home = process.env.CHORUS_HOME || path.resolve(process.cwd(), '../..');
+  const p = spawn(path.join(home, 'platform/scripts/crawl-products'), ['--root', product], { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+  let out = '', err = '';
+  p.stdout.on('data', (d) => { out += d; });
+  p.stderr.on('data', (d) => { err += d; });
+  p.on('error', (e) => reject(e));
+  p.on('close', (code) => (code === 0 && out.trim() ? resolve(out.trim()) : reject(new Error(err.trim() || `crawl-products --root ${product} exited ${code}`))));
+});
 
 /** #5065 AC7 (Jeff 16:28) — the atlas of a product from its own model: no Chorus graph is
  *  read or written. A model that cannot be read is said (404, storeReachable false), never
  *  an empty list that looks fine. */
-export async function productAtlas(product: string, read: ModelReader): Promise<{ code: number; body: Record<string, unknown> }> {
-  const root = productRoot(product);
-  if (!root) return { code: 400, body: { error: 'bad-product', storeReachable: false, product } };
+export async function productAtlas(product: string, read: ModelReader, resolveRoot: RootResolver = crawlProductsRoot): Promise<{ code: number; body: Record<string, unknown> }> {
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(product)) return { code: 400, body: { error: 'bad-product', storeReachable: false, product } };
+  let root: string;
+  try {
+    root = await resolveRoot(product);
+  } catch (e) {
+    return { code: 404, body: { error: 'product-repository-missing', storeReachable: false, product, message: (e as Error).message } };
+  }
   try {
     const rows = await read(root, atlasQuery(false));
     const homes = new Map<string, string>();
@@ -438,11 +452,11 @@ export async function productAtlas(product: string, read: ModelReader): Promise<
 }
 
 export function classAtlasHandler(read: ModelReader = athenaGenReader(process.env.ATHENA_GEN_BIN
-    || path.join(process.env.HOME || '', '.chorus/bin/athena-gen'))) {
+    || path.join(process.env.HOME || '', '.chorus/bin/athena-gen')), resolveRoot: RootResolver = crawlProductsRoot) {
   return async (req: Request, res: Response): Promise<void> => {
     const product = typeof req.query?.product === 'string' ? req.query.product : '';
     if (product) {
-      const r = await productAtlas(product, read);
+      const r = await productAtlas(product, read, resolveRoot);
       res.status(r.code).json(r.body);
       return;
     }

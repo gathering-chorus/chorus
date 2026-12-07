@@ -43,6 +43,14 @@ beforeAll(() => {
   base = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-5065-'));
   fs.mkdirSync(path.join(base, 'wine-fixture/designing/ontology'), { recursive: true });
   fs.writeFileSync(path.join(base, 'wine-fixture/designing/ontology/m.ttl'), MODEL);
+  fs.mkdirSync(path.join(base, 'wine-fixture/.git'));
+  // #5096: the repo is the one the Product row links, asked of crawl-products --root
+  fs.writeFileSync(path.join(base, 'products.json'), JSON.stringify({ data: [
+    { name: 'wine-fixture', inRepository: 'repository-wine-fixture' },
+    { name: 'unlinked' },
+  ] }));
+  process.env.CRAWL_PRODUCTS_JSON = path.join(base, 'products.json');
+  process.env.CHORUS_HOME = path.resolve(__dirname, '../../..');
   process.env.PRODUCT_REPOS_DIR = base;
   // the product's atlas never asks Chorus's store
   global.fetch = (async () => { throw new Error('the product atlas asked a store'); }) as unknown as typeof fetch;
@@ -78,14 +86,31 @@ describe('#5065 AC7 the Class Atlas reads a product from its own model', () => {
     expect([...rating.attributes.find((a: any) => a.name === 'verdict').allowed].sort()).toEqual(['again', 'fine']);
   });
 
-  it('NEGATIVE PROOF: a missing model path is said, never an empty list', async () => {
+  it('NEGATIVE PROOF: a product with no Product row is said by name, never an empty list', async () => {
     const { res, got } = recorder();
     await classAtlasHandler(athenaGenReader(BIN))({ query: { product: 'no-such-product' } } as any, res);
     expect(got.code).toBe(404);
     expect(got.body.storeReachable).toBe(false);
-    expect(got.body.error).toBe('product-model-missing');
-    expect(got.body.message).toContain('no model files');
+    expect(got.body.error).toBe('product-repository-missing');
+    expect(got.body.message).toContain('no Product row named no-such-product');
     expect(got.body.domains).toBeUndefined();
+  });
+
+  it('#5096 NEGATIVE PROOF: a Product row with no repository link is said, never guessed from its name', async () => {
+    fs.mkdirSync(path.join(base, 'unlinked/designing/ontology'), { recursive: true });
+    fs.mkdirSync(path.join(base, 'unlinked/.git'), { recursive: true });
+    fs.writeFileSync(path.join(base, 'unlinked/designing/ontology/m.ttl'), MODEL);
+    const { res, got } = recorder();
+    await classAtlasHandler(athenaGenReader(BIN))({ query: { product: 'unlinked' } } as any, res);
+    expect(got.code).toBe(404);
+    expect(got.body.error).toBe('product-repository-missing');
+    expect(got.body.message).toContain('unlinked has no repository link');
+  });
+
+  it('NEGATIVE PROOF: a linked repo with no model is said, never an empty list', async () => {
+    const r = await productAtlas('wine-fixture', async () => { throw new Error('no model files'); });
+    expect(r.code).toBe(404);
+    expect(r.body.error).toBe('product-model-missing');
   });
 
   it('NEGATIVE PROOF: a product name that is a path is refused before anything is read', async () => {

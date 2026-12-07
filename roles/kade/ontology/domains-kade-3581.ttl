@@ -248,8 +248,8 @@ chorus:RepositoryShape a sh:NodeShape ;
 
 chorus:inRepository a owl:ObjectProperty ;
     rdfs:label "inRepository" ;
-    rdfs:comment "The Repository a CodeUnit or a CodeFile lives in. Its unitPath or filePath is relative to that repository's root." ;
-    rdfs:domain [ owl:unionOf ( chorus:CodeUnit chorus:CodeFile ) ] ;
+    rdfs:comment "The Repository a CodeUnit or a CodeFile lives in, or the one a Product's code lives in (#5096). A unitPath or filePath is relative to that repository's root." ;
+    rdfs:domain [ owl:unionOf ( chorus:CodeUnit chorus:CodeFile chorus:Product ) ] ;
     rdfs:range chorus:Repository .
 
 chorus:CodeUnitShape a sh:NodeShape ;
