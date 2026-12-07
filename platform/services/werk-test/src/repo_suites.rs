@@ -47,3 +47,16 @@ pub fn registry_suites(registered: &[String], tracked: &[String], changed: &[Str
     Ok(out)
 }
 
+
+/// #5098 (Wren 17:21) — registry rows of this repo's files that are not suites (a Rust #[test]
+/// file, a .mjs test): they run inside the product's suites, not as units of their own. Named in
+/// the plan, `not a suite: <name>`, so none is dropped silently. Only files the repo still holds.
+pub fn not_suites(registered: &[String], tracked: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = registered.iter()
+        .filter(|f| !is_suite(f) && tracked.contains(f))
+        .cloned()
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}

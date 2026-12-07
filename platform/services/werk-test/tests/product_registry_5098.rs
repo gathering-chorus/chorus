@@ -10,7 +10,7 @@
 #[path = "../src/repo_suites.rs"]
 #[allow(dead_code)]
 mod repo_suites;
-use repo_suites::{is_suite, registry_suites};
+use repo_suites::{is_suite, not_suites, registry_suites};
 
 fn v(xs: &[&str]) -> Vec<String> {
     xs.iter().map(|s| s.to_string()).collect()
@@ -53,4 +53,12 @@ fn negative_proof_a_repo_with_no_registered_suite_is_refused_5098() {
 fn a_suite_is_a_test_dash_shell_file_5098() {
     assert!(is_suite("designing/tests/test-shapes.sh"));
     assert!(!is_suite("designing/tests/lib-api.sh") && !is_suite("werk-test.suites") && !is_suite("designing/tests/test-x.bats"));
+}
+
+#[test]
+fn a_registered_test_that_is_not_a_suite_is_named_never_dropped_5098() {
+    let registered = v(&["designing/tests/test-shapes.sh", "api/src/rules.rs", "api/src/gone.rs"]);
+    assert_eq!(not_suites(&registered, &v(TRACKED)), ["api/src/rules.rs"], "named; a file the repo no longer holds is not");
+    // NEGATIVE PROOF: with every registered file a suite, nothing is named
+    assert!(not_suites(&v(&["designing/tests/test-shapes.sh"]), &v(TRACKED)).is_empty());
 }

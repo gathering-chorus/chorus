@@ -110,3 +110,32 @@ fn negative_proof_a_run_with_no_chorus_home_refuses_never_plans_as_chorus_5098()
     assert!(text.contains("home-unset"), "{text}");
     let _ = std::fs::remove_dir_all(&t);
 }
+
+/// Wren 17:20 — the label-with-no-row refusal through the real path the bash callers use:
+/// the built `werk-test werk-kind`, a werk of another repo whose card says repo:atlas, a door
+/// that knows chorus and wine-diary only. A mutant that answers Target would print `target`.
+#[test]
+fn negative_proof_werk_kind_refuses_a_label_with_no_repository_row_end_to_end_5098() {
+    let t = std::env::temp_dir().join(format!("wt-5098-norow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&t);
+    let (home, werk) = (t.join("chorus"), t.join("werks/silas-94532"));
+    for d in [&home, &werk] {
+        std::fs::create_dir_all(d).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(d).args(["init", "-q"]).status().unwrap().success());
+    }
+    let run = |label: &str| {
+        std::fs::write(t.join("cards"), format!("#!/bin/sh\necho '{{\"domains\": [\"repo:{label}\"]}}'\n")).unwrap();
+        std::fs::write(t.join("repos.json"), r#"{"data": [{"name": "chorus"}, {"name": "wine-diary"}]}"#).unwrap();
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_werk-test")).args(["werk-kind"]).arg(&werk)
+            .env("CHORUS_HOME", &home).env("CHORUS_CARDS_BIN", t.join("cards"))
+            .env("CHORUS_REPOSITORIES_URL", format!("file://{}", t.join("repos.json").display()))
+            .output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let (code, out) = run("atlas");
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.starts_with("refused repo-label-no-row") && out.contains("atlas"), "{out}");
+    // and the same werk with a label the door knows is that target: the refusal is the row's
+    assert_eq!(run("wine-diary"), (Some(0), "target wine-diary".to_string()));
+    let _ = std::fs::remove_dir_all(&t);
+}

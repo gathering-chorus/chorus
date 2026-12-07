@@ -69,7 +69,11 @@ fn main() {
 fn registry_suites_cli(repo: Option<&str>, root: Option<&str>) -> i32 {
     let (Some(repo), Some(root)) = (repo, root) else { println!("refused usage: werk-test registry-suites <repo> <root>"); return 2 };
     match target_suites(repo, root, &[]) {
-        Ok(suites) => { for s in suites { println!("{s}"); } 0 }
+        Ok((suites, others)) => {
+            for o in others { eprintln!("not a suite: {o}"); }
+            for s in suites { println!("{s}"); }
+            0
+        }
         Err(why) => { println!("refused {why}"); 2 }
     }
 }
@@ -437,7 +441,11 @@ fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
                 emit_spine("test.scope.manifest_retired", role, card, trace, &[("repo", &repo)]);
             }
             match target_suites(&repo, werk, changed) {
-                Ok(suites) => return plan_target(ctx, &repo, &suites),
+                Ok((suites, others)) => {
+                    // Wren 17:21 — a registered test that is not a suite is named, never dropped
+                    for o in &others { println!("scope(registry):   not a suite: {o}"); }
+                    return plan_target(ctx, &repo, &suites);
+                }
                 Err(why) => refuse(&why),
             }
         }
@@ -797,14 +805,15 @@ fn registry_files_of(repo: &str) -> Option<Vec<String>> {
 
 /// #5098 AC1 — a product checkout's suites: the registry's for `repo`, against what `root`
 /// tracks, plus `changed` (a card's new suites). One rule for a card's run and the nightly's.
-fn target_suites(repo: &str, root: &str, changed: &[String]) -> Result<Vec<String>, String> {
+/// Returns (the suites, the registered files that are not suites).
+fn target_suites(repo: &str, root: &str, changed: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
     let registered = registry_files_of(repo).ok_or_else(|| format!(
         "registry-unreachable: the test registry did not answer for {repo}; nothing is planned, never a guess"))?;
     let tracked: Vec<String> = Command::new("git").args(["-C", root, "ls-files"]).output().ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect())
         .ok_or_else(|| format!("git cannot list the files of {root}"))?;
-    repo_suites::registry_suites(&registered, &tracked, changed)
+    Ok((repo_suites::registry_suites(&registered, &tracked, changed)?, repo_suites::not_suites(&registered, &tracked)))
 }
 
 /// #4522 AC11, #5098 — scope for a target repo: its registry suites, run as shell suites in the

@@ -16,9 +16,13 @@ const SUITE: &str = "designing/tests/test-shapes.sh";
 
 #[test]
 fn werk_test_runs_a_target_repo_s_registered_suites_5098() {
-    let (code, out, events) = run_werk_test("e2e-green", "94522", OK_SUITE, true, &[SUITE], true);
+    let (code, out, events) = run_werk_test("e2e-green", "94522", OK_SUITE, true, &[SUITE, "designing/ontology/tastings.ttl"], true);
+    assert!(out.contains("scope(registry):   not a suite: designing/ontology/tastings.ttl"), "a registered non-suite is named: {out}");
     assert!(out.contains("scope(registry): 1 suite(s) of wine-diary from the test registry"), "{out}");
     assert!(out.contains("werk-test.suites is retired and was NOT read"), "the leftover list is reported: {out}");
+    // NEGATIVE PROOF (Wren 17:20): the suite only the leftover list names never runs
+    assert!(!out.contains("check-legacy.sh") && !out.contains("the retired list was read"), "{out}");
+    assert!(case_events(&events, "94522", "designing/tests/check-legacy.sh").is_empty(), "{events}");
     assert!(!out.contains("doc-coherence-ratchet"), "chorus's doc ratchet is not a target repo's lane: {out}");
     assert_eq!(code, 0, "{out}");
     // the suite's cases reach the spine under this card and the suite's repo path

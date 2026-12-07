@@ -95,9 +95,11 @@ pub fn run_werk_test_with(tag: &str, card: &str, suite: &str, labelled: bool, re
     let werk = base.join(format!("silas-{card}"));
     let mut card_files = vec![("designing/ontology/tastings.ttl", "# changed\n")];
     if manifest {
-        card_files.push(("werk-test.suites", "designing/tests/test-shapes.sh\n"));
+        // #5098 AC2 — the leftover list names a red suite the registry does not: it must not run
+        card_files.push(("werk-test.suites", "designing/tests/check-legacy.sh\n"));
     }
-    repo(&werk, &[("designing/tests/test-shapes.sh", suite), ("designing/ontology/tastings.ttl", "")], &card_files);
+    repo(&werk, &[("designing/tests/test-shapes.sh", suite), ("designing/ontology/tastings.ttl", ""),
+        ("designing/tests/check-legacy.sh", "#!/usr/bin/env bash\necho 'FAIL the retired list was read'\nexit 1\n")], &card_files);
     let label = if labelled { r#", "repo:wine-diary""# } else { "" };
     std::fs::write(t.join("cards"), format!("#!/bin/sh\necho '{{\"domains\": [\"domain:chorus\"{label}]}}'\n")).unwrap();
     let (mut server, door) = registry(&t.join("registry"), registered);
