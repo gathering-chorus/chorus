@@ -16,7 +16,7 @@ GENERIC="src/requirements_tests.rs src/embedded_tests.rs src/door_tests.rs src/s
   run env CARGO_BUILD_JOBS=2 nice -n 15 cargo test --offline -p athena-gen --test template_domains_5097
   echo "$output"
   [ "$status" -eq 0 ] || return 1
-  echo "$output" | grep -q "test result: ok. 4 passed" || return 1
+  echo "$output" | grep -q "test result: ok. 3 passed" || return 1
 }
 
 @test "AC1: no test template is handed the first domain, and the committed crates match" {

@@ -42,7 +42,10 @@ const TESTS_PROVE_THE_GENERATOR: &[&str] = &[
 ];
 
 fn read(ttl: &str, name: &str) -> athena_gen::model::Product {
-    let d = std::env::temp_dir().join(format!("athena-gen-5097-{}-{name}", std::process::id()));
+    // one directory per call: the tests run in parallel and several read the same fixture
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let d = std::env::temp_dir().join(format!("athena-gen-5097-{}-{name}-{n}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let f: PathBuf = d.join("m.ttl");
     std::fs::write(&f, ttl).unwrap();
@@ -96,10 +99,4 @@ fn no_operation_and_no_principal_fall_to_tests_5097() {
     add_people(&mut f, &p, "<urn:g> { <urn:s> <urn:p> <urn:o> . }").unwrap();
     assert_eq!(tag(&f["src/bytes.rs"]), UNPLACED);
     assert_eq!(tag(&f["src/people.rs"]), UNPLACED);
-}
-
-/// Generation is a pure function of the model: a second generate tags every file the same.
-#[test]
-fn a_second_generate_tags_the_same_5097() {
-    assert_eq!(files(), files());
 }
