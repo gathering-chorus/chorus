@@ -80,7 +80,11 @@ pub fn scope_irrelevant(f: &str) -> bool {
         // #4850 — the #3424 bounded-surface list, read at run time by the
         // chorus-hooks guard; the_real_platform_config_canonical_surfaces_json_parses
         // _with_both_axes_4850 (bounded_surfaces_test.rs) parses the real file.
-        || f == "platform/config/canonical-surfaces.json";
+        || f == "platform/config/canonical-surfaces.json"
+        // #5098 AC4 — the phase-budget table, read at run time by werk-test's report step;
+        // werk-test product_budget_5098.rs (the_live_table_gives_wine_diary_its_120s_budget)
+        // and platform/tests/werk-phase-budgets.test.sh parse the real file.
+        || f == "platform/config/werk-phase-budgets.tsv";
     // #4446 — the two launchd job scripts that live outside platform/scripts/
     // are the same kind of file as platform/scripts/: a schedule's body, not a
     // build input. Named exactly: any other proving/ or convergence/ path stays
@@ -356,6 +360,7 @@ mod scope_refusal_4169 {
     #[test]
     fn the_canonical_surfaces_list_is_not_a_build_input_4850() {
         assert!(scope_irrelevant("platform/config/canonical-surfaces.json"));
+        assert!(scope_irrelevant("platform/config/werk-phase-budgets.tsv"), "#5098: named exactly");
         assert!(!scope_irrelevant("platform/config/canonical-surfaces.json.bak"));
         assert!(!scope_irrelevant("platform/config/agent-onboarding-steps.tsv"));
         assert!(!scope_irrelevant("platform/config/dagu.yaml"));
