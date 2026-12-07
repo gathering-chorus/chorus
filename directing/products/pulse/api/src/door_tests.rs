@@ -1,4 +1,4 @@
-// @domain: awareness
+// @domain: tests
 //! #4716 — `store.kind = door`: a generated API writes through the door, never to the
 //! store with the store's password. The door takes the same change as batch lines;
 //! these tests prove the lines change a row exactly as the SPARQL path does, and that

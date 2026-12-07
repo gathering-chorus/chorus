@@ -1,4 +1,4 @@
-// @domain: principles
+// @domain: tests
 //! #5069 AC4 — what the API tells its logs (ADR-023: stdout, one JSON line per event; the
 //! LaunchAgent's stdout goes to ~/Library/Logs and Loki keeps it). One line per request, one per
 //! store write, and the start. A request line carries time, method, route, status, duration,
