@@ -102,3 +102,21 @@ case "$1" in */silas-1) echo chorus ;; */silas-2) echo "target wine-diary" ;; *)
   run "$PC" go demo 1 silas
   [ "$status" -eq 1 ]
 }
+
+@test "#5098 werk-kind passes werk-test's answer through and refuses anything else" {
+  WK="$ROOT/platform/scripts/werk-kind"
+  stub="$BATS_TEST_TMPDIR/werk-test"
+  printf '#!/bin/sh\necho "target wine-diary"\n' > "$stub"; chmod +x "$stub"
+  run env WERK_TEST_BIN="$stub" "$WK" /w/silas-2
+  [ "$status" -eq 0 ] && [ "$output" = "target wine-diary" ]
+  printf '#!/bin/sh\necho chorus\n' > "$stub"
+  run env WERK_TEST_BIN="$stub" "$WK" /w/silas-1
+  [ "$status" -eq 0 ] && [ "$output" = "chorus" ]
+  # NEGATIVE PROOF: a refusal, and a werk-test too old to know werk-kind, both refuse by name
+  printf '#!/bin/sh\necho "refused repo-label-no-row: atlas"; exit 2\n' > "$stub"
+  run env WERK_TEST_BIN="$stub" "$WK" /w/silas-3
+  [ "$status" -eq 2 ] && [[ "$output" == *"repo-label-no-row"* ]]
+  printf '#!/bin/sh\necho "werk-test: REFUSED — no werk at werk-kind"; exit 2\n' > "$stub"
+  run env WERK_TEST_BIN="$stub" "$WK" /w/silas-4
+  [ "$status" -eq 2 ] && [[ "$output" == *"gave no answer"* ]]
+}
