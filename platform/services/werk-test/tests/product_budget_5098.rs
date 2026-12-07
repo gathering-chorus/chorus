@@ -36,3 +36,11 @@ fn a_product_without_a_row_is_told_it_is_unbudgeted_5098() {
     assert!(out.contains("has no test:wine-diary row"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
+
+#[test]
+fn the_live_table_gives_wine_diary_its_120s_budget_5098() {
+    // the table every run reads: platform/config/werk-phase-budgets.tsv
+    let t = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../platform/config/werk-phase-budgets.tsv")).unwrap();
+    assert_eq!(werk_test::test_budget(&t, Some("wine-diary")), Some(120.0));
+    assert_eq!(werk_test::test_budget(&t, None), Some(600.0), "chorus keeps its own target");
+}
