@@ -50,20 +50,11 @@ source "$BATS_TEST_DIRNAME/5081-helpers.bash"
   [[ "$output" == *"graph-summary|UNMEASURED|bad-product"* ]] || return 1
 }
 
-@test "AC2 parity: --product resolves the same repo root as the Atlas's productRoot, override and default" {
+@test "AC2 parity (#5096): --product and the Atlas resolve the repo the Product row links, through crawl-products" {
   fixture "$PRODUCT_REPOS_DIR/fx" all ok
   run "$BIN" --product fx
   ours=$(echo "$output" | awk -F'|' '/^graph-target\|product\|/{print $4}')
-  atlas=$(cd "$ROOT/platform/api" && node_modules/.bin/tsx -e "import {productRoot} from './src/handlers/class-atlas.ts'; console.log(productRoot('fx'))")
+  atlas=$(cd "$ROOT/platform/api" && node_modules/.bin/tsx -e "import {crawlProductsRoot} from './src/handlers/class-atlas.ts'; crawlProductsRoot('fx').then(r => console.log(r))")
   echo "ours=$ours atlas=$atlas"
-  [ -n "$ours" ] && [ "$ours" = "$atlas" ]
-  # the default (no override): both read CHORUS_HOME's parent
-  unset PRODUCT_REPOS_DIR
-  export CHORUS_HOME="$BATS_TEST_TMPDIR/home/chorus"
-  run "$BIN" --product fx
-  ours=$(echo "$output" | awk -F'|' '/^graph-target\|product\|/{print $4}')
-  atlas=$(cd "$ROOT/platform/api" && node_modules/.bin/tsx -e "import {productRoot} from './src/handlers/class-atlas.ts'; console.log(productRoot('fx'))")
-  echo "ours=$ours atlas=$atlas"
-  [ "$ours" = "$BATS_TEST_TMPDIR/home/fx" ] && [ "$ours" = "$atlas" ]
+  [ "$ours" = "$PRODUCT_REPOS_DIR/fx" ] && [ "$ours" = "$atlas" ]
 }
-

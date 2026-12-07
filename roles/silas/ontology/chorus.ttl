@@ -2020,6 +2020,7 @@ chorus:ProductShape a sh:NodeShape ;
     sh:property [ sh:path chorus:notInScope      ; sh:minCount 0 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path chorus:references      ; sh:minCount 0 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path chorus:repoTarget      ; sh:minCount 0 ; sh:datatype xsd:string ] ;   # #4702 — where the product's code lives (pulse: platform/pulse)
+    sh:property [ sh:path chorus:inRepository    ; sh:maxCount 1 ; sh:class chorus:Repository ] ;   # #5096 — the repository a product's code lives in (wine-diary: repository-wine-diary); tools read this, never a folder-name guess
     # #4702 AC5 — closed: a field not on this shape (with its extensions in
     # product-design-4018.ttl and clearing-domains-3860.ttl), nor a door stamp, is refused.
     # chorus:label and chorus:comment duplicate rdfs:label and rdfs:comment (CoreShape

@@ -9,7 +9,7 @@ NS="https://example.com/fx#"
 # fixture <dir> <defs: all|none|no-class|no-field> <data: ok|bad>
 fixture() {
   local d="$1" defs="$2" data="$3"
-  mkdir -p "$d/designing/ontology" "$d/designing/data"
+  mkdir -p "$d/designing/ontology" "$d/designing/data" "$d/.git"
   local cc='; rdfs:comment "A bottle on the shelf."' pc='; rdfs:comment "When it was added."'
   case "$defs" in
     none) cc=""; pc="" ;;
@@ -37,8 +37,13 @@ EOF
 EOF
 }
 
+# #5096: a product's repo is the Repository its Product row links, asked of crawl-products
+# --root; the fixture Product row links fx to repository-fx (CRAWL_PRODUCTS_JSON seam).
 setup() {
+  export CHORUS_HOME="$ROOT"
   export PRODUCT_REPOS_DIR="$BATS_TEST_TMPDIR/products"
   mkdir -p "$PRODUCT_REPOS_DIR"
+  printf '{"data":[{"name":"fx","inRepository":"repository-fx"},{"name":"nosuch","inRepository":"repository-nosuch"}]}' > "$BATS_TEST_TMPDIR/products.json"
+  export CRAWL_PRODUCTS_JSON="$BATS_TEST_TMPDIR/products.json"
 }
 

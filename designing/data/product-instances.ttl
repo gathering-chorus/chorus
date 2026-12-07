@@ -627,3 +627,22 @@ chorus:gathering a chorus:Product ;
 # this into graph as services product design"). Its IRI is not chorus:services, which is
 # the domain: one identifier carrying both meanings is the Pulse lesson.
 # #4576 (Jeff 10-17): services-product retired; services stays with Athena.
+
+# #5096 (Jeff 2026-12-06 18:19 "yes better") — the Wine Diary product, which until now existed
+# ONLY in the live store (written 10-14 by #4522), in the file like the others (#4045's fix),
+# and with the repository its code lives in, so the crawler, the Atlas and athena-validate read
+# the link instead of guessing a folder from the product's name.
+chorus:wine-diary a chorus:Product ;
+    rdfs:label """Wine diary""" ;
+    rdfs:comment """Art's private wine diary: photograph a bottle, rate it, remember it, buy better next time. Built by Chorus; runs without it.""" ;
+    chorus:ownedBy chorus:principal-silas ;
+    chorus:docState """draft""" ;
+    chorus:status """building""" ;
+    chorus:audience """Art and his household, and the friends they invite to look.""" ;
+    chorus:vision """Every wine Art logs makes the next purchase better.""" ;
+    chorus:valueProposition """A quiet diary that remembers where a wine came from, who was at the table and whether it was worth opening again, so the next bottle is a better one.""" ;
+    chorus:gaps """Search writes no rows of its own, so it is a capability over wines, bottles, purchases and tastings, not a domain. The value-stream loop (remember back to buy) has no edge in Chorus's language; stageOrder carries the order only.""" ;
+    chorus:hasDesignDoc chorus:document-wine-diary-build-spec ;
+    chorus:hasServiceDesign chorus:document-wine-diary-build-spec ;
+    chorus:hasDomain chorus:wine-diary-access, chorus:wine-diary-bottles, chorus:wine-diary-purchases, chorus:wine-diary-tastings, chorus:wine-diary-wines ;
+    chorus:inRepository chorus:repository-wine-diary .

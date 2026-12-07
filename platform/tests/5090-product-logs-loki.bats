@@ -42,7 +42,7 @@ fixture() {
 
 @test "NEGATIVE PROOF: a product with no log job is reported by name" {
   fixture
-  printf '{"data":[{"name":"wine-diary"},{"name":"cellar"}]}' > "$W/p.json"
+  printf '{"data":[{"name":"wine-diary","inRepository":"repository-wine-diary"},{"name":"cellar","inRepository":"repository-cellar"}]}' > "$W/p.json"
   export CRAWL_PRODUCTS_JSON="$W/p.json"
   run missing_jobs "$CONFIG"
   [ "$status" -eq 1 ]

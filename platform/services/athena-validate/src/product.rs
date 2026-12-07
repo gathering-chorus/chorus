@@ -20,26 +20,29 @@ use std::path::{Path, PathBuf};
 const SH: &str = "http://www.w3.org/ns/shacl#";
 const RDFS_COMMENT: &str = "<http://www.w3.org/2000/01/rdf-schema#comment>";
 
-/// Where a product's repo is: a sibling of Chorus's, `PRODUCT_REPOS_DIR` overriding.
-/// The SAME rule as class-atlas.ts productRoot(); 5081-validate-product-ac2.bats holds the
-/// two to parity, so the Atlas and this run always read the same repo.
-pub fn product_root(product: &str) -> Option<PathBuf> {
-    let ok = !product.is_empty()
+/// A product name: a-z, 0-9 and '-', never a path.
+pub fn product_name_ok(product: &str) -> bool {
+    !product.is_empty()
         && product.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && product.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if !ok {
-        return None;
+        && product.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// #5096 — where a product's repo is: the Repository its Product row links (inRepository),
+/// asked of `crawl-products --root`, the one rule the crawler and the Atlas share. Err carries
+/// the resolver's reason (no row, no link, the linked repo not checked out), never a guess.
+pub fn product_root(product: &str) -> Result<PathBuf, String> {
+    let home = std::env::var("CHORUS_HOME").ok().filter(|v| !v.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("../.."));
+    let script = home.join("platform/scripts/crawl-products");
+    let out = std::process::Command::new(&script).args(["--root", product]).output()
+        .map_err(|e| format!("cannot run {}: {e}", script.display()))?;
+    let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if out.status.success() && !root.is_empty() {
+        Ok(PathBuf::from(root))
+    } else {
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if why.is_empty() { format!("crawl-products --root {product} exited {:?}", out.status.code()) } else { why })
     }
-    let base = match std::env::var("PRODUCT_REPOS_DIR").ok().filter(|v| !v.is_empty()) {
-        Some(b) => PathBuf::from(b),
-        None => {
-            let home = std::env::var("CHORUS_HOME").ok().filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
-                std::env::current_dir().unwrap_or_default().join("../..")
-            });
-            home.parent().map(Path::to_path_buf).unwrap_or(home)
-        }
-    };
-    Some(base.join(product))
 }
 
 fn unmeasured(reason: &str, detail: &str) -> i32 {
@@ -147,9 +150,16 @@ fn flatten(line: &str) -> Option<String> {
 
 /// Run the product's validation. Returns the exit code.
 pub fn run(product: &str) -> i32 {
-    let Some(root) = product_root(product) else {
+    if !product_name_ok(product) {
         println!("graph-target|product|{product}|-");
         return unmeasured("bad-product", &format!("'{product}' is not a product name (a-z, 0-9, -)"));
+    }
+    let root = match product_root(product) {
+        Ok(r) => r,
+        Err(why) => {
+            println!("graph-target|product|{product}|-");
+            return unmeasured("no-product-repository", &why);
+        }
     };
     println!("graph-target|product|{product}|{}", root.display());
     if !root.is_dir() {
@@ -305,10 +315,10 @@ mod tests {
 
     #[test]
     fn a_name_with_a_path_is_refused() {
-        assert!(product_root("../etc").is_none());
-        assert!(product_root("Wine").is_none());
-        assert!(product_root("").is_none());
-        assert!(product_root("wine-diary").is_some());
+        assert!(!product_name_ok("../etc"));
+        assert!(!product_name_ok("Wine"));
+        assert!(!product_name_ok(""));
+        assert!(product_name_ok("wine-diary"));
     }
 
     #[test]
