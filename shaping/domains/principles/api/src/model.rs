@@ -44,6 +44,8 @@ pub struct FieldDef {
     pub required: bool,
     pub many: bool,
     pub allowed: &'static [&'static str],
+    /// #5100 — sh:in over IRIs: the IRI written for each allowed name, same order (empty otherwise)
+    pub allowed_iris: &'static [&'static str],
 }
 
 pub struct ClassDef {
@@ -68,13 +70,13 @@ pub const CLASSES: &[ClassDef] = &[
         domain: "principles", name: "Principle", kind: "principle", plural: "principles", segment: "principles", graph: "urn:chorus:domains:principles", store: "graph", composed: false,
         openapi: Some(include_str!("../surfaces/Principle.openapi.json")),
         fields: &[
-            FieldDef { name: "comment", iris: &["https://jeffbridwell.com/chorus#comment", "http://www.w3.org/2000/01/rdf-schema#comment"], link: false, datatype: "string", required: true, many: false, allowed: &[] },
-            FieldDef { name: "label", iris: &["https://jeffbridwell.com/chorus#label", "http://www.w3.org/2000/01/rdf-schema#label"], link: false, datatype: "string", required: true, many: false, allowed: &[] },
-            FieldDef { name: "jeffReading", iris: &["https://jeffbridwell.com/chorus#jeffReading"], link: false, datatype: "string", required: true, many: false, allowed: &[] },
-            FieldDef { name: "order", iris: &["https://jeffbridwell.com/chorus#order"], link: false, datatype: "integer", required: true, many: false, allowed: &[] },
-            FieldDef { name: "ownedBy", iris: &["https://jeffbridwell.com/chorus#ownedBy"], link: true, datatype: "", required: true, many: false, allowed: &[] },
-            FieldDef { name: "source", iris: &["https://jeffbridwell.com/chorus#source"], link: false, datatype: "string", required: true, many: false, allowed: &[] },
-            FieldDef { name: "techReading", iris: &["https://jeffbridwell.com/chorus#techReading"], link: false, datatype: "string", required: true, many: false, allowed: &[] },
+            FieldDef { name: "comment", iris: &["https://jeffbridwell.com/chorus#comment", "http://www.w3.org/2000/01/rdf-schema#comment"], link: false, datatype: "string", required: true, many: false, allowed: &[], allowed_iris: &[] },
+            FieldDef { name: "label", iris: &["https://jeffbridwell.com/chorus#label", "http://www.w3.org/2000/01/rdf-schema#label"], link: false, datatype: "string", required: true, many: false, allowed: &[], allowed_iris: &[] },
+            FieldDef { name: "jeffReading", iris: &["https://jeffbridwell.com/chorus#jeffReading"], link: false, datatype: "string", required: true, many: false, allowed: &[], allowed_iris: &[] },
+            FieldDef { name: "order", iris: &["https://jeffbridwell.com/chorus#order"], link: false, datatype: "integer", required: true, many: false, allowed: &[], allowed_iris: &[] },
+            FieldDef { name: "ownedBy", iris: &["https://jeffbridwell.com/chorus#ownedBy"], link: true, datatype: "", required: true, many: false, allowed: &[], allowed_iris: &[] },
+            FieldDef { name: "source", iris: &["https://jeffbridwell.com/chorus#source"], link: false, datatype: "string", required: true, many: false, allowed: &[], allowed_iris: &[] },
+            FieldDef { name: "techReading", iris: &["https://jeffbridwell.com/chorus#techReading"], link: false, datatype: "string", required: true, many: false, allowed: &[], allowed_iris: &[] },
         ],
     },
 ];
