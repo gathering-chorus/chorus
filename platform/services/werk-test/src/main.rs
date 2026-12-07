@@ -419,11 +419,14 @@ fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
         eprintln!("  Nothing ran. A target repo's suites come from the test registry; it is never judged by chorus's.");
         std::process::exit(2);
     };
-    // CHORUS_HOME unset (a fixture run of this binary) plans as chorus, as before #5098; every
-    // pipeline sets it, and then the werk is told by target_werk alone
+    // #5098 (Wren 15:23) — with no CHORUS_HOME the werk cannot be told, so the run refuses: a
+    // wine-diary werk must never be planned as chorus. The fixtures, which run this binary with
+    // CHORUS_HOME removed (no spine, no token mint), declare their werk with WERK_TEST_KIND=chorus,
+    // a test seam no pipeline sets.
     let kind = match home.as_deref() {
-        None => target_werk::WerkKind::Chorus,
         Some(h) => target_werk::werk_kind(Path::new(werk), Path::new(h)),
+        None if std::env::var("WERK_TEST_KIND").as_deref() == Ok("chorus") => target_werk::WerkKind::Chorus,
+        None => target_werk::WerkKind::Refused("home-unset: CHORUS_HOME is not set, so this werk cannot be told chorus's or a target repo's".into()),
     };
     match kind {
         target_werk::WerkKind::Refused(why) => refuse(&why),

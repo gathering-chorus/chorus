@@ -78,3 +78,35 @@ fn negative_proof_a_suites_file_makes_no_werk_a_target_5098() {
     assert!(matches!(&k, WerkKind::Refused(w) if w.starts_with("card-unreadable")), "{k:?}");
     let _ = std::fs::remove_dir_all(&t);
 }
+
+#[test]
+fn negative_proof_a_run_with_no_chorus_home_refuses_never_plans_as_chorus_5098() {
+    // Wren 15:23: the built binary, a werk of another repo whose card carries repo:wine-diary,
+    // CHORUS_HOME unset and no fixture seam: refused by name, never planned as chorus
+    let t = std::env::temp_dir().join(format!("wt-5098-nohome-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&t);
+    let werk = t.join("werks/silas-94531");
+    std::fs::create_dir_all(werk.join("designing/tests")).unwrap();
+    std::fs::write(werk.join("designing/tests/test-shapes.sh"), "#!/bin/sh\necho 'ok   x'\n").unwrap();
+    let git = |a: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&werk)
+        .args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(a).status().unwrap().success());
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    std::fs::write(werk.join("designing/tests/test-shapes.sh"), "#!/bin/sh\necho 'ok   y'\n").unwrap();
+    git(&["commit", "-qam", "card"]);
+    // the card carries repo:wine-diary, and the board says so: still refused without a home
+    std::fs::write(t.join("cards"), "#!/bin/sh\necho '{\"domains\": [\"repo:wine-diary\"]}'\n").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_werk-test"))
+        .args(["94531", "silas"])
+        .env("CHORUS_WERK_BASE", t.join("werks"))
+        .env("CHORUS_CARDS_BIN", t.join("cards"))
+        .env_remove("CHORUS_HOME").env_remove("WERK_TEST_KIND")
+        .env("OWL_API_TESTS", "http://127.0.0.1:9/tests")
+        .output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(text.contains("home-unset"), "{text}");
+    let _ = std::fs::remove_dir_all(&t);
+}

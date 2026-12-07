@@ -101,7 +101,7 @@ fn a_run_killed_mid_way_has_already_stored_the_suites_it_finished() {
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_werk-test"))
         .arg("lane")
         .env("CHORUS_ROOT", &root)
-        .env_remove("CHORUS_HOME")            // no spine, no token mint: the door takes the env token
+        .env_remove("CHORUS_HOME").env("WERK_TEST_KIND", "chorus")            // no spine, no token mint: the door takes the env token
         .env("CHORUS_WRITE_TOKEN", "fresh")
         .env("OWL_API_TESTS", format!("{base}/tests?limit=10000"))
         .env("OWL_API_TESTSUITERUNS", format!("{base}/testsuiteruns"))
