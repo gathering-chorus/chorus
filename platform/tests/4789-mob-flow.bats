@@ -10,6 +10,8 @@
 setup() {
   ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
   export CHORUS_HOME="$BATS_TEST_TMPDIR/home" CHORUS_WERK_BASE="$BATS_TEST_TMPDIR/werks"
+  # #5098 — werk-kind (the card's repo label) answers chorus for these chorus-card fixtures
+  export WERK_KIND_BIN="$BATS_TEST_TMPDIR/werk-kind"; printf '#!/bin/sh\necho chorus\n' > "$WERK_KIND_BIN"; chmod +x "$WERK_KIND_BIN"
   export CHORUS_LOG_FILE="$BATS_TEST_TMPDIR/chorus.log" CHORUS_LOG_BIN=/usr/bin/true
   mkdir -p "$CHORUS_HOME"
   for w in kade-4790 wren-4789; do
@@ -107,6 +109,8 @@ mob_run() {
 mob_world() { # DRIVER NAV1 NAV2
   MOB="$ROOT/platform/scripts/mob"
   export CHORUS_HOME="$BATS_TEST_TMPDIR/mh"; S="$CHORUS_HOME/platform/scripts"; L="$BATS_TEST_TMPDIR/ml"
+  # #5098 — werk-kind (the card's repo label) answers chorus for these chorus-card fixtures
+  export WERK_KIND_BIN="$BATS_TEST_TMPDIR/werk-kind"; printf '#!/bin/sh\necho chorus\n' > "$WERK_KIND_BIN"; chmod +x "$WERK_KIND_BIN"
   export CHORUS_RUNNER_TASKS="$BATS_TEST_TMPDIR/runner-tasks"; T="$CHORUS_RUNNER_TASKS"
   mkdir -p "$S" "$L" "$T"; chmod 755 "$T"; : > "$L/comments"  # the live store is 755, the runner's alone
   # #4850 AC3-5 — the driver's werk, whose HEAD a verdict is for
