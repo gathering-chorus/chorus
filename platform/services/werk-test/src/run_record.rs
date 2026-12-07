@@ -331,6 +331,14 @@ pub fn chorus_test_rows(rows: Vec<String>, file_repo: &std::collections::HashMap
         .collect()
 }
 
+/// #5098 AC1 — the registry's Test rows a target repo's werk takes: the rows whose file lives in
+/// `repo` (never Chorus's, never another product's).
+pub fn repo_test_rows(rows: Vec<String>, file_repo: &std::collections::HashMap<String, String>, repo: &str) -> Vec<String> {
+    rows.into_iter()
+        .filter(|o| test_row_repo::in_pass(&json_str_field(o, "\"inFile\"").unwrap_or_default(), file_repo, repo, false))
+        .collect()
+}
+
 /// Every object in a JSON array body that carries both `a` and `b` as string
 /// fields, as (a, b) pairs, in order. Objects are split on `},` — the bodies
 /// the registry serves are flat rows, never nested objects.

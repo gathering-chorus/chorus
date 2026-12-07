@@ -2642,8 +2642,8 @@ mod scope_vcs_metadata_4173 {
         assert_eq!(scoped_test_reason(&changed, &units, &[]), Ok(vec![]));
         // NEGATIVE PROOF: another file in platform/config is still unmapped
         assert_eq!(
-            scoped_test_reason(&["platform/config/werk-phase-budgets.tsv".to_string()], &units, &[]),
-            Err("unmapped:platform/config/werk-phase-budgets.tsv".to_string())
+            scoped_test_reason(&["platform/config/no-suite-names-this.tsv".to_string()], &units, &[]),
+            Err("unmapped:platform/config/no-suite-names-this.tsv".to_string())
         );
     }
 
@@ -2677,11 +2677,11 @@ mod scope_vcs_metadata_4173 {
         assert_eq!(expanded, vec!["platform/tests/4463-cost-metrics.bats".to_string()]);
         assert!(scoped_test_reason(&expanded, &units, &[]).is_ok());
         // NEGATIVE PROOF: a config file no suite names is still refused by name
-        let lone = vec!["platform/config/werk-phase-budgets.tsv".to_string()];
+        let lone = vec!["platform/config/no-suite-names-this.tsv".to_string()];
         let expanded = expand_by_naming_suites(&lone, &suites_4463(), &units, &[]);
         assert_eq!(
             scoped_test_reason(&expanded, &units, &[]),
-            Err("unmapped:platform/config/werk-phase-budgets.tsv".to_string())
+            Err("unmapped:platform/config/no-suite-names-this.tsv".to_string())
         );
     }
 
@@ -3717,6 +3717,15 @@ pub fn phase_target(tsv: &str, phase: &str) -> Option<f64> {
             }
         })
         .next()
+}
+
+/// #5098 AC4 — the budget table row a run is judged by: `test` for chorus, `test:<repo>` for a
+/// product repo's run. A product with no row of its own is told so (None), never given chorus's.
+pub fn test_budget(tsv: &str, repo: Option<&str>) -> Option<f64> {
+    match repo {
+        None => phase_target(tsv, "test"),
+        Some(r) => phase_target(tsv, &format!("test:{r}")),
+    }
 }
 
 /// #3953/#3955 — the budget verdict. Jeff's ruling (2026-08-21, after run 66

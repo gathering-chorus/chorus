@@ -4,8 +4,9 @@
 //! #4522 (Kade 10:18/10:28) — the checks built for the chorus tree do not run on a target
 //! repo's werk: dependency-cruiser over chorus TS packages and policy-validate against chorus
 //! baselines measured nothing there, or errored. A target werk's review says it did not run
-//! them (its own checks are its werk-test.suites); a chorus werk still runs them, and a werk
-//! that is neither is an error. Exercises werk-demo src/lib.rs chorus_only_check, policy_review.
+//! them (its own checks are its registry suites); a chorus werk still runs them, and a werk
+//! that is neither is an error. #5098 AC2: a target werk is told by its card's repo:<name> label
+//! and that repository's row; the board and the door are stand-ins here (`seams`). Exercises werk-demo src/lib.rs chorus_only_check, policy_review.
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -37,10 +38,26 @@ fn chorus_home(t: &Path) -> PathBuf {
     home
 }
 
+/// #5098 AC2 — one board and one door for every test in this file (process env, so the same
+/// for all): card 1 carries repo:wine-diary, any other card no repo label; the door knows
+/// chorus and wine-diary.
+fn seams() {
+    static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    ONCE.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("wd-4522-seams-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("cards"), "#!/bin/sh\nif [ \"$2\" = 1 ]; then echo '{\"domains\": [\"repo:wine-diary\"]}'; else echo '{\"domains\": []}'; fi\n").unwrap();
+        fs::write(d.join("repositories.json"), r#"{"data": [{"name": "chorus"}, {"name": "wine-diary"}]}"#).unwrap();
+        std::env::set_var("CHORUS_CARDS_BIN", d.join("cards"));
+        std::env::set_var("CHORUS_REPOSITORIES_URL", format!("file://{}", d.join("repositories.json").display()));
+    });
+}
+
+/// a wine-diary card's werk: card 1, labelled repo:wine-diary
 fn target_werk(t: &Path) -> PathBuf {
-    let w = t.join("wine-diary");
+    seams();
+    let w = t.join("silas-1");
     fs::create_dir_all(&w).unwrap();
-    fs::write(w.join("werk-test.suites"), "designing/check-shapes.sh\n").unwrap();
     git_repo(&w);
     w
 }
@@ -77,19 +94,20 @@ fn negative_proof_a_chorus_werk_still_runs_the_policies_4522() {
     let _ = fs::remove_dir_all(&t);
 }
 
-/// NEGATIVE PROOF (Kade 10:32): another repo with no manifest is neither skipped nor checked
-/// against chorus baselines (which could pass): it is an error, before the checker runs.
+/// NEGATIVE PROOF (Kade 10:32): another repo whose card has no repo label is neither skipped
+/// nor checked against chorus baselines (which could pass): it is an error, before the checker runs.
 #[test]
-fn negative_proof_another_repo_without_a_manifest_is_refused_4522() {
-    let t = tmp("nomanifest");
+fn negative_proof_another_repo_without_a_label_is_refused_4522() {
+    seams();
+    let t = tmp("nolabel");
     let home = chorus_home(&t);
-    let other = t.join("other");
+    let other = t.join("silas-2");
     fs::create_dir_all(&other).unwrap();
     git_repo(&other);
     assert!(matches!(werk_kind(&other, &home), WerkKind::Refused(_)));
     let (r, f) = policy_review(&home, Some(&other), "arch");
     assert_eq!(r, "error", "{f}");
-    assert!(f.contains("target-repo-no-manifest") && !f.contains("ran-on-this-tree"), "{f}");
+    assert!(f.contains("target-repo-no-label") && !f.contains("ran-on-this-tree"), "{f}");
     assert!(deterministic_gates(&home, Some(&other)).is_err());
     let _ = fs::remove_dir_all(&t);
 }

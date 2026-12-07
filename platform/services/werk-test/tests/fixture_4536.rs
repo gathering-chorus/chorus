@@ -217,7 +217,7 @@ fn run_in_path(base: &Path, card: &str, registry_rows: &[String], patch_status: 
         .env("PATH", path.unwrap_or_else(|| stub_path(base)))
         .env("CHORUS_WERK_BASE", base)
         .env_remove("WERK_TEST_TREE")
-        .env_remove("CHORUS_HOME")
+        .env_remove("CHORUS_HOME").env("WERK_TEST_KIND", "chorus")
         .env("CHORUS_WRITE_TOKEN", "fixture")
         .env("OWL_API_TESTS", format!("{door}/tests?limit=10000"))
             .env("FUSEKI_QUERY", format!("{door}/query"))
@@ -301,7 +301,7 @@ fn run_nightly(root_name: &str, files: &[(&str, &str)], registry_rows: &[String]
         .arg("lane")
         .env("PATH", stub_path(&base))
         .env("CHORUS_ROOT", &root)
-        .env_remove("CHORUS_HOME")
+        .env_remove("CHORUS_HOME").env("WERK_TEST_KIND", "chorus")
         .env("CHORUS_WRITE_TOKEN", "fixture")
         .env("OWL_API_TESTS", format!("{door}/tests?limit=10000"))
             .env("FUSEKI_QUERY", format!("{door}/query"))
@@ -645,7 +645,7 @@ fn run_steps(tag: &str, card: &str, files: &[(&str, &str)], registry_rows: &[Str
             .env("WERK_TEST_RUNS", base.join("runs"))
             .env("CHORUS_TRACE_ID", format!("fixture-4540-{}", tag))
             .env_remove("WERK_TEST_TREE")
-            .env_remove("CHORUS_HOME")
+            .env_remove("CHORUS_HOME").env("WERK_TEST_KIND", "chorus")
             .env("CHORUS_WRITE_TOKEN", "fixture")
             .env("OWL_API_TESTS", format!("{door}/tests?limit=10000"))
             .env("FUSEKI_QUERY", format!("{door}/query"))
@@ -763,7 +763,7 @@ fn run_nightly_steps(tag: &str, files: &[(&str, &str)], registry_rows: &[String]
             .args(*step)
             .env("PATH", stub_path(&base))
             .env("CHORUS_ROOT", &root)
-            .env_remove("CHORUS_HOME")
+            .env_remove("CHORUS_HOME").env("WERK_TEST_KIND", "chorus")
             .env("CHORUS_TRACE_ID", format!("fixture-4540-n-{}", tag))
             .env("WERK_TEST_RUNS", base.join("runs"))
             .env("WERK_TEST_LEGS_NOOP", "1")
@@ -848,7 +848,7 @@ fn a_later_step_runs_the_copy_scope_pinned_not_the_installed_one() {
     let step = |trace: &str, args: &[&str]| {
         let o = Command::new(&installed).args(args)
             .env("CHORUS_TRACE_ID", trace).env("WERK_TEST_RUNS", base.join("runs"))
-            .env("CHORUS_ROOT", &base).env_remove("CHORUS_HOME").env_remove("WERK_TEST_PINNED")
+            .env("CHORUS_ROOT", &base).env_remove("CHORUS_HOME").env("WERK_TEST_KIND", "chorus").env_remove("WERK_TEST_PINNED")
             .env("WERK_TEST_LOG_PATH", base.join("log")).env("WERK_TEST_NO_NUDGE", "1")
             .env("WERK_TEST_GRAPH_ROWS", "0").env("OWL_API_TESTS", "http://127.0.0.1:9/tests")
             .output().unwrap();
@@ -887,7 +887,7 @@ fn plan_order(order: Option<&str>) -> Vec<String> {
     let (port, _) = stub(registry, 200);
     let door = format!("http://127.0.0.1:{}", port);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_werk-test"));
-    cmd.arg("lane").env("PATH", stub_path(&base)).env("CHORUS_ROOT", &root).env_remove("CHORUS_HOME")
+    cmd.arg("lane").env("PATH", stub_path(&base)).env("CHORUS_ROOT", &root).env_remove("CHORUS_HOME").env("WERK_TEST_KIND", "chorus")
         .env("CHORUS_WRITE_TOKEN", "fixture").env("OWL_API_TESTS", format!("{door}/tests?limit=10000"))
         .env("OWL_API_TESTSUITERUNS", format!("{door}/testsuiteruns")).env("WERK_STACK_PROBES", format!("door={door}/"))
         .env("WERK_TEST_SUITE_WORKERS", "1").env("WERK_TEST_LOAD_CAP", "100000").env_remove("WERK_TEST_TYPE_ORDER");

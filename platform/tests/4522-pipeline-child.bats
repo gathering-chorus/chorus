@@ -3,7 +3,9 @@
 # @domain: pipelines
 # What Jeff sees (#4522 AC12): a wine-diary card's cicd run reaches its demo. A chorus
 # card's run still starts the demo from its own werk (#4502); a card whose werk is
-# another repo (werk-test.suites) starts canonical chorus's, which it has none of its own.
+# another repo (werk-kind: its card's repo:<name> label, #5098 AC2) starts canonical
+# chorus's, which it has none of its own. werk-kind is stubbed here; its decision is
+# proven in werk-test/tests/suites_retired_5098.rs.
 
 setup() {
   ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
@@ -15,9 +17,15 @@ setup() {
   # a chorus card's werk, with its own demo
   mkdir -p "$CHORUS_WERK_BASE/silas-1/platform/pipelines"
   echo "name: demo" > "$CHORUS_WERK_BASE/silas-1/platform/pipelines/demo.yaml"
-  # a target repo's werk: the manifest, no platform/
+  # a target repo's werk: no platform/
   mkdir -p "$CHORUS_WERK_BASE/silas-2/designing/tests"
-  echo "designing/tests/check-shapes.sh" > "$CHORUS_WERK_BASE/silas-2/werk-test.suites"
+  echo "#!/bin/sh" > "$CHORUS_WERK_BASE/silas-2/designing/tests/test-shapes.sh"
+  # werk-kind, stubbed: silas-1 is chorus, silas-2 a target, anything else cannot be told
+  export WERK_KIND_BIN="$BATS_TEST_TMPDIR/werk-kind"
+  printf '#!/bin/sh
+case "$1" in */silas-1) echo chorus ;; */silas-2) echo "target wine-diary" ;; *) echo "refused card-unreadable" >&2; exit 2 ;; esac
+' > "$WERK_KIND_BIN"
+  chmod +x "$WERK_KIND_BIN"
   # a stub dagu that says what it was asked
   mkdir -p "$BATS_TEST_TMPDIR/bin"
   printf '#!/bin/sh\necho "dagu $*"\n' > "$BATS_TEST_TMPDIR/bin/dagu"
@@ -51,10 +59,13 @@ setup() {
   [[ "$output" != *"dagu --config"* ]] || return 1
 }
 
-@test "negative proof: without the manifest a target repo werk is not given canonical's file" {
-  rm "$CHORUS_WERK_BASE/silas-2/werk-test.suites"
-  run "$PC" path demo 2 silas
+@test "negative proof: a werk werk-kind cannot tell gets no workflow, never canonical's or its own" {
+  mkdir -p "$CHORUS_WERK_BASE/silas-3/platform/pipelines"
+  echo "name: demo" > "$CHORUS_WERK_BASE/silas-3/platform/pipelines/demo.yaml"
+  run "$PC" start demo 3 silas TRACE=t
   [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot tell"* ]] || return 1
+  [[ "$output" != *"dagu --config"* ]] || return 1
 }
 
 @test "pipeline-start enqueues a target repo card's cicd from canonical, without athena's model routing" {
@@ -74,9 +85,10 @@ setup() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$(cat "$BATS_TEST_TMPDIR/args")" == *" enqueue $CHORUS_HOME/platform/pipelines/cicd.yaml -- CARD=2 ROLE=silas" ]] || return 1
   [[ "$output" != *"athena-deploy was asked"* ]] || return 1
-  # NEGATIVE PROOF: the same werk without its manifest is a chorus-shaped werk, so the
+  # NEGATIVE PROOF: the same werk told as chorus is a chorus-shaped werk, so the
   # model change routes to athena, and with no athena pass it is refused
-  rm "$W/werk-test.suites"; mkdir -p "$W/platform/pipelines"; echo "name: cicd" > "$W/platform/pipelines/cicd.yaml"
+  printf '#!/bin/sh\necho chorus\n' > "$WERK_KIND_BIN"
+  mkdir -p "$W/platform/pipelines"; echo "name: cicd" > "$W/platform/pipelines/cicd.yaml"
   rm -f "$BATS_TEST_TMPDIR/args"
   ATHENA_PASS_DIR="$BATS_TEST_TMPDIR/none" run "$ROOT/platform/scripts/pipeline-start" cicd 2 silas
   [ "$status" -ne 0 ]
@@ -89,4 +101,22 @@ setup() {
   [ "$status" -eq 1 ]
   run "$PC" go demo 1 silas
   [ "$status" -eq 1 ]
+}
+
+@test "#5098 werk-kind passes werk-test's answer through and refuses anything else" {
+  WK="$ROOT/platform/scripts/werk-kind"
+  stub="$BATS_TEST_TMPDIR/werk-test"
+  printf '#!/bin/sh\necho "target wine-diary"\n' > "$stub"; chmod +x "$stub"
+  run env WERK_TEST_BIN="$stub" "$WK" /w/silas-2
+  [ "$status" -eq 0 ] && [ "$output" = "target wine-diary" ]
+  printf '#!/bin/sh\necho chorus\n' > "$stub"
+  run env WERK_TEST_BIN="$stub" "$WK" /w/silas-1
+  [ "$status" -eq 0 ] && [ "$output" = "chorus" ]
+  # NEGATIVE PROOF: a refusal, and a werk-test too old to know werk-kind, both refuse by name
+  printf '#!/bin/sh\necho "refused repo-label-no-row: atlas"; exit 2\n' > "$stub"
+  run env WERK_TEST_BIN="$stub" "$WK" /w/silas-3
+  [ "$status" -eq 2 ] && [[ "$output" == *"repo-label-no-row"* ]]
+  printf '#!/bin/sh\necho "werk-test: REFUSED — no werk at werk-kind"; exit 2\n' > "$stub"
+  run env WERK_TEST_BIN="$stub" "$WK" /w/silas-4
+  [ "$status" -eq 2 ] && [[ "$output" == *"gave no answer"* ]]
 }

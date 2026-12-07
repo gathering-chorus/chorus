@@ -559,24 +559,18 @@ fn command_step(out: &mut String, rows: &[Row], r: &Row, prev: &[String], before
             // workflow env never names CHORUS_ROLE, so only ROLE is cleared):
             // its own top-level run, named after the file; the step fails when
             // the child does (measured on a scratch dagu 10-18 13:57).
-            // #4522 AC12 — a card whose werk is another repo (its werk-test.suites
-            // manifest) has no platform/pipelines: canonical's pipeline-child starts
-            // canonical's file for it. A chorus card keeps the line above unchanged and
-            // never runs a script from its werk (Wren 12:02; run 5's exit 127 was this
-            // step calling a script canonical does not have yet). Only dagu's own
-            // variables appear: dagu expands $NAME in a command itself.
+            // #4522 AC12, #5098 AC2 — canonical's pipeline-child picks the file: the card's own
+            // werk file for a chorus card (as the line it replaced did), canonical's for a card
+            // whose werk is another repo, asked through werk-kind (the card's repo:<name> label,
+            // shared/target_werk.rs), never a file in the werk; a werk that cannot be told
+            // refuses. A chorus card never runs a script from its werk (Wren 12:02). Only dagu's
+            // own variables appear: dagu expands $NAME in a command itself.
             let rest: Vec<&str> = params.iter().skip(2).map(String::as_str).collect();
-            let chorus = format!(
-                "env -u ROLE dagu --config ${{CHORUS_HOME}}/platform/config/dagu.yaml start ${{CHORUS_WERK_BASE}}/${{ROLE}}-${{CARD}}/platform/pipelines/{}.yaml -- {}",
-                r.implemented_by, params.join(" "));
-            let target = format!(
-                "${{CHORUS_HOME}}/platform/scripts/pipeline-child start {} ${{CARD}} ${{ROLE}} {}",
-                r.implemented_by, rest.join(" "));
             out.push_str(&format!(
                 "    command: {}\n",
                 quote(&format!(
-                    "if [ -f ${{CHORUS_WERK_BASE}}/${{ROLE}}-${{CARD}}/werk-test.suites ]; then exec {target}; else exec {chorus}; fi"
-                ))
+                    "exec ${{CHORUS_HOME}}/platform/scripts/pipeline-child start {} ${{CARD}} ${{ROLE}} {}",
+                    r.implemented_by, rest.join(" ")))
             ));
             return;
         }

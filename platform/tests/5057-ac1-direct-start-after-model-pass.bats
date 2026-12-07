@@ -21,6 +21,8 @@ setup() {
   ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
   T="$BATS_TEST_TMPDIR"
   export CHORUS_HOME="$T/home" CHORUS_WERK_BASE="$T/werks" CHORUS_STATE_DIR="$T/state"
+  # #5098 — werk-kind (the card's repo label) answers chorus for these chorus-card fixtures
+  export WERK_KIND_BIN="$BATS_TEST_TMPDIR/werk-kind"; printf '#!/bin/sh\necho chorus\n' > "$WERK_KIND_BIN"; chmod +x "$WERK_KIND_BIN"
   W="$CHORUS_WERK_BASE/wren-5056"
   mkdir -p "$CHORUS_HOME" "$W/platform/pipelines" "$W/roles/wren/ontology" "$CHORUS_STATE_DIR"
   for p in cicd athena; do touch "$W/platform/pipelines/$p.yaml"; done

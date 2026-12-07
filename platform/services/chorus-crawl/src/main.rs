@@ -3658,14 +3658,22 @@ fn main() {
                 None => per_domain.push((r.covers.clone(), 1)),
             }
         }
-        let (cap, floor) = share_limits();
-        if let Err(e) = cases::check_shares(&per_domain, cap, floor) {
+        // #5098 AC5 — a product's crawl is judged by the product rule (every modeled domain has
+        // a test); Chorus's own crawl keeps the share cap. A product whose domains cannot be read
+        // is refused, never judged by the cap it was moved off.
+        let verdict = if foreign {
+            cases::product_verdict(curl(&api, "GET", "/products?limit=1000", None, None), &per_domain, &home_repo)
+        } else {
+            let (cap, floor) = share_limits();
+            cases::check_shares(&per_domain, cap, floor)
+        };
+        if let Err(e) = verdict {
             eprintln!("chorus-crawl: {e}");
             eprintln!("chorus-crawl: case rows NOT written this run — the file rows above stand");
-            failed.push("covers-share gate refused the case pass".to_string());
+            failed.push(if foreign { "product-domain gate refused the case pass" } else { "covers-share gate refused the case pass" }.to_string());
         }
     }
-    if !failed.iter().any(|f| f.contains("covers-share")) {
+    if !failed.iter().any(|f| f.contains("covers-share") || f.contains("product-domain")) {
         let case_coll = match collection_for(&api, "Test") {
             Ok(c) => c,
             Err(e) => {

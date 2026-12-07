@@ -3,8 +3,10 @@
 # @domain: tests
 # @card: #5090
 # #5090 AC2: the nightly's product-suites file names every product suite as its own case.
-# NEGATIVE PROOF: a failing product suite is "not ok" by product and suite; a product with
-# no werk-test.suites fails; an unreadable Product list fails. None of them reads green.
+# NEGATIVE PROOF: a failing product suite is "not ok" by product and suite; a product whose
+# suites the registry cannot give fails; an unreadable Product list fails. None reads green.
+# The registry's pick (werk-test registry-suites) is stubbed here; its rule is proven in
+# werk-test/tests/product_registry_5098.rs.
 
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 SUITES="$ROOT/platform/tests/5090-product-suites.bats"
@@ -17,7 +19,10 @@ setup() {
   mkdir -p "$W/repos/cellar/t"
   printf 'echo fine\n' > "$W/repos/cellar/t/good.sh"
   printf 'echo "FAIL the shelf is empty"; exit 1\n' > "$W/repos/cellar/t/bad.sh"
-  printf '# suites\nt/good.sh\nt/bad.sh\n' > "$W/repos/cellar/werk-test.suites"
+  # the registry, stubbed: cellar holds two suites; bare's are refused, as an empty repo's are
+  printf '#!/bin/sh\ncase "$2" in cellar) printf "t/good.sh\\nt/bad.sh\\n" ;; *) echo "refused target-repo-no-suites"; exit 2 ;; esac\n' > "$W/registry-suites"
+  chmod +x "$W/registry-suites"
+  export REGISTRY_SUITES_BIN="$W/registry-suites"
   git init -q "$W/repos/bare"
   printf '{"data":[{"name":"chorus","inRepository":"repository-chorus"},{"name":"cellar","inRepository":"repository-cellar"},{"name":"bare","inRepository":"repository-bare"}]}' > "$W/products.json"
   export CHORUS_HOME="$W/repos/chorus" PRODUCT_REPOS_DIR="$W/repos" CRAWL_PRODUCTS_JSON="$W/products.json"
@@ -43,9 +48,9 @@ teardown() { rm -rf "$W"; }
   [ "$status" -eq 0 ]
 }
 
-@test "NEGATIVE PROOF: a product with no werk-test.suites fails, never green" {
+@test "NEGATIVE PROOF: a product whose suites the registry cannot give fails, never green" {
   run bats "$SUITES"
-  [[ "$output" == *"not ok 3 bare: no werk-test.suites"* ]] || return 1
+  [[ "$output" == *"not ok 3 bare: no registry suites"* ]] || return 1
 }
 
 @test "NEGATIVE PROOF: an unreadable Product list fails, never zero cases" {

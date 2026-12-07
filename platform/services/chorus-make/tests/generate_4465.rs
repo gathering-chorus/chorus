@@ -302,11 +302,11 @@ fn every_fixture_named_here_exists() {
 fn the_demo_step_starts_the_cards_own_demo_file() {
     let out = generate("cicd", &cicd()).unwrap();
     let step = out.split("  - name: ").find(|s| s.starts_with("skill-werk-demo-pipeline\n")).unwrap();
-    // #4522 AC12 — a target repo card (its werk-test.suites) goes through canonical's
-    // pipeline-child (platform/tests/4522-pipeline-child.bats); a chorus card keeps the
-    // card's own demo file, started directly, and runs no script from its werk (Wren 12:02)
-    assert!(step.contains("if [ -f ${CHORUS_WERK_BASE}/${ROLE}-${CARD}/werk-test.suites ]; then exec ${CHORUS_HOME}/platform/scripts/pipeline-child start demo ${CARD} ${ROLE} TRACE=${CHORUS_TRACE_ID};"), "{step}");
-    assert!(step.contains("else exec env -u ROLE dagu --config ${CHORUS_HOME}/platform/config/dagu.yaml start ${CHORUS_WERK_BASE}/${ROLE}-${CARD}/platform/pipelines/demo.yaml -- CARD=${CARD} ROLE=${ROLE} TRACE=${CHORUS_TRACE_ID}; fi"), "{step}");
+    // #4522 AC12, #5098 AC2 — every card goes through canonical's pipeline-child, which picks
+    // the card's own demo file for a chorus card and canonical's for a target repo's, asked
+    // through werk-kind (platform/tests/4522-pipeline-child.bats); no werk file is a marker
+    assert!(step.contains("exec ${CHORUS_HOME}/platform/scripts/pipeline-child start demo ${CARD} ${ROLE} TRACE=${CHORUS_TRACE_ID}"), "{step}");
+    assert!(!step.contains("werk-test.suites"), "the retired marker is gone: {step}");
     assert!(!step.contains("${CHORUS_WERK_BASE}/${ROLE}-${CARD}/platform/scripts/"), "no script from the werk: {step}");
     assert!(!step.contains("dag.run") && !step.contains("from=werk"), "{step}");
     let mut rows = cicd();

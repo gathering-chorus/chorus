@@ -8,8 +8,9 @@
 #
 # A chorus card's werk is a chorus checkout, so its run uses its OWN generated files:
 # a card that changes demo.yaml is judged by its own demo (#4502). A card whose werk is
-# another repo (#3842 repo:<name>, marked by the werk-test.suites manifest, #4522 AC11)
-# has no platform/pipelines at all; its run uses canonical chorus's (CHORUS_HOME).
+# another repo (#3842 repo:<name>, told by werk-kind from the card's label, #5098 AC2)
+# has no platform/pipelines at all; its run uses canonical chorus's (CHORUS_HOME). A werk
+# werk-kind cannot tell is refused.
 # Neither falls back to the other: a chorus werk missing its file is refused, and so is
 # a target repo when canonical lacks it (#3734).
 set -euo pipefail
@@ -27,9 +28,10 @@ if [ ! -d "$werk" ]; then
   echo "pipeline-child: no werk at $werk, so no workflow for $pipeline; nothing started" >&2
   exit 1
 fi
-if [ -f "$werk/werk-test.suites" ]; then
+kind="$("${WERK_KIND_BIN:-$(dirname "$0")/werk-kind}" "$werk")" || { echo "pipeline-child: cannot tell $werk's repo, so no workflow for $pipeline; nothing started" >&2; exit 1; }
+if [[ "$kind" == target\ * ]]; then
   file="$CHORUS_HOME/platform/pipelines/$pipeline.yaml"
-  from="canonical chorus (the werk is a target repo: werk-test.suites)"
+  from="canonical chorus (the werk is a target repo: ${kind#target })"
 else
   file="$werk/platform/pipelines/$pipeline.yaml"
   from="the card's own werk"
