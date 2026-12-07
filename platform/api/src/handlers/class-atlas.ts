@@ -126,9 +126,11 @@ function addPropertyRow(
 
 interface EdgeSpec { name: string; rangeClass: string; min: number; max: number | null; inverse: boolean; dom: string }
 
-/** #4358 — the field's shape description, else its property's rdfs:comment. */
+/** #4358 — the field's shape description, else its property's rdfs:comment; #5096 AC3 —
+ *  else, for an inverse path (edge or attribute), the comment of the predicate it inverts,
+ *  as athena-validate --product reads it. */
 function fieldDefinition(row: SparqlBinding): string | undefined {
-  return row.shapeDef?.value ?? row.propDef?.value;
+  return row.shapeDef?.value ?? row.propDef?.value ?? row.invDef?.value;
 }
 
 /** Split out to keep addPropertyRow under the complexity ratchet. */
@@ -139,8 +141,7 @@ function addEdgeRow(
   classHomes: ReadonlyMap<string, string>
 ): void {
   if (entry.edges.some((e) => e.name === spec.name && e.to === spec.rangeClass)) return;
-  // An inverse edge takes its definition from the predicate being inverted.
-  const definition = fieldDefinition(row) ?? row.invDef?.value;
+  const definition = fieldDefinition(row);
   // cross-domain when the target class's home domain is not this one;
   // an unknown home is treated as cross — an honest "elsewhere".
   entry.edges.push({
@@ -181,9 +182,7 @@ function addAttributeRow(
   // A shape may constrain values without declaring a datatype (ProductShape's
   // status does exactly that); an enum IS the type in that case.
   const declared = local(row.dt?.value);
-  // #5096 AC3 — an inverse field with no sh:class lands here, and it is defined by the
-  // predicate it inverts, as on an edge and as athena-validate --product reads it.
-  const definition = fieldDefinition(row) ?? row.invDef?.value;
+  const definition = fieldDefinition(row);
   entry.attributes.push({
     name,
     type: declared || (member !== undefined ? 'enum' : ''),

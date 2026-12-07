@@ -284,3 +284,14 @@ chorus:document-services-product-design a chorus:Document ;
     chorus:hasDomain chorus:services ;
     chorus:ownedBy chorus:principal-wren ;
     chorus:hasProduct chorus:athena .   # #4576: services-product retired (Jeff 10-17); services is Athena's
+
+# #5096 — the Wine Diary product design, which until now existed only in the live store,
+# in the file so the wine-diary Product row (product-instances.ttl) names a declared Document.
+chorus:document-wine-diary-build-spec a chorus:Document ;
+    chorus:docState """draft""" ;
+    chorus:docTitle """Wine Diary — Product Design""" ;
+    chorus:docHref """https://claude.ai/artifact/9gGkHUZLSvrESiVZDYrjyg""" ;
+    rdfs:label """wine-diary-build-spec""" ;
+    rdfs:comment """The wine diary product design: the ten template sections, the service designs and the delivery plan, one document.""" ;
+    chorus:hasDomain chorus:products ;
+    chorus:ownedBy chorus:principal-silas .
