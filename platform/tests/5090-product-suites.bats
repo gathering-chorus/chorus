@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # @test-type: integration — runs every product repo's own suites (from the test registry, #5098)
 # @domain: tests
+# @needs: machine — reads the live test registry and this box's product checkouts (#5098: card runs leave it to the nightly; its refusal is proven on fixtures in 5090-product-tests-registered.bats and werk-test product_on_registry_5098.rs)
 # @card: #5090
 # #5090 AC2: the nightly runs every product's own tests. One case per product suite,
 # named "<product>: <suite>", so a red is on the nightly red list by product and suite.
@@ -13,7 +14,9 @@
 # Each suite runs from the product's checkout, exactly as its own card runs it.
 
 LISTER="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)/platform/scripts/crawl-products"
-SUITES_BIN="${REGISTRY_SUITES_BIN:-${CHORUS_BIN:-$HOME/.chorus/bin}/werk-test}"
+# the werk-test on PATH: in a card's run that is the card's own build (its role slot); the
+# installed one predates registry-suites until #5098 lands
+SUITES_BIN="${REGISTRY_SUITES_BIN:-$(command -v werk-test || echo "${CHORUS_BIN:-$HOME/.chorus/bin}/werk-test")}"
 
 product_suite() { # <root> <suite>
   cd "$1" || return 1
