@@ -29,8 +29,17 @@ fn git(dir: &Path, args: &[&str]) {
 /// row. One board and one door stand-in per test process (process env): `label(card)` gives a
 /// card repo:wine-diary; every other card has no repo label.
 fn label(card: u64) {
+    let d = seams();
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(d.join("labelled")).unwrap();
+    // one write per line: writeln! may split it, and parallel tests append to the same file
+    f.write_all(format!("{card}\n").as_bytes()).unwrap();
+}
+
+/// The stand-ins, set once per process: every target-repo world calls this, labelled or not.
+fn seams() -> &'static std::path::Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    let d = DIR.get_or_init(|| {
+    DIR.get_or_init(|| {
         let d = std::env::temp_dir().join(format!("seams-5098-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("cards"), format!("#!/bin/sh\nif grep -qx \"$2\" '{}/labelled' 2>/dev/null; then echo '{{\"domains\": [\"repo:wine-diary\"]}}'; else echo '{{\"domains\": []}}'; fi\n", d.display())).unwrap();
@@ -38,10 +47,7 @@ fn label(card: u64) {
         std::env::set_var("CHORUS_CARDS_BIN", d.join("cards"));
         std::env::set_var("CHORUS_REPOSITORIES_URL", format!("file://{}", d.join("repositories.json").display()));
         d
-    });
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(d.join("labelled")).unwrap();
-    writeln!(f, "{card}").unwrap();
+    })
 }
 
 /// silas-<card> on branch silas/<card>; `manifest` labels the card repo:wine-diary (#5098).
@@ -57,6 +63,8 @@ fn world(tag: &str, card: u64, manifest: bool) -> (PathBuf, PathBuf, PathBuf) {
     fs::write(src.join(".gitignore"), "target/\n").unwrap();
     if manifest {
         label(card);
+    } else {
+        seams();
     }
     git(&src, &["init", "-q", "-b", "main"]);
     git(&src, &["add", "-A"]);
@@ -102,7 +110,7 @@ fn negative_proof_a_bundle_without_the_product_is_red_never_nothing_to_deploy_45
 }
 
 #[test]
-fn negative_proof_a_target_repo_without_its_manifest_is_refused_by_deploy_and_env_up_4522() {
+fn negative_proof_a_target_repo_without_its_label_is_refused_by_deploy_and_env_up_4522() {
     let (home, base, t) = world("nomanifest", 94524, false);
     std::env::set_var("CHORUS_HOME", &home);
     let e = deploy(94524, "silas", "werk", &home, &base).unwrap_err();

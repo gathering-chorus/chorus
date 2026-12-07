@@ -2642,8 +2642,8 @@ mod scope_vcs_metadata_4173 {
         assert_eq!(scoped_test_reason(&changed, &units, &[]), Ok(vec![]));
         // NEGATIVE PROOF: another file in platform/config is still unmapped
         assert_eq!(
-            scoped_test_reason(&["platform/config/werk-phase-budgets.tsv".to_string()], &units, &[]),
-            Err("unmapped:platform/config/werk-phase-budgets.tsv".to_string())
+            scoped_test_reason(&["platform/config/no-suite-names-this.tsv".to_string()], &units, &[]),
+            Err("unmapped:platform/config/no-suite-names-this.tsv".to_string())
         );
     }
 
@@ -2677,11 +2677,11 @@ mod scope_vcs_metadata_4173 {
         assert_eq!(expanded, vec!["platform/tests/4463-cost-metrics.bats".to_string()]);
         assert!(scoped_test_reason(&expanded, &units, &[]).is_ok());
         // NEGATIVE PROOF: a config file no suite names is still refused by name
-        let lone = vec!["platform/config/werk-phase-budgets.tsv".to_string()];
+        let lone = vec!["platform/config/no-suite-names-this.tsv".to_string()];
         let expanded = expand_by_naming_suites(&lone, &suites_4463(), &units, &[]);
         assert_eq!(
             scoped_test_reason(&expanded, &units, &[]),
-            Err("unmapped:platform/config/werk-phase-budgets.tsv".to_string())
+            Err("unmapped:platform/config/no-suite-names-this.tsv".to_string())
         );
     }
 

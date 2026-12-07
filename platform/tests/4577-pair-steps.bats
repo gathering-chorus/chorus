@@ -9,6 +9,8 @@ setup() {
   ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
   PAIR="$ROOT/platform/scripts/pair"
   export CHORUS_HOME="$BATS_TEST_TMPDIR/home" PAIR_DIR="$BATS_TEST_TMPDIR/pairs"
+  # #5098 — werk-kind (the card's repo label) answers chorus for these chorus-card fixtures
+  export WERK_KIND_BIN="$BATS_TEST_TMPDIR/werk-kind"; printf '#!/bin/sh\necho chorus\n' > "$WERK_KIND_BIN"; chmod +x "$WERK_KIND_BIN"
   S="$CHORUS_HOME/platform/scripts"; L="$BATS_TEST_TMPDIR/log"
   mkdir -p "$S" "$PAIR_DIR" "$L"
   export STATUS=WIP L

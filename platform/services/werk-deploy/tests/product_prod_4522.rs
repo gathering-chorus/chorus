@@ -108,8 +108,17 @@ fn door_stub(post_code: u16) -> String {
 /// row. One board and one door stand-in per test process (process env): `label(card)` gives a
 /// card repo:wine-diary; every other card has no repo label.
 fn label(card: u64) {
+    let d = seams();
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(d.join("labelled")).unwrap();
+    // one write per line: writeln! may split it, and parallel tests append to the same file
+    f.write_all(format!("{card}\n").as_bytes()).unwrap();
+}
+
+/// The stand-ins, set once per process: every target-repo world calls this, labelled or not.
+fn seams() -> &'static std::path::Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    let d = DIR.get_or_init(|| {
+    DIR.get_or_init(|| {
         let d = std::env::temp_dir().join(format!("seams-5098-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("cards"), format!("#!/bin/sh\nif grep -qx \"$2\" '{}/labelled' 2>/dev/null; then echo '{{\"domains\": [\"repo:wine-diary\"]}}'; else echo '{{\"domains\": []}}'; fi\n", d.display())).unwrap();
@@ -117,10 +126,7 @@ fn label(card: u64) {
         std::env::set_var("CHORUS_CARDS_BIN", d.join("cards"));
         std::env::set_var("CHORUS_REPOSITORIES_URL", format!("file://{}", d.join("repositories.json").display()));
         d
-    });
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(d.join("labelled")).unwrap();
-    writeln!(f, "{card}").unwrap();
+    })
 }
 
 fn release(bin: &(String, String)) -> Release {

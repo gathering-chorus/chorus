@@ -9,6 +9,8 @@ setup() {
   export MOB_OPEN_BIN=/usr/bin/true  # #4789 — no open mob; never read the live dagu from a unit test
   ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
   export CHORUS_HOME="$BATS_TEST_TMPDIR/home" CHORUS_WERK_BASE="$BATS_TEST_TMPDIR/werks"
+  # #5098 — werk-kind (the card's repo label) answers chorus for these chorus-card fixtures
+  export WERK_KIND_BIN="$BATS_TEST_TMPDIR/werk-kind"; printf '#!/bin/sh\necho chorus\n' > "$WERK_KIND_BIN"; chmod +x "$WERK_KIND_BIN"
   mkdir -p "$CHORUS_HOME" "$CHORUS_WERK_BASE/kade-4474/platform/pipelines"
   touch "$CHORUS_WERK_BASE/kade-4474/platform/pipelines/cicd.yaml"
   export DAGU="$BATS_TEST_TMPDIR/dagu"
