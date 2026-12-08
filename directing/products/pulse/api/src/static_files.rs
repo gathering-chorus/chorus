@@ -23,6 +23,22 @@ pub enum Served {
     Missing,
 }
 
+/// #5101 reopen AC29 — every page file (html, js, css, …) is sent with this, so a browser and
+/// Cloudflare revalidate it on every load and a page never runs code older than itself (12-08
+/// 16:44: Jeff's phone ran a main.js kept 4 hours against a newer index.html, and Share broke).
+pub const CACHE_CONTROL: &str = "no-cache";
+
+/// The file's validator (review 17:06): its content hash, so a revalidation of an unchanged file
+/// answers 304 with no body instead of the whole file again.
+pub fn etag(body: &[u8]) -> String {
+    format!("\"{}\"", &crate::bytes::sha256_hex(body)[..32])
+}
+
+/// Does the request's If-None-Match name this file as it is now?
+pub fn unchanged(if_none_match: Option<&str>, etag: &str) -> bool {
+    if_none_match.is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"))
+}
+
 /// The media type of a page file, by its extension (the ones a built page ships).
 pub fn media_type(p: &Path) -> &'static str {
     match p.extension().and_then(|e| e.to_str()).unwrap_or("") {
@@ -111,6 +127,23 @@ mod tests {
             assert!(matches!(lookup(&dir, &format!("/{PRODUCT}/{p}")), Some(Served::Refused)), "{p}");
         }
         assert!(matches!(lookup(&dir, &format!("/{PRODUCT}/link.txt")), Some(Served::Refused)), "symlink out");
+    }
+
+    /// #5101 reopen AC29 — page files revalidate on every load: no max-age a browser or Cloudflare
+    /// could keep a stale script for. NEGATIVE PROOF: static_no_cache_5101's max-age run fails this.
+    #[test]
+    fn ac29_every_page_file_is_sent_no_cache() {
+        assert_eq!(CACHE_CONTROL, "no-cache");
+        assert!(!CACHE_CONTROL.contains("max-age"), "a max-age lets a phone keep an old script");
+    }
+
+    /// review 17:06 — an unchanged file revalidates to 304; a changed one does not.
+    #[test]
+    fn ac29_an_unchanged_page_file_revalidates_without_its_body() {
+        let tag = etag(b"go()");
+        assert!(unchanged(Some(&tag), &tag) && unchanged(Some(&format!("\"x\", {tag}")), &tag));
+        // NEGATIVE PROOF: new content, or no validator sent, is the whole file
+        assert!(!unchanged(Some(&tag), &etag(b"go2()")) && !unchanged(None, &tag));
     }
 
     /// NEGATIVE PROOF: with no static_dir nothing is served at all.

@@ -331,8 +331,10 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
         match who.caller(authorization) {
             // #5101 reopen AC25 — the caller's principal (the token's agent id when the store
             // names none) becomes an IRI in the read filter: checked like any caller value
-            Ok(c) if !store::iri_ok(&format!("{}principal-{}", model::NS, c.principal)) => return error(403, "not-a-principal", "the caller's principal is not a name a row can have"),
-            Ok(c) => Some(format!("{}principal-{}", model::NS, c.principal)),
+            Ok(c) => match store::viewer_iri(&c.principal) {
+                Some(v) => Some(v),
+                None => return error(403, "not-a-principal", "the caller's principal is not a name a row can have"),
+            },
             Err(e) => {
                 let (code, kind) = auth::refusal(&e);
                 return error(code, kind, &format!("{e:?}"));
@@ -428,6 +430,13 @@ fn main() {
     let store: Box<dyn store::RowStore> = if CLASSES.iter().any(|c| c.store == "spine") {
         Box::new(spine::Routed { graph, spine: spine::SpineRows { path: s.spine_path.clone(), max: spine::TAIL_BYTES } })
     } else { graph };
+    // #5101 reopen AC26 (Wren 17:07) — stored files kept before uploaders were get theirs, once
+    if !s.bytes_dir.is_empty() {
+        match bytes::backfill_owners(store.as_ref(), &s.bytes_dir) {
+            Ok((n, many)) => eprintln!("{PRODUCT}-api bytes: {n} stored file(s) given their uploaders; {many} file(s) named by more than one owner"),
+            Err(m) => eprintln!("{PRODUCT}-api bytes: the uploader backfill stopped: {m}"),
+        }
+    }
     // #4519 — the shared verifier reads THIS product's people (its namespace, its
     // identity graphs), never Chorus's; a verifier already set to another model is refused
     if let Err(m) = configure_identity(&s.identity_graph_prefix) {
@@ -516,9 +525,10 @@ fn handle(req: &mut tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setting
     if let Some((op, sha)) = bytes::find(path) {
         let (authorization, content_type) = (header(req, "Authorization"), header(req, "Content-Type"));
         let length = req.body_length().map(|n| n as u64);
-        return match bytes::serve(who, &s.bytes_dir, op, &sha, path, &method, authorization.as_deref(), content_type.as_deref(), length, req.as_reader()) {
+        return match bytes::serve(who, ctx, &s.bytes_dir, op, &sha, path, &method, authorization.as_deref(), content_type.as_deref(), length, req.as_reader()) {
             bytes::Reply::Bytes(code, media_type, data) => (Reply::from_data(data).with_status_code(code)
-                .with_header(hdr("Content-Type", &media_type)).with_header(hdr("X-Content-Type-Options", "nosniff")), None),
+                .with_header(hdr("Content-Type", &media_type)).with_header(hdr("X-Content-Type-Options", "nosniff"))
+                .with_header(hdr("Cache-Control", bytes::CACHE_CONTROL)), None),
             bytes::Reply::Json(code, v, extra) => {
                 let ct = if code >= 400 { "application/problem+json" } else { "application/json" };
                 let reason = reason_of(code, &v);
@@ -540,10 +550,16 @@ fn handle(req: &mut tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setting
         if let Some(served) = static_files::lookup(&s.static_dir, path) {
             return match served {
                 static_files::Served::File(media_type, data) => {
-                    let index = path == format!("/{PRODUCT}/") || path.ends_with("/index.html");
-                    let r = Reply::from_data(data).with_status_code(200)
-                        .with_header(hdr("Content-Type", &media_type)).with_header(hdr("X-Content-Type-Options", "nosniff"));
-                    (if index { r.with_header(hdr("Cache-Control", "no-cache")) } else { r }, None)
+                    // #5101 reopen AC29 — every page file, not only index.html, revalidates on each
+                    // load; an unchanged one answers 304 with no body (review 17:06)
+                    let etag = static_files::etag(&data);
+                    let r = if static_files::unchanged(header(req, "If-None-Match").as_deref(), &etag) {
+                        Reply::from_data(Vec::new()).with_status_code(304)
+                    } else {
+                        Reply::from_data(data).with_status_code(200).with_header(hdr("Content-Type", &media_type))
+                    };
+                    (r.with_header(hdr("X-Content-Type-Options", "nosniff")).with_header(hdr("ETag", &etag))
+                        .with_header(hdr("Cache-Control", static_files::CACHE_CONTROL)), None)
                 }
                 static_files::Served::Redirect(to) => (Reply::from_data(Vec::new()).with_status_code(301).with_header(hdr("Location", &to)), None),
                 // a refused path answers exactly like a missing one: nothing outside is confirmed

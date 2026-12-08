@@ -51,6 +51,19 @@ pub trait RowStore: Send + Sync {
     fn redeem_update(&self, _update: &str) -> Result<(), String> {
         Err("this store cannot run a conditional update, so it cannot redeem".into())
     }
+    /// #5101 reopen AC26 — may `viewer` read some row that holds `value` as text (a stored file's
+    /// sha on its LabelPhoto row) and that is owned by one of `owners` (the file's uploaders; None
+    /// for a file stored before uploaders were kept)? Asked before a stored file is served. A
+    /// store that cannot say refuses; a file is never served unasked.
+    fn holds_seen_by(&self, _value: &str, _viewer: &str, _owners: Option<&[String]>) -> Result<bool, String> {
+        Err("this store cannot say who may read a stored file".into())
+    }
+    /// #5101 reopen AC26 (Wren 17:07, 17:10) — the principals owning a row that holds `value` as
+    /// text, each with the earliest time (xsd:dateTime) on such a row, earliest first and those
+    /// with no time last: who uploaded a file kept before uploaders were (the start-up backfill).
+    fn owners_of_value(&self, _value: &str) -> Result<Vec<(String, Option<String>)>, String> {
+        Err("this store cannot say who owns a stored file's rows".into())
+    }
 }
 
 /// #4744 — one filter for every collection: each `eq` field holds the value (a literal
@@ -95,19 +108,41 @@ pub fn lit(v: &str) -> String {
     format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r"))
 }
 
+/// #5101 reopen AC25 — the marks a name may hold besides letters and digits: the IRI-safe ones
+/// (rows other doors wrote, a time-stamped event, keep their names). Never `/ # ?` in a name, and
+/// never what ends or breaks an IRI in a query (`< > " { } | ^ ` \` or a space) anywhere.
+const NAME_MARKS: &[u8] = b"._~%-:@!$&'()*+,;=";
+
+/// Every `%` starts an escape of two hex digits (a stray `%` is no IRI: the store's parser
+/// refuses it, and the caller would hear 503).
+fn escapes_ok(v: &str) -> bool {
+    let b = v.as_bytes();
+    b.iter().enumerate().all(|(i, c)| *c != b'%' || (b.get(i + 1).is_some_and(u8::is_ascii_hexdigit) && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit)))
+}
+
 /// #5101 reopen AC25 — may this caller-given value stand inside `<...>` in a query? An http(s)
-/// or urn IRI of letters, digits and `. _ ~ % : / # -` only (an allowlist: anything else, a
-/// space, `>`, `{`, a quote, is refused before any query runs).
+/// or urn IRI of letters, digits, the name marks and `/ # ?` only (an allowlist), whose escapes
+/// are whole, and that the store's own IRI parser accepts: so a value is refused here (422/404),
+/// never by the store (503).
 pub fn iri_ok(v: &str) -> bool {
     (v.starts_with("http://") || v.starts_with("https://") || v.starts_with("urn:"))
-        && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~%:/#-".contains(&b))
+        && v.bytes().all(|b| b.is_ascii_alphanumeric() || NAME_MARKS.contains(&b) || b"/#?".contains(&b))
+        && escapes_ok(v)
+        && oxigraph::model::NamedNode::new(v).is_ok()
 }
 
 /// #5101 reopen AC25 — may a row name from a request path become part of a row's IRI? Letters,
-/// digits and the IRI-safe marks `. _ ~ % - : @ ! $ & ' ( ) * + , ; =` (rows other doors wrote, a
-/// time-stamped event, keep their names); never `/`, `#`, `?`, `<`, `>`, a quote, a brace or a space.
+/// digits and the name marks, whole escapes, and a row IRI built from it parses.
 pub fn name_ok(v: &str) -> bool {
-    !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~%-:@!$&'()*+,;=".contains(&b))
+    !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || NAME_MARKS.contains(&b))
+        && escapes_ok(v) && iri_ok(&format!("{NS}x-{v}"))
+}
+
+/// #5101 reopen AC25, AC26 — the caller's Principal IRI, the one way a caller becomes a viewer
+/// (the read filter and the stored-file gate): None when the principal cannot be part of an IRI.
+pub fn viewer_iri(principal: &str) -> Option<String> {
+    let v = format!("{NS}principal-{principal}");
+    iri_ok(&v).then_some(v)
 }
 
 /// The graph pattern for `w`, over the row `?s` in `graph`.
@@ -698,6 +733,38 @@ impl RowStore for Sparql {
 
     fn rule_hits(&self, select: &str) -> Result<usize, String> {
         self.engine.select_union(select)
+    }
+
+    fn owners_of_value(&self, value: &str) -> Result<Vec<(String, Option<String>)>, String> {
+        let rows = self.select(&format!(
+            "SELECT ?own (MIN(STR(?t)) AS ?first) WHERE {{ GRAPH ?g {{ ?s ?p ?v FILTER(isLiteral(?v) && STR(?v) = {}) . ?s <{NS}ownedBy> ?own \
+               OPTIONAL {{ ?s ?tp ?t FILTER(isLiteral(?t) && DATATYPE(?t) = <http://www.w3.org/2001/XMLSchema#dateTime>) }} }} }} GROUP BY ?own", lit(value)))?;
+        let prefix = format!("{NS}principal-");
+        let mut out: Vec<(String, Option<String>)> = rows.iter().filter_map(|r| {
+            let who = r.get("own")?["value"].as_str()?.strip_prefix(&prefix)?.to_string();
+            Some((who, r.get("first").and_then(|f| f["value"].as_str()).map(String::from)))
+        }).collect();
+        out.sort_by(|a, b| (a.1.is_none(), &a.1, &a.0).cmp(&(b.1.is_none(), &b.1, &b.0)));
+        Ok(out)
+    }
+
+    fn holds_seen_by(&self, value: &str, viewer: &str, owners: Option<&[String]>) -> Result<bool, String> {
+        // the uploaders as row owners, each a checked Principal IRI (an uploader who cannot be one owns nothing)
+        let by = match owners {
+            None => String::new(),
+            Some(o) => {
+                let iris: Vec<String> = o.iter().filter_map(|p| viewer_iri(p)).map(|i| format!("<{i}>")).collect();
+                if iris.is_empty() { return Ok(false); }
+                format!("FILTER(?own IN ({}))", iris.join(", "))
+            }
+        };
+        // one query: a branch per class, each under that class's own read filter
+        let branches: Vec<String> = CLASSES.iter().map(|c| {
+            let (g, n, f) = (c.graph, c.name, seen_by(viewer, c.graph));
+            format!("{{ GRAPH <{g}> {{ ?s a <{NS}{n}> ; ?p ?v FILTER(isLiteral(?v) && STR(?v) = {}) }} {f} {by} }}", lit(value))
+        }).collect();
+        if branches.is_empty() { return Ok(false); }
+        Ok(!self.select(&format!("SELECT ?s WHERE {{ {} }} LIMIT 1", branches.join(" UNION ")))?.is_empty())
     }
 
     fn redeem_update(&self, update: &str) -> Result<(), String> {

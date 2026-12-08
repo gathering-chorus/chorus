@@ -38,11 +38,14 @@ const SAFE: &[(&str, &str)] = &[
     ("access", "a predicate IRI from the model"),
     ("webid", "a predicate IRI from the model"),
     ("role", "a predicate IRI from the model"),
+    ("c", "a class name from the model (`<{NS}{c}>`)"),
+    ("n", "a class name from the model (`<{NS}{n}>`)"),
+    ("t", "the written row's class name, from the model (`<{NS}{t}>`)"),
     ("subject", "a row IRI: the namespace and a name that passed name_ok, or one the store returned"),
     ("s", "a row IRI the store returned, or a minted one from a checked name"),
     ("minted", "the namespace, the class kind and a name that passed name_ok"),
     ("bare", "the namespace and a name that passed name_ok"),
-    ("i", "a row IRI the store returned"),
+    ("i", "a row IRI the store returned, or an uploader's Principal IRI that passed viewer_iri"),
     ("principal", "the namespace and a redeem name of [a-z0-9-], or a subject the store returned"),
     ("viewer", "the namespace and the caller's principal; main refuses 403 unless it passes iri_ok"),
     ("iri", "store::exists: refused unless iri_ok (AC25)"),
@@ -55,8 +58,9 @@ const POSITIONAL: &[(&str, usize, &str)] = &[
     ("redeem.rs", 15, "op.graph and op's predicate IRIs (the model's), and field_iri lookups"),
 ];
 
-/// The query splices in one template's non-test code: (name, line) for each `<{name`, and the
-/// count of `<{}`.
+/// The query splices in one template's non-test code: (name, line) for each `{name}` placeholder
+/// anywhere inside a `<{...}>` IRI (review 17:06: every part, not only the first, so `<{NS}{v}>`
+/// reports `v`), and the count of positional `{}` inside one.
 fn splices(text: &str) -> (Vec<(String, usize)>, usize) {
     // a file's test module is test code, never a query a caller reaches (a `#[cfg(test)]` on one
     // function, as store.rs's in-memory store, is not the module and stays read)
@@ -65,13 +69,21 @@ fn splices(text: &str) -> (Vec<(String, usize)>, usize) {
     for (n, line) in code.lines().enumerate() {
         let mut rest = line;
         while let Some(at) = rest.find("<{") {
-            rest = &rest[at + 2..];
-            let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-            if name.is_empty() {
-                if rest.starts_with('}') { positional += 1; }
-            } else {
-                named.push((name, n + 1));
+            let iri = &rest[at + 1..];
+            let end = iri.find('>').unwrap_or(iri.len());
+            let (inside, after) = (&iri[..end], &iri[end..]);
+            let mut p = inside;
+            while let Some(o) = p.find('{') {
+                let tail = &p[o + 1..];
+                let name: String = tail.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                if name.is_empty() {
+                    if tail.starts_with('}') { positional += 1; }
+                } else {
+                    named.push((name, n + 1));
+                }
+                p = tail;
             }
+            rest = after;
         }
     }
     (named, positional)
@@ -122,6 +134,9 @@ fn ac25_negative_proof_a_planted_splice_is_reported_by_name_5101() {
     let planted = format!("{store}\nfn planted(v: &str) -> String {{ format!(\"ASK {{{{ <{{v}}> ?p ?o }}}}\") }}\n");
     let found = unexplained("store.rs", &planted);
     assert!(found.iter().any(|f| f.contains("<{v}>")), "a planted <{{v}}> was not reported: {found:?}");
+    // and a caller value behind a safe first part (review 17:06)
+    let behind = format!("{store}\nfn planted3(v: &str) -> String {{ format!(\"ASK {{{{ <{{NS}}{{v}}> ?p ?o }}}}\") }}\n");
+    assert!(unexplained("store.rs", &behind).iter().any(|f| f.contains("<{v}>")), "a <{{NS}}{{v}}> splice was not reported");
     let positional = format!("{store}\nfn planted2(v: &str) -> String {{ format!(\"ASK {{{{ <{{}}> ?p ?o }}}}\", v) }}\n");
     assert!(!unexplained("store.rs", &positional).is_empty(), "a planted positional splice was not reported");
     // and a splice inside a test module is test code, not a query a caller reaches

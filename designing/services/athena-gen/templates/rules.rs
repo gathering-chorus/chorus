@@ -70,6 +70,14 @@ pub fn cells(store: &dyn RowStore, class: &ClassDef, body: &Map<String, Value>, 
         if matches!(k.as_str(), "name" | "iri" | "ownedBy") {
             continue; // the key and the owner are the door's, not the caller's
         }
+        // #5101 reopen AC28 — PATCH null clears the label as it clears any optional field
+        if k == "label" && v.is_null() && allow_null {
+            if field(class, "label").is_some_and(|f| f.required) {
+                return Err(refuse(422, "required", "label is required; null would remove it").on(k));
+            }
+            out.push((k.clone(), Vec::new()));
+            continue;
+        }
         if k == "label" {
             let s = v.as_str().ok_or_else(|| refuse(422, "bad-value", format!("{k} must be text")).on(k))?;
             // #5065 AC6 (Borg Queen 17:02) — a label's rules (sh:minLength 1 on rdfs:label) are
@@ -81,8 +89,12 @@ pub fn cells(store: &dyn RowStore, class: &ClassDef, body: &Map<String, Value>, 
         }
         let f = field(class, k).ok_or_else(|| refuse(422, "off-model", format!("'{k}' is not a field of {}", class.name)).on(k))?;
         let values: Vec<String> = match v {
+            // #5101 reopen AC28 — a required field is never cleared: refused by name, nothing written
+            Value::Null if allow_null && f.required => return Err(refuse(422, "required", format!("{k} is required; null would remove it")).on(k)),
             Value::Null if allow_null => Vec::new(),
             Value::Null => return Err(refuse(422, "bad-value", format!("{k}: null only removes a field (PATCH)")).on(k)),
+            // #5101 reopen AC28 (review 17:06) — nor is a required field emptied by a PATCH of []
+            Value::Array(a) if f.many && a.is_empty() && allow_null && f.required => return Err(refuse(422, "required", format!("{k} is required; [] would remove it")).on(k)),
             Value::Array(a) if f.many => a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).collect(),
             Value::Array(_) => return Err(refuse(422, "one-value", format!("{k} holds one value")).on(k)),
             Value::String(s) => vec![s.clone()],

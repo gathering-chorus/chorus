@@ -430,3 +430,152 @@ fn a_status_filter_on_a_class_without_one_is_refused_by_name() {
         assert_eq!((code, out["error"].as_str()), (400, Some("unknown-field")), "{}: {out}", c.name);
     }
 }
+
+// ── #5101 reopen AC25: a caller's value never shapes a store query ──
+
+/// Every triple in the store: a refused write must leave it unchanged.
+fn triple_count(s: &Sparql) -> usize {
+    store_engine(s).select("SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } }").unwrap()
+        .first().and_then(|r| r["n"]["value"].as_str()).and_then(|n| n.parse().ok()).unwrap()
+}
+
+/// A link value that is no IRI (run 17: a space reached the parser, 503; a value closing the
+/// IRI could add its own pattern) is refused 422 bad-value before any query, and writes nothing.
+/// NEGATIVE PROOF: iri_splice_5101's iri-off run (the check removed) fails this test by name.
+#[test]
+fn ac25_a_link_value_that_is_no_iri_is_refused_before_any_query() {
+    let c = class_with_link();
+    let f = c.fields.iter().find(|f| f.link && f.name != "ownedBy").unwrap();
+    let store = Sparql::over(Box::new(seeded()));
+    let (code, out) = write(&ctx(&store), &caller("wren"), "POST", c, None, &body_for(c, "e4"));
+    assert_eq!(code, 201, "{out}");
+    let before = triple_count(&store);
+    // review 17:06 — and what only the store's parser would refuse: a broken escape, a second
+    // fragment, a port that is no number
+    for bad in ["just some text", "x> ?p ?o } } #", "https://a.example/x> ?p ?o } } #", "a\"b", "a{b}", "a\\b", "a%zz", "a#b", "https://h:abc/x"] {
+        let (code, out) = write(&ctx(&store), &caller("wren"), "PATCH", c, Some("e4"), &json!({ f.name: bad }).to_string());
+        assert_eq!((code, out["error"].as_str()), (422, Some("bad-value")), "{bad:?}: {out}");
+    }
+    assert_eq!(triple_count(&store), before, "a refused link writes nothing");
+    // control: a real target is still linked
+    let (code, out) = write(&ctx(&store), &caller("wren"), "PATCH", c, Some("e4"), &json!({ f.name: format!("target-{}", f.name) }).to_string());
+    assert_eq!(code, 200, "{out}");
+}
+
+/// A row name in a request path that cannot be part of an IRI names no row: 404, never a 503
+/// from a broken query, for a read and a write. NEGATIVE PROOF: the name-off run fails this by name.
+#[test]
+fn ac25_a_path_name_that_cannot_be_in_an_iri_names_no_row() {
+    let c = class_with_link();
+    let store = Sparql::over(Box::new(seeded()));
+    let (code, out) = write(&ctx(&store), &caller("wren"), "POST", c, None, &body_for(c, "e5"));
+    assert_eq!(code, 201, "{out}");
+    for bad in ["e5> ?p ?o } } #", "e 5", "e5\"x", "e5{x}", "e5%zz", "e5%"] {
+        let (code, out) = write(&ctx(&store), &caller("wren"), "PATCH", c, Some(bad), &json!({ "label": "x" }).to_string());
+        assert_eq!((code, out["error"].as_str()), (404, Some("not-found")), "write {bad:?}: {out}");
+        let (code, out) = crate::route(&ctx(&store), "GET", &format!("{}/{bad}", crate::model::route_of(c)), None, "");
+        assert_eq!((code, out["error"].as_str()), (404, Some("not-found")), "read {bad:?}: {out}");
+    }
+    // control: the real name still reads
+    let (code, out) = crate::route(&ctx(&store), "GET", &format!("{}/e5", crate::model::route_of(c)), None, "");
+    assert_eq!(code, 200, "{out}");
+}
+
+/// (Wren 16:43) Text with a newline, a quote or a trailing backslash is written and reads back
+/// unchanged, never a 503: every text value enters a query through store::lit, the one escaper
+/// (redeem's and the version count's included). NEGATIVE PROOF: the lit-off run (newlines no
+/// longer escaped) fails this test by name.
+#[test]
+fn ac25_text_with_a_newline_quote_or_trailing_backslash_reads_back_intact() {
+    let c = class_with_link();
+    let store = Sparql::over(Box::new(seeded()));
+    for (i, v) in ["line one\nline two", "say \"hi\"", "ends with \\", "cr\r\nlf"].iter().enumerate() {
+        let n = format!("t{i}");
+        let mut b: serde_json::Map<String, Value> = serde_json::from_str(&body_for(c, &n)).unwrap();
+        b.insert("label".into(), json!(v));
+        let (code, out) = write(&ctx(&store), &caller("wren"), "POST", c, None, &Value::Object(b).to_string());
+        assert_eq!(code, 201, "{v:?}: {out}");
+        assert_eq!(store.get(c, &n).unwrap().unwrap()["label"], json!(v), "{v:?} reads back");
+        // a second write keeps a version, and the filter takes the text as a value
+        let (code, out) = write(&ctx(&store), &caller("wren"), "PATCH", c, Some(n.as_str()), &json!({ "label": v }).to_string());
+        assert_eq!(code, 200, "{v:?}: {out}");
+    }
+    let q = format!("SELECT ?x WHERE {{ BIND({} AS ?x) }}", crate::store::lit("a\nb\\"));
+    assert_eq!(store_engine(&store).select(&q).unwrap()[0]["x"]["value"], json!("a\nb\\"), "lit() keeps the text");
+}
+
+// ── #5101 reopen AC26: a stored file is served only to who may read its row ──
+
+/// A stored file's sha written onto a row (Art's by default), as a LabelPhoto names its file.
+fn holds_sha(s: &Sparql, c: &ClassDef, sha: &str) {
+    holds_sha_on(s, c, "row-art", sha);
+}
+fn holds_sha_on(s: &Sparql, c: &ClassDef, row: &str, sha: &str) {
+    store_engine(s).update(&format!("INSERT DATA {{ GRAPH <{g}> {{ <{r}> <{NS}fileSha256> \"{sha}\" }} }}", g = c.graph, r = iri(c, row))).unwrap();
+}
+
+/// Its uploader (even before any row names it), its owner's row and a friend that row is shared
+/// with get the file (200). A member with no grant who knows the sha hears 404, as for a row, and
+/// so does one who writes a row of their own naming it (review 17:06: knowing a sha opens nothing).
+/// A file stored before uploaders were kept opens by its readable row alone.
+/// NEGATIVE PROOF: bytes_row_gate_5101's gate-off run (any signed caller served) fails this by name.
+#[test]
+fn ac26_a_stored_file_is_served_only_to_who_may_read_its_row() {
+    let c = any_class();
+    let (sha, legacy) = (crate::bytes::sha256_hex(b"label"), crate::bytes::sha256_hex(b"legacy"));
+    let root = std::env::temp_dir().join(format!("ac26-{}", std::process::id()));
+    let dir = root.join("d").join("s");
+    let op = crate::model::ByteOpDef { domain: "d", segment: "s", media_types: &["image/jpeg"], max_bytes: 100 };
+    let get = |s: &Sparql, who: &str, sha: &str| {
+        let ctx = Ctx { reads_public: false, ..ctx(s) };
+        match crate::bytes::serve_as(who, &ctx, root.to_str().unwrap(), &op, sha, "/p", "GET", None, None, &mut std::io::empty()) {
+            crate::bytes::Reply::Bytes(code, ..) | crate::bytes::Reply::Json(code, ..) => code,
+        }
+    };
+    // Art uploads through the route: he is its uploader
+    let plain = two_owners(None);
+    let pctx = Ctx { reads_public: false, ..ctx(&plain) };
+    let up = crate::bytes::serve_as("art", &pctx, root.to_str().unwrap(), &op, &sha, "/p", "POST", Some("image/jpeg"), Some(5), &mut &b"label"[..]);
+    assert!(matches!(up, crate::bytes::Reply::Json(201 | 200, ..)), "the upload is stored");
+    assert_eq!(get(&plain, "art", &sha), 200, "its uploader gets it before any row names it");
+    assert_eq!(get(&plain, "jennifer", &sha), 404, "a member with no grant who knows the sha does not");
+    holds_sha_on(&plain, c, "row-jennifer", &sha);
+    assert_eq!(get(&plain, "jennifer", &sha), 404, "nor by writing a row of her own that names it");
+    let shared = two_owners(Some(("Read", &iri(c, "row-art"))));
+    holds_sha(&shared, c, &sha);
+    assert_eq!(get(&shared, "jennifer", &sha), 200, "a friend Art's row is shared with gets it");
+    // a file from before uploaders were kept: its readable row alone opens it
+    crate::bytes::put(&dir, &legacy, "image/jpeg", b"legacy").unwrap();
+    assert_eq!(get(&plain, "art", &legacy), 404, "a legacy sha no row names is served to no one");
+    holds_sha(&plain, c, &legacy);
+    assert_eq!(get(&plain, "art", &legacy), 200, "and its row's owner gets it once a row names it");
+}
+
+/// #5101 reopen AC26 (Wren 17:07, 17:10) — a file stored before uploaders were kept gets one
+/// uploader at start: the owner of the earliest row naming it. A row another member planted later
+/// is counted (named by more than one owner) and never makes them an owner. NEGATIVE PROOF (in
+/// the test): before the backfill, under the legacy rule, that planted row did open the file.
+#[test]
+fn ac26_the_start_up_backfill_gives_old_files_their_earliest_uploader() {
+    let c = any_class();
+    let sha = crate::bytes::sha256_hex(b"old-label");
+    let s = two_owners(None);
+    let at = |row: &str, t: &str| store_engine(&s).update(&format!(
+        "INSERT DATA {{ GRAPH <{g}> {{ <{r}> <{NS}fileSha256> \"{sha}\" ; <{NS}addedAt> \"{t}\"^^<http://www.w3.org/2001/XMLSchema#dateTime> }} }}",
+        g = c.graph, r = iri(c, row))).unwrap();
+    at("row-art", "2026-12-01T10:00:00Z");
+    at("row-jennifer", "2026-12-08T16:00:00Z");
+    assert!(crate::bytes::may_read(&s, "jennifer", &sha, None).unwrap(), "NEGATIVE PROOF: under the legacy rule her planted row opens it");
+    let who = s.owners_of_value(&sha).unwrap();
+    assert_eq!(who.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["art", "jennifer"], "earliest first: {who:?}");
+    let op = crate::model::ByteOpDef { domain: "d", segment: "s", media_types: &["image/jpeg"], max_bytes: 100 };
+    let root = std::env::temp_dir().join(format!("ac26-backfill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join(op.domain).join(op.segment);
+    crate::bytes::put(&dir, &sha, "image/jpeg", b"old-label").unwrap();
+    let ops = std::slice::from_ref(&op);
+    assert_eq!(crate::bytes::backfill_owners_in(&s, root.to_str().unwrap(), ops).unwrap(), (1, 1), "one file given an uploader, named by two owners");
+    assert_eq!(crate::bytes::owners(&dir, &sha).unwrap(), Some(vec!["art".to_string()]), "the earliest row's owner, not the planter");
+    assert!(!crate::bytes::may_read(&s, "jennifer", &sha, Some(&["art".to_string()])).unwrap(), "her planted row opens nothing now");
+    assert_eq!(crate::bytes::backfill_owners_in(&s, root.to_str().unwrap(), ops).unwrap().0, 0, "once: a second start gives none");
+}
