@@ -67,6 +67,46 @@ const OUTCOME: &str = r#"    // #5101 AC7 — a redeem's outcome is the redeem's
     }
 "#;
 
+/// #5101 reopen AC19 (Wren 11:59) — embedded_tests.rs in a product that redeems: the classes the
+/// generated write tests leave out (freely_written) stay covered, each guard by its own test, by
+/// name. A product with no redeem has neither guard, so it gets neither test (never a test that
+/// loops over nothing and passes).
+const REDEEM_TESTS_MARK: &str = "//@@redeem-guard-tests@@\n";
+const REDEEM_TESTS: &str = r#"/// #5101 reopen AC19 — a generic write to the identity class is refused by name and writes nothing.
+#[test]
+fn a_member_cannot_write_the_identity_class() {
+    let store = Sparql::over(Box::new(seeded()));
+    let p = CLASSES.iter().find(|c| c.name == "Principal").expect("a redeem product models its Principal");
+    let (code, out) = write(&ctx(&store), &caller("wren"), "POST", p, None, &json!({ "name": "mal" }).to_string());
+    assert_eq!((code, out["error"].as_str()), (403, Some("identity-class")), "{out}");
+    assert!(store.get(p, "mal").unwrap().is_none(), "a refused write wrote nothing");
+}
+
+/// #5101 reopen AC19 — a generic write setting a redeem's outcome (its status to accepted, with no
+/// bound field, so only that branch can refuse it) is refused by name and writes nothing.
+#[test]
+fn a_member_cannot_set_a_redeem_outcome() {
+    let store = Sparql::over(Box::new(seeded()));
+    for o in crate::model::REDEEM_OPS {
+        let local = |iri: &str| iri.rsplit(['#', '/']).next().unwrap_or("").to_string();
+        let r = CLASSES.iter().find(|c| c.name == o.class).expect("the redeem's class");
+        let mut b: serde_json::Map<String, Value> = serde_json::from_str(&body_for(r, "forged")).unwrap();
+        b.remove(&local(o.binds_field));
+        b.insert(local(o.status_field), json!("accepted"));
+        let (code, out) = write(&ctx(&store), &caller("wren"), "POST", r, None, &Value::Object(b).to_string());
+        assert_eq!((code, out["error"].as_str()), (403, Some("redeem-outcome")), "{out}");
+        assert!(store.get(r, "forged").unwrap().is_none(), "a refused write wrote nothing");
+    }
+}
+
+"#;
+
+/// embedded_tests.rs, with the guard tests in a product that redeems.
+pub fn embedded_rs(redeem: bool) -> String {
+    assert_eq!(EMBEDDED_TESTS.matches(REDEEM_TESTS_MARK).count(), 1, "embedded_tests.rs: the guard-test marker moved");
+    retag(&EMBEDDED_TESTS.replace(REDEEM_TESTS_MARK, if redeem { REDEEM_TESTS } else { "" }), UNPLACED)
+}
+
 /// #5101 AC10 — in a product that redeems invites, a grant opens a row (or a member's whole diary)
 /// only while the grant's own owner owns it: a grant on your own row stops opening it when the row
 /// is deleted and someone else makes one of the same name. The graph branch is unchanged (a note on
@@ -354,7 +394,7 @@ pub fn crate_files_ops(p: &Product, model_version: &str, settings: &[(String, St
     out.insert("src/rules.rs".into(), retag(RULES, domain));
     out.insert("src/checks.rs".into(), retag(CHECKS, domain));
     out.insert("src/requirements_tests.rs".into(), retag(REQUIREMENTS, UNPLACED));
-    out.insert("src/embedded_tests.rs".into(), retag(EMBEDDED_TESTS, UNPLACED));
+    out.insert("src/embedded_tests.rs".into(), embedded_rs(!p.redeem_ops.is_empty()));
     out.insert("src/door_tests.rs".into(), retag(DOOR_TESTS, UNPLACED));
     out.insert("tests/model.rs".into(), retag(MODEL_TEST, UNPLACED));
     out.insert("src/store.rs".into(), store_rs(domain, !p.redeem_ops.is_empty()));

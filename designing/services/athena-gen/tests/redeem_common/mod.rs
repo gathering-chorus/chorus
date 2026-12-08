@@ -650,10 +650,11 @@ pub fn run() -> &'static str {
     OUT.get_or_init(|| generate_and_test("probe", MODEL, PROBE, "redeem_probe_5101", &[]))
 }
 
-/// #5101 AC6 and AC7 NEGATIVE PROOF — the same redeem fixture with both guards switched off.
+/// #5101 AC6 and AC7 NEGATIVE PROOF — the same redeem fixture with both guards switched off. Its
+/// filter also runs the generated guard tests (AC19), each of which must fail here by name.
 pub fn run_guard_off() -> &'static str {
     static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    OUT.get_or_init(|| generate_and_test("guard-off", MODEL, &format!("{IDENTITY_PROBE}{OUTCOME_PROBE}"), "probe_5101_a_member",
+    OUT.get_or_init(|| generate_and_test("guard-off", MODEL, &format!("{IDENTITY_PROBE}{OUTCOME_PROBE}"), "a_member",
         &[("src/main.rs", GUARD, "    let _ = class;\n    false\n}"), ("src/main.rs", OUTCOME_REFUSAL, "let _ = refusal;")]))
 }
 
@@ -666,6 +667,50 @@ pub fn run_no_redeem() -> &'static str {
         assert!(!model.contains("c:servesOperation"), "the control fixture still serves the redeem");
         generate_and_test("no-redeem", &model, &format!("{IDENTITY_PROBE}{SEEN_PROBE}"), "probe_5101_", &[])
     })
+}
+
+/// #5101 reopen AC17 (#5088 run 13) — every test the redeem fixture product generates for itself,
+/// run with no filter: its own embedded and requirements tests against its own guards.
+pub fn run_all_generated() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("all-generated", &all_model(), "", "", &[]))
+}
+
+/// The redeem fixture with one required field on Wine: the generated requirements tests patch
+/// "a required field" of the class they write, and in a redeem product that class is Wine.
+pub fn all_model() -> String {
+    let wine = "wd:WineShape a sh:NodeShape ; sh:targetClass wd:Wine ; c:instancesGraph \"urn:wine:domains:wines\" ;\n";
+    assert_eq!(MODEL.matches(wine).count(), 1, "the fixture's Wine shape moved");
+    MODEL.replace(wine, &format!("{wine}  sh:property [ sh:path wd:vintage ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;\n"))
+}
+
+/// AC16 NEGATIVE PROOF: the landed choice of class put back (any class may be written, so a
+/// guarded one is picked); the grant keeps its owner.
+pub const OLD_CLASS_SWAPS: [(&str, &str, &str); 2] = [
+    ("src/embedded_tests.rs", FREE, "    { let _ = c; true }"),
+    ("src/requirements_tests.rs", FREE, "    { let _ = c; true }"),
+];
+/// AC15 NEGATIVE PROOF: only the test grant's owner taken away; the class choice stays.
+pub const OLD_OWNER_SWAPS: [(&str, &str, &str); 1] = [
+    ("src/embedded_tests.rs", "format!(\" ; <{NS}ownedBy> <{NS}principal-art>\")", "String::new()"),
+];
+/// freely_written's condition as the templates write it
+const FREE: &str = "    crate::model::REDEEM_OPS.is_empty()\n        || (!matches!(c.name, \"Principal\" | \"Permission\") && !crate::model::REDEEM_OPS.iter().any(|o| o.class == c.name))";
+
+pub fn run_all_generated_old_owner() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("all-generated-old-owner", &all_model(), "", "a_read_grant", &OLD_OWNER_SWAPS))
+}
+
+pub fn run_all_generated_old_class() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("all-generated-old-class", &all_model(), "", "", &OLD_CLASS_SWAPS))
+}
+
+/// The tests a cargo test run reports FAILED, by name.
+pub fn failed_in(out: &str) -> Vec<String> {
+    out.lines().filter(|l| l.starts_with("test ") && l.trim_end().ends_with("FAILED"))
+        .filter_map(|l| l.strip_prefix("test ")?.split(" ... ").next().map(str::to_string)).collect()
 }
 
 pub fn passed(name: &str) -> bool {
