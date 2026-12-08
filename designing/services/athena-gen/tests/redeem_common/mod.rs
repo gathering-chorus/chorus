@@ -437,6 +437,13 @@ fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &
     // the werk's workspace), at one stable path per variant so its build stays incremental
     let base = std::env::temp_dir().join("athena-gen-5101-fixtures").join(tag);
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    // Wren 09:35 — keyed on the generator's own source too, so a result from an older generator
+    // never answers for a newer one (a stale green must not hide a real red)
+    let crate_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+    let mut sources: Vec<PathBuf> = ["src", "templates"].iter()
+        .flat_map(|d| std::fs::read_dir(crate_dir.join(d)).into_iter().flatten().flatten().map(|e| e.path())).collect();
+    sources.sort();
+    for f in &sources { (f.to_string_lossy().to_string(), std::fs::read(f).unwrap_or_default()).hash(&mut h); }
     (tag, model, probe, filter, swaps, &gen_stamp, base.to_string_lossy().to_string()).hash(&mut h);
     let key = format!("{tag}-{:016x}", h.finish());
     let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("target")).join("gen-check-5101");
