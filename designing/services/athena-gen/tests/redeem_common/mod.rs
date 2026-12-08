@@ -47,7 +47,7 @@ wd:InviteShape a sh:NodeShape ; sh:targetClass wd:Invite ; c:instancesGraph "urn
   sh:property [ sh:path wd:inviteCode ; sh:maxCount 1 ; sh:pattern "^[0-9a-f]{64}$" ] ;
   sh:property [ sh:path wd:inviteStatus ; sh:maxCount 1 ; sh:in ( "pending" "accepted" "removed" ) ] ;
   sh:property [ sh:path wd:becomes ; sh:maxCount 1 ; sh:class wd:Principal ] ;
-  sh:property [ sh:path wd:shares ; sh:maxCount 1 ; sh:datatype xsd:anyURI ] ;
+  sh:property [ sh:path wd:shares ; sh:datatype xsd:anyURI ] ;
   sh:property [ sh:path wd:ownedBy ; sh:maxCount 1 ; sh:class wd:Principal ] .
 wd:WineShape a sh:NodeShape ; sh:targetClass wd:Wine ; c:instancesGraph "urn:wine:domains:wines" ;
   sh:property [ sh:path rdfs:label ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
@@ -75,6 +75,92 @@ mod redeem_probe_5101 {
         Sparql::over(Box::new(e))
     }
     fn body(name: &str) -> String { json!({ "code": CODE, "name": name }).to_string() }
+    /// #5101 reopen AC21 — the grant a redeem makes for one shared value: permission-<who>-<invite>-<sha256(value)[..8]>
+    fn grant(who: &str, invite: &str, row: &str) -> String {
+        crate::redeem::grant_iri(who, invite, &format!("{NS}{row}"))
+    }
+    /// a second pending invite (code `code`) sharing several rows of the given owners
+    fn multi(s: &Sparql, invite: &str, code: &str, rows: &[&str]) {
+        let ig = class("Invite").graph;
+        let shares: Vec<String> = rows.iter().map(|r| format!("<{NS}shares> \"{NS}{r}\"^^<http://www.w3.org/2001/XMLSchema#anyURI>")).collect();
+        s.redeem_update(&format!("INSERT DATA {{ GRAPH <{ig}> {{ <{NS}invite-{invite}> a <{NS}Invite> ; <{NS}inviteCode> \"{h}\" ; <{NS}inviteStatus> \"pending\" ; {} ; <{NS}ownedBy> <{NS}principal-art> . }} }}",
+            shares.join(" ; "), h = code_hash(code))).unwrap();
+    }
+    fn wine(s: &Sparql, name: &str, owner: &str) {
+        let wg = class("Wine").graph;
+        s.redeem_update(&format!("INSERT DATA {{ GRAPH <{wg}> {{ <{NS}wine-{name}> a <{NS}Wine> ; <{NS}ownedBy> <{NS}principal-{owner}> . }} }}")).unwrap();
+    }
+    fn accesses(s: &Sparql, perm: &str) -> usize {
+        s.rule_hits(&format!("SELECT ?t WHERE {{ GRAPH ?g {{ <{perm}> <{NS}accessTo> ?t }} }}")).unwrap()
+    }
+
+    /// #5101 reopen AC21 — a redeem of an invite sharing two rows makes two grants, one per row,
+    /// each with exactly one accessTo, in the one update: the friend reads both.
+    /// NEGATIVE PROOF: redeem_multi_grant_5101's dropped-grant run (one grant skipped) fails this test.
+    #[test]
+    fn redeem_probe_5101_ac21_each_shared_value_gets_its_own_grant() {
+        let s = store();
+        multi(&s, "i3", "multi-code", &["wine-w1", "wine-w2"]);
+        let (code, out) = redeem_for(&s, op(), SAM, &json!({ "code": "multi-code", "name": "sam" }).to_string(), &|| ());
+        assert_eq!(code, 201, "{out}");
+        let sam = format!("{NS}principal-sam");
+        assert!(s.get_seen_by(class("Wine"), "w1", &sam).unwrap().is_some(), "Sam reads the bottle");
+        assert!(s.get_seen_by(class("Wine"), "w2", &sam).unwrap().is_some(), "and its second shared row");
+        for row in ["wine-w1", "wine-w2"] {
+            assert_eq!(accesses(&s, &grant("sam", "i3", row)), 1, "one grant per row, one accessTo each ({row})");
+        }
+        assert_eq!(permissions(&s), 2, "exactly two grants");
+    }
+
+    /// #5101 reopen AC22 — the grant-owner rule holds per grant: a shared value the inviter does not
+    /// own opens nothing. NEGATIVE PROOF (in the test): the inviter's own row does open.
+    #[test]
+    fn redeem_probe_5101_ac22_a_value_the_inviter_does_not_own_opens_nothing() {
+        let s = store();
+        wine(&s, "jx", "jen");
+        multi(&s, "i4", "own-code", &["wine-w1", "wine-jx"]);
+        let (code, out) = redeem_for(&s, op(), SAM, &json!({ "code": "own-code", "name": "sam" }).to_string(), &|| ());
+        assert_eq!(code, 201, "{out}");
+        let sam = format!("{NS}principal-sam");
+        assert!(s.get_seen_by(class("Wine"), "w1", &sam).unwrap().is_some(), "the inviter's own row opens");
+        assert!(s.get_seen_by(class("Wine"), "jx", &sam).unwrap().is_none(), "Jen's row does not ride along");
+    }
+
+    /// #5101 reopen AC23 — removing the friend revokes every grant of the invite: each named grant
+    /// deleted by the inviter through the generic route, the friend reads neither row.
+    /// NEGATIVE PROOF (in the test): with only the first grant deleted, the second row still opens.
+    #[test]
+    fn redeem_probe_5101_ac23_removing_revokes_every_grant() {
+        let s = store();
+        multi(&s, "i5", "rm-code", &["wine-w1", "wine-w2"]);
+        assert_eq!(redeem_for(&s, op(), SAM, &json!({ "code": "rm-code", "name": "sam" }).to_string(), &|| ()).0, 201);
+        let sam = format!("{NS}principal-sam");
+        let p = class("Permission");
+        let del = |row: &str| {
+            let n = grant("sam", "i5", row).trim_start_matches(&format!("{NS}permission-")).to_string();
+            crate::write(&ctx(&s), &caller("art"), "DELETE", p, Some(&n), "").0
+        };
+        assert_eq!(del("wine-w1"), 200, "the inviter deletes the first grant by its name");
+        assert!(s.get_seen_by(class("Wine"), "w2", &sam).unwrap().is_some(), "NEGATIVE PROOF: one grant left still opens its row");
+        assert_eq!(del("wine-w2"), 200);
+        assert!(s.get_seen_by(class("Wine"), "w1", &sam).unwrap().is_none() && s.get_seen_by(class("Wine"), "w2", &sam).unwrap().is_none(), "Sam reads neither");
+    }
+
+    /// #5101 reopen AC24 — all or none: a grant planted for ANY one value of a multi-value invite
+    /// makes the redeem write nothing and answer 409 name-taken (no Principal, no grant, invite pending).
+    #[test]
+    fn redeem_probe_5101_ac24_a_planted_grant_for_any_value_writes_nothing() {
+        let s = store();
+        multi(&s, "i6", "plant-code", &["wine-w1", "wine-w2"]);
+        let pg = class("Permission").graph;
+        s.redeem_update(&format!("INSERT DATA {{ GRAPH <{pg}> {{ <{}> a <{NS}Permission> ; <{NS}agent> <{NS}principal-art> ; <{NS}ownedBy> <{NS}principal-art> . }} }}",
+            grant("sam", "i6", "wine-w2"))).unwrap();
+        let (before_p, before_g) = (principals(&s), permissions(&s));
+        let (code, out) = redeem_for(&s, op(), SAM, &json!({ "code": "plant-code", "name": "sam" }).to_string(), &|| ());
+        assert_eq!((code, out["title"].as_str()), (409, Some("name-taken")), "{out}");
+        assert_eq!((principals(&s), permissions(&s)), (before_p, before_g), "nothing written");
+        assert_eq!(s.get(class("Invite"), "i6").unwrap().unwrap()["inviteStatus"], json!("pending"));
+    }
     fn principals(s: &Sparql) -> usize {
         s.rule_hits(&format!("SELECT ?p WHERE {{ GRAPH ?g {{ ?p a <{NS}Principal> }} }}")).unwrap()
     }
@@ -252,20 +338,21 @@ mod redeem_probe_5101 {
     }
 
     /// #5101 AC8 — the redeem's one update needs the new Principal and its grant row absent. A
-    /// member's planted permission-eve-i1 makes a stranger's redeem as "eve" write nothing and
+    /// member's planted permission-eve-i1-<h> (AC21's per-value name) makes a stranger's redeem as "eve" write nothing and
     /// answer 409 name-taken, the planted row unchanged, the invite still pending. Two redeems of
     /// two invites with one name at the same moment: exactly one Principal, one wins.
     #[test]
     fn redeem_probe_5101_ac8_a_planted_grant_or_a_name_race_writes_nothing() {
         let s = store();
         let pg = class("Permission").graph;
-        s.redeem_update(&format!("INSERT DATA {{ GRAPH <{pg}> {{ <{NS}permission-eve-i1> a <{NS}Permission> ; \
+        let planted = grant("eve", "i1", "wine-w1");
+        s.redeem_update(&format!("INSERT DATA {{ GRAPH <{pg}> {{ <{planted}> a <{NS}Permission> ; \
             <{NS}agent> <{NS}principal-art> ; <{NS}accessTo> \"{NS}wine-w2\"^^<http://www.w3.org/2001/XMLSchema#anyURI> ; <{NS}ownedBy> <{NS}principal-art> . }} }}")).unwrap();
         let before = permissions(&s);
         let (code, out) = redeem_for(&s, op(), "https://id.example/eve#me", &body("eve"), &|| ());
         assert_eq!((code, out["title"].as_str()), (409, Some("name-taken")), "{out}");
         assert_eq!(permissions(&s), before, "nothing merged into the planted grant");
-        assert_eq!(s.rule_hits(&format!("SELECT ?a WHERE {{ GRAPH ?g {{ <{NS}permission-eve-i1> <{NS}agent> ?a }} }}")).unwrap(), 1, "the planted row still names one agent");
+        assert_eq!(s.rule_hits(&format!("SELECT ?a WHERE {{ GRAPH ?g {{ <{planted}> <{NS}agent> ?a }} }}")).unwrap(), 1, "the planted row still names one agent");
         assert_eq!(s.get(class("Invite"), "i1").unwrap().unwrap()["inviteStatus"], json!("pending"), "the invite is still usable");
         // the race: a second pending invite, then both redeemed as "zed" at once
         let ig = class("Invite").graph;
@@ -739,6 +826,33 @@ pub fn fails_by_name(out: &str, tests: &[&str], what: &str) {
 pub fn failed_in(out: &str) -> Vec<String> {
     out.lines().filter(|l| l.starts_with("test ") && l.trim_end().ends_with("FAILED"))
         .filter_map(|l| l.strip_prefix("test ")?.split(" ... ").next().map(str::to_string)).collect()
+}
+
+/// #5101 reopen AC22 NEGATIVE PROOF — the grant-owner rule taken out of the generated store's
+/// visibility filter (today's filter put back): Jen's row rides along, ac22 fails by name.
+pub const OWNER_OFF: (&str, &str, &str) = ("src/store.rs",
+    "FILTER( ((BOUND(?own) && BOUND(?pown) && ?pown = ?own && (STR(?t) = STR(?s) || STR(?t) = STR(?own))) || STR(?t) = \\\"{graph}\\\")",
+    "FILTER( (STR(?t) = STR(?s) || (BOUND(?own) && STR(?t) = STR(?own)) || STR(?t) = \\\"{graph}\\\")");
+pub fn run_owner_off() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("owner-off", MODEL, PROBE, "redeem_probe_5101_ac22", &[OWNER_OFF]))
+}
+
+/// #5101 reopen AC24 NEGATIVE PROOF — all-or-none made per value (each value checks only its own
+/// grant): a grant planted for one value lets the other be written, ac24 fails by name.
+pub const PER_VALUE: (&str, &str, &str) = ("src/redeem.rs", "BIND({grant_t2} AS ?p2_)", "BIND({grant_t} AS ?p2_)");
+pub fn run_per_value() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("per-value", MODEL, PROBE, "redeem_probe_5101_ac24", &[PER_VALUE]))
+}
+
+/// #5101 reopen AC21 NEGATIVE PROOF — the same probe with the update granting only the smallest
+/// shared value (one grant dropped): the two-row test fails.
+pub const DROP_ONE: (&str, &str, &str) = ("src/redeem.rs", "BIND({grant_t} AS ?perm_) \\",
+    "BIND({grant_t} AS ?perm_) FILTER NOT EXISTS {{ GRAPH <{g}> {{ ?i <{grants}> ?tx_ FILTER(STR(?tx_) < STR(?t)) }} }} \\");
+pub fn run_dropped_grant() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("dropped-grant", MODEL, PROBE, "redeem_probe_5101_ac21", &[DROP_ONE]))
 }
 
 pub fn passed(name: &str) -> bool {
