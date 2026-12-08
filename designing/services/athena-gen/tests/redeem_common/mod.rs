@@ -615,7 +615,9 @@ fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &
         if waited > 1800 { let _ = std::fs::remove_dir(&lock); }
     }
     if let Ok(o) = std::fs::read_to_string(&out_file) { let _ = std::fs::remove_dir(&lock); return o; }
-    let _ = std::fs::remove_dir_all(base.join("designing"));
+    // run 7: a generated crate left from another variant or generator makes generate refuse ("the
+    // model no longer serves …"); start each from nothing (the build folder keeps deps warm)
+    let _ = std::fs::remove_dir_all(&base);
     let ont = base.join("designing/ontology");
     std::fs::create_dir_all(&ont).unwrap();
     std::fs::write(ont.join("m.ttl"), model).unwrap();
