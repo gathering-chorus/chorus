@@ -707,6 +707,34 @@ pub fn run_all_generated_old_class() -> &'static str {
     OUT.get_or_init(|| generate_and_test("all-generated-old-class", &all_model(), "", "", &OLD_CLASS_SWAPS))
 }
 
+/// #5101 reopen — the generated tests each AC names (AC15 grant, AC16 write, AC19 guard).
+pub const GRANT_TESTS: [&str; 2] = ["a_read_grant_on_one_row_opens_that_row", "a_read_grant_on_a_member_opens_everything_they_own"];
+pub const WRITE_TESTS: [&str; 3] = ["create_then_read_back_on_the_embedded_store", "backup_and_restore_drill_keeps_every_row", "req1_patch_changes_named_fields_only_and_null_removes_one"];
+pub const GUARD_TESTS: [&str; 2] = ["a_member_cannot_write_the_identity_class", "a_member_cannot_set_a_redeem_outcome"];
+
+/// A run must have built and run its tests, so a compile failure is never read as "the test
+/// passed" (review 12:09).
+pub fn ran(out: &str) -> &str {
+    assert!(out.contains("test result:"), "the generated tests did not run:\n{out}");
+    out
+}
+
+/// Each named test passed in the all-tests run of the redeem fixture product (AC17's run).
+pub fn pass_in_all(tests: &[&str]) {
+    let out = ran(run_all_generated());
+    for t in tests {
+        assert!(passed_in(out, t), "{t} did not run and pass:\n{out}");
+    }
+}
+
+/// Each named test FAILED in `out` (a NEGATIVE PROOF run).
+pub fn fails_by_name(out: &str, tests: &[&str], what: &str) {
+    let failed = failed_in(ran(out));
+    for t in tests {
+        assert!(failed.iter().any(|f| f.ends_with(t)), "{t} passed with {what} (failed: {failed:?}):\n{out}");
+    }
+}
+
 /// The tests a cargo test run reports FAILED, by name.
 pub fn failed_in(out: &str) -> Vec<String> {
     out.lines().filter(|l| l.starts_with("test ") && l.trim_end().ends_with("FAILED"))
