@@ -364,6 +364,27 @@ impl OidcVerifier {
     /// public key, then iss / aud / exp / allow-set. Every claim is untrusted
     /// until the signature verifies.
     pub fn verify(&self, token: &str, now_secs: u64) -> Result<Claims, AuthError> {
+        self.verify_checked(token, now_secs, true)
+    }
+
+    /// #5101 — a token fully verified (signature, issuer, audience, expiry) whose WebID need not
+    /// be a Principal yet: the one caller this fits is an invite's redeem, which is what MAKES
+    /// the Principal. Returns the WebID. Every other route verifies with the allow-set.
+    pub fn verify_unlisted(&self, token: &str, now_secs: u64) -> Result<String, AuthError> {
+        self.verify_checked(token, now_secs, false).map(|c| c.web_id)
+    }
+
+    /// #5101 — forget the cached membership, roles, scopes and principal names, so the next
+    /// call re-reads them: a Principal a redeem just created is let in on its next request,
+    /// not after ALLOW_TTL_SECS.
+    pub fn refresh_membership(&self) {
+        { let mut a = self.allow.lock().unwrap_or_else(|e| e.into_inner()); a.fetched_at = 0; a.last_attempt = 0; }
+        { let mut r = self.roles.lock().unwrap_or_else(|e| e.into_inner()); r.fetched_at = 0; r.last_attempt = 0; }
+        { let mut s = self.scopes.lock().unwrap_or_else(|e| e.into_inner()); s.fetched_at = 0; s.last_attempt = 0; }
+        { let mut p = self.principals.lock().unwrap_or_else(|e| e.into_inner()); p.fetched_at = 0; p.last_attempt = 0; }
+    }
+
+    fn verify_checked(&self, token: &str, now_secs: u64, check_allow: bool) -> Result<Claims, AuthError> {
         let token = token.trim();
         if token.is_empty() {
             return Err(AuthError::Missing);
@@ -455,7 +476,7 @@ impl OidcVerifier {
         let web_id = auth::json_string(payload, "webid")
             .or_else(|| auth::json_string(payload, "webId"))
             .ok_or(AuthError::Malformed)?;
-        if !self.allowed(&web_id, now_secs) {
+        if check_allow && !self.allowed(&web_id, now_secs) {
             return Err(AuthError::WebIdNotAllowed);
         }
 
@@ -1221,6 +1242,48 @@ mod tests {
             &["/schema/domain".to_string()],
         );
         assert_eq!(r.map(|(c, _)| c), Some(403), "authenticated-but-not-permitted is 403");
+    }
+
+    /// #5101 — an invite's redeem: a valid token whose WebID is not a Principal yet is verified
+    /// by verify_unlisted, while verify (every other route) still refuses it.
+    /// NEGATIVE PROOF: verify_unlisted still refuses a forged signature, a foreign issuer and an
+    /// expired token; the allow-set is the only check it skips.
+    #[test]
+    fn verify_unlisted_skips_only_the_allow_set_5101() {
+        let v = OidcVerifier::new(ISSUER, || Some(vec![silas_webid()]), || Some(roles()), || Some(vec![]), {
+            let jwks = jwks_json(&css_key(), KID);
+            move || Some(jwks.clone())
+        });
+        v.warm_allow(NOW);
+        assert_eq!(v.verify(&token_valid(), NOW), Err(AuthError::WebIdNotAllowed), "a normal route refuses the stranger");
+        assert_eq!(v.verify_unlisted(&token_valid(), NOW), Ok(wren_webid()), "redeem verifies them");
+        let foreign = mint_es256(&css_key(), KID, &payload("https://elsewhere.example/", "chorus", &wren_webid(), NOW + 3600));
+        assert_eq!(v.verify_unlisted(&foreign, NOW), Err(AuthError::IssuerMismatch));
+        let expired = mint_es256(&css_key(), KID, &payload(ISSUER, "chorus", &wren_webid(), NOW - 1));
+        assert_eq!(v.verify_unlisted(&expired, NOW), Err(AuthError::Expired));
+        // a signature from one token over another token's payload: the claims were swapped
+        let (good, other) = (token_valid(), mint_es256(&css_key(), KID, &payload(ISSUER, "chorus", &silas_webid(), NOW + 3600)));
+        let g: Vec<&str> = good.split('.').collect();
+        let o: Vec<&str> = other.split('.').collect();
+        let forged = format!("{}.{}.{}", g[0], o[1], g[2]);
+        assert_eq!(v.verify_unlisted(&forged, NOW), Err(AuthError::BadSignature), "a forged signature is refused");
+    }
+
+    /// #5101 — refresh_membership: a Principal added to the model is let in on the next call,
+    /// not after ALLOW_TTL_SECS. NEGATIVE PROOF: without the refresh, the cached set still refuses.
+    #[test]
+    fn refresh_membership_lets_a_new_principal_in_at_once_5101() {
+        let members = std::sync::Arc::new(std::sync::Mutex::new(vec![silas_webid()]));
+        let m = members.clone();
+        let v = OidcVerifier::new(ISSUER, move || Some(m.lock().unwrap().clone()), || Some(roles()), || Some(vec![]), {
+            let jwks = jwks_json(&css_key(), KID);
+            move || Some(jwks.clone())
+        });
+        v.warm_allow(NOW);
+        members.lock().unwrap().push(wren_webid());
+        assert_eq!(v.verify(&token_valid(), NOW + 1), Err(AuthError::WebIdNotAllowed), "cached: still refused");
+        v.refresh_membership();
+        assert!(v.verify(&token_valid(), NOW + 2).is_ok(), "refreshed: let in");
     }
 
     // case 11 (unit half) — revocation-drill: dropping the Principal from the

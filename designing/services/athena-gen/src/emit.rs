@@ -15,6 +15,7 @@ const SPINE_TESTS: &str = include_str!("../templates/spine_tests.rs");
 const SETTINGS: &str = include_str!("../templates/settings.rs");
 const AUTH: &str = include_str!("../templates/auth.rs");
 const BYTES: &str = include_str!("../templates/bytes.rs");
+const REDEEM: &str = include_str!("../templates/redeem.rs");
 const STATIC_FILES: &str = include_str!("../templates/static_files.rs");
 const REQLOG: &str = include_str!("../templates/reqlog.rs");
 const RULES: &str = include_str!("../templates/rules.rs");
@@ -210,6 +211,13 @@ pub fn model_rs(p: &Product, model_version: &str, settings: &[(String, String)])
             lit(&o.domain), lit(&o.segment), types.join(", "), o.max_bytes));
     }
     s.push_str("];\n");
+    // #5101 — the redeem operations: (domain, segment, class, graph, the four field IRIs)
+    s.push_str("\n/// #5101 — a redeem operation: POST <route>/check and <route>/redeem, the code in the body.\npub struct RedeemOpDef {\n    pub domain: &'static str,\n    pub segment: &'static str,\n    pub class: &'static str,\n    pub graph: &'static str,\n    pub code_field: &'static str,\n    pub status_field: &'static str,\n    pub binds_field: &'static str,\n    pub grants_field: &'static str,\n}\n\npub const REDEEM_OPS: &[RedeemOpDef] = &[\n");
+    for o in &p.redeem_ops {
+        s.push_str(&format!("    RedeemOpDef {{ domain: {}, segment: {}, class: {}, graph: {}, code_field: {}, status_field: {}, binds_field: {}, grants_field: {} }},\n",
+            lit(&o.domain), lit(&o.segment), lit(&o.class), lit(&o.graph), lit(&o.code_field), lit(&o.status_field), lit(&o.binds_field), lit(&o.grants_field)));
+    }
+    s.push_str("];\n");
     s
 }
 
@@ -273,6 +281,7 @@ pub fn crate_files_ops(p: &Product, model_version: &str, settings: &[(String, St
     out.insert("Cargo.toml".into(), cargo_toml(p, oidc));
     out.insert("src/auth.rs".into(), retag(AUTH, domain));
     out.insert("src/bytes.rs".into(), retag(BYTES, bytes_domain(p)));
+    out.insert("src/redeem.rs".into(), retag(REDEEM, UNPLACED));
     out.insert("src/static_files.rs".into(), retag(STATIC_FILES, UNPLACED));
     out.insert("src/reqlog.rs".into(), retag(REQLOG, UNPLACED));
     out.insert("src/main.rs".into(), main_rs(domain, false));

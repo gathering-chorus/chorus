@@ -46,6 +46,11 @@ pub trait RowStore: Send + Sync {
     fn rule_hits(&self, _select: &str) -> Result<usize, String> {
         Err("this store cannot check the model's sh:sparql rules".into())
     }
+    /// #5101 — one conditional SPARQL update (an invite's redeem), run as one write. A store
+    /// that cannot run a conditional update refuses: a redeem is never split into steps.
+    fn redeem_update(&self, _update: &str) -> Result<(), String> {
+        Err("this store cannot run a conditional update, so it cannot redeem".into())
+    }
 }
 
 /// #4744 — one filter for every collection: each `eq` field holds the value (a literal
@@ -676,6 +681,13 @@ impl RowStore for Sparql {
 
     fn rule_hits(&self, select: &str) -> Result<usize, String> {
         self.engine.select_union(select)
+    }
+
+    fn redeem_update(&self, update: &str) -> Result<(), String> {
+        if self.engine.as_door().is_some() {
+            return Err("a door-backed store has no conditional update; a redeem is refused here".into());
+        }
+        self.engine.update(update)
     }
 
     fn delete(&self, graph: &str, subject: &str) -> Result<(), String> {
