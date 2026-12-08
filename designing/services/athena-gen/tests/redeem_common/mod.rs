@@ -5,7 +5,7 @@
 //! sparql_rule_5065 pattern). The probe names one test per AC; each AC's test file asserts its
 //! own probe passed. One generate-and-run per test process.
 #![allow(dead_code)]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 pub const MODEL: &str = r#"
@@ -205,38 +205,473 @@ mod redeem_probe_5101 {
         assert!(crate::redeem::find(&format!("{base}/redeem/{CODE}")).is_none(), "a code in the path is never a redeem route");
         assert!(crate::redeem::find(&format!("{base}/{CODE}")).is_none());
     }
+
+    /// #5101 AC6 — in a product that redeems invites, no generic write touches a Principal: POST,
+    /// PUT, PATCH and DELETE are each refused before anything is written, and leave the store as
+    /// it was. Control in the same store: a Wine POST by the same member is made.
+    #[test]
+    fn redeem_probe_5101_ac6_no_generic_write_touches_a_principal() {
+        let s = store();
+        let p = class("Principal");
+        let before = principals(&s);
+        let body = json!({ "name": "mal", "webId": "https://id.example/mal#me" }).to_string();
+        for (m, n) in [("POST", None), ("PUT", Some("art")), ("PATCH", Some("art")), ("DELETE", Some("art"))] {
+            let (code, out) = crate::write(&ctx(&s), &caller("art"), m, p, n, &body);
+            assert_eq!((code, out["error"].as_str()), (403, Some("identity-class")), "{m}: {out}");
+        }
+        assert_eq!(principals(&s), before, "no Principal was added or removed");
+        assert_eq!(s.get(p, "art").unwrap().unwrap()["webId"], json!("https://id.example/art#me"), "art's row is untouched");
+        let (code, out) = crate::write(&ctx(&s), &caller("art"), "POST", class("Wine"), None, &json!({ "name": "w9" }).to_string());
+        assert_eq!(code, 201, "control: a member still writes an ordinary row: {out}");
+    }
+
+    /// #5101 AC7 — generic routes never set a redeem's outcome, refused before any write: an
+    /// invite POSTed accepted, PATCH pending to accepted, becomes set by POST or PATCH, PATCH back
+    /// to pending once used, and PUT of a used invite. Allowed: PATCH a used invite to removed.
+    #[test]
+    fn redeem_probe_5101_ac7_generic_routes_never_set_the_outcome() {
+        let s = store();
+        let i = class("Invite");
+        let refused = |m: &str, n: Option<&str>, b: Value| {
+            let (code, out) = crate::write(&ctx(&s), &caller("art"), m, i, n, &b.to_string());
+            assert_eq!((code, out["error"].as_str()), (403, Some("redeem-outcome")), "{m} {b}: {out}");
+        };
+        refused("POST", None, json!({ "name": "i2", "inviteStatus": "accepted" }));
+        refused("POST", None, json!({ "name": "i3", "becomes": "principal-art" }));
+        refused("PATCH", Some("i1"), json!({ "inviteStatus": "accepted" }));
+        refused("PATCH", Some("i1"), json!({ "becomes": "principal-art" }));
+        assert_eq!(s.get(i, "i1").unwrap().unwrap()["inviteStatus"], json!("pending"), "i1 is untouched");
+        assert!(s.get(i, "i2").unwrap().is_none() && s.get(i, "i3").unwrap().is_none(), "no refused row was written");
+        let (code, out) = redeem_for(&s, op(), SAM, &body("sam"), &|| ());
+        assert_eq!(code, 201, "{out}");
+        refused("PATCH", Some("i1"), json!({ "inviteStatus": "pending" }));
+        refused("PUT", Some("i1"), json!({ "inviteStatus": "removed" }));
+        let (code, out) = crate::write(&ctx(&s), &caller("art"), "PATCH", i, Some("i1"), &json!({ "inviteStatus": "removed" }).to_string());
+        assert_eq!(code, 200, "a used invite may be removed: {out}");
+        assert_eq!(s.get(i, "i1").unwrap().unwrap()["becomes"], json!("principal-sam"), "removing keeps who it became");
+    }
+
+    /// #5101 AC8 — the redeem's one update needs the new Principal and its grant row absent. A
+    /// member's planted permission-eve-i1 makes a stranger's redeem as "eve" write nothing and
+    /// answer 409 name-taken, the planted row unchanged, the invite still pending. Two redeems of
+    /// two invites with one name at the same moment: exactly one Principal, one wins.
+    #[test]
+    fn redeem_probe_5101_ac8_a_planted_grant_or_a_name_race_writes_nothing() {
+        let s = store();
+        let pg = class("Permission").graph;
+        s.redeem_update(&format!("INSERT DATA {{ GRAPH <{pg}> {{ <{NS}permission-eve-i1> a <{NS}Permission> ; \
+            <{NS}agent> <{NS}principal-art> ; <{NS}accessTo> \"{NS}wine-w2\"^^<http://www.w3.org/2001/XMLSchema#anyURI> ; <{NS}ownedBy> <{NS}principal-art> . }} }}")).unwrap();
+        let before = permissions(&s);
+        let (code, out) = redeem_for(&s, op(), "https://id.example/eve#me", &body("eve"), &|| ());
+        assert_eq!((code, out["title"].as_str()), (409, Some("name-taken")), "{out}");
+        assert_eq!(permissions(&s), before, "nothing merged into the planted grant");
+        assert_eq!(s.rule_hits(&format!("SELECT ?a WHERE {{ GRAPH ?g {{ <{NS}permission-eve-i1> <{NS}agent> ?a }} }}")).unwrap(), 1, "the planted row still names one agent");
+        assert_eq!(s.get(class("Invite"), "i1").unwrap().unwrap()["inviteStatus"], json!("pending"), "the invite is still usable");
+        // the race: a second pending invite, then both redeemed as "zed" at once
+        let ig = class("Invite").graph;
+        s.redeem_update(&format!("INSERT DATA {{ GRAPH <{ig}> {{ <{NS}invite-i2> a <{NS}Invite> ; <{NS}inviteCode> \"{h}\" ; <{NS}inviteStatus> \"pending\" ; \
+            <{NS}shares> \"{NS}wine-w2\"^^<http://www.w3.org/2001/XMLSchema#anyURI> ; <{NS}ownedBy> <{NS}principal-art> . }} }}", h = code_hash("second-code"))).unwrap();
+        let b2 = json!({ "code": "second-code", "name": "zed" }).to_string();
+        let (x, y) = std::thread::scope(|t| {
+            let x = t.spawn(|| redeem_for(&s, op(), "https://id.example/zed1#me", &body("zed"), &|| ()).0);
+            let y = t.spawn(|| redeem_for(&s, op(), "https://id.example/zed2#me", &b2, &|| ()).0);
+            (x.join().unwrap(), y.join().unwrap())
+        });
+        let mut codes = [x, y]; codes.sort();
+        assert_eq!(codes, [201, 409], "exactly one redeem wins the name");
+        assert_eq!(s.rule_hits(&format!("SELECT ?w WHERE {{ GRAPH ?g {{ <{NS}principal-zed> <{NS}webId> ?w }} }}")).unwrap(), 1, "principal-zed holds one WebID");
+    }
+
+    /// #5101 AC9 — an existing member who redeems gets the invite's Read on their existing
+    /// Principal: no second Principal for their WebID, whatever name the page sends.
+    /// NEGATIVE PROOF: before the redeem Jen does not see w1; after it her WebID still maps to
+    /// exactly one Principal (principal-jen), the invite names her, and she sees w1.
+    #[test]
+    fn redeem_probe_5101_ac9_an_existing_member_is_granted_not_duplicated() {
+        let s = store();
+        let ag = class("Principal").graph;
+        s.redeem_update(&format!("INSERT DATA {{ GRAPH <{ag}> {{ <{NS}principal-jen> a <{NS}Principal> ; <{NS}webId> \"https://id.example/jen#me\"^^<http://www.w3.org/2001/XMLSchema#anyURI> . }} }}")).unwrap();
+        let jen = format!("{NS}principal-jen");
+        assert!(s.get_seen_by(class("Wine"), "w1", &jen).unwrap().is_none(), "nothing before the redeem");
+        let before = principals(&s);
+        let (code, out) = redeem_for(&s, op(), "https://id.example/jen#me", &body("household-2"), &|| ());
+        assert_eq!(code, 201, "{out}");
+        assert_eq!(out["principal"], json!("principal-jen"), "{out}");
+        assert_eq!(principals(&s), before, "no second Principal");
+        assert_eq!(s.rule_hits(&format!("SELECT ?p WHERE {{ GRAPH ?g {{ ?p <{NS}webId> ?w FILTER(STR(?w) = \"https://id.example/jen#me\") }} }}")).unwrap(), 1, "her WebID maps to one Principal");
+        assert_eq!(s.get(class("Invite"), "i1").unwrap().unwrap()["becomes"], json!("principal-jen"));
+        assert!(s.get_seen_by(class("Wine"), "w1", &jen).unwrap().is_some(), "she sees the shared wine");
+    }
+
+    /// Wren 10:18 — two races the update itself must decide, made certain by a barrier before the
+    /// one update (both redeems finish every read first). (1) One code, one name, two WebIDs: one
+    /// 201, the loser 409, principal-dup holds one WebID. (2) One WebID, two invites, two names: one
+    /// Principal for that WebID. NEGATIVE PROOF: the same races on a redeem.rs with the webId checks
+    /// removed show the old bugs (race_mutant_5101, tests/redeem_races_5101.rs).
+    #[test]
+    fn redeem_probe_5101_ac8_ac9_races_are_decided_in_the_update() {
+        let (codes, s) = race_same_code();
+        assert_eq!(codes, [201, 409], "one wins; the loser of one code and one name is refused");
+        assert_eq!(s.inner.rule_hits(&format!("SELECT ?w WHERE {{ GRAPH ?g {{ <{NS}principal-dup> <{NS}webId> ?w }} }}")).unwrap(), 1);
+        assert_eq!(race_one_webid(), 1, "one WebID, one Principal");
+    }
+
+    /// A store whose redeem_update waits at a two-party barrier, so two racing redeems both finish
+    /// every read before either writes (the interleaving a race can take, made certain).
+    struct Gated { inner: Sparql, gate: std::sync::Barrier }
+    impl RowStore for Gated {
+        fn list(&self, c: &ClassDef, l: usize, o: usize) -> Result<(Vec<Row>, usize), String> { self.inner.list(c, l, o) }
+        fn get(&self, c: &ClassDef, n: &str) -> Result<Option<Row>, String> { self.inner.get(c, n) }
+        fn exists(&self, i: &str) -> Result<bool, String> { self.inner.exists(i) }
+        fn version_count(&self, r: &str) -> Result<usize, String> { self.inner.version_count(r) }
+        fn write(&self, g: &str, s: &str, t: Option<&str>, f: &[(String, Vec<Cell>)], w: bool) -> Result<(), String> { self.inner.write(g, s, t, f, w) }
+        fn delete(&self, g: &str, s: &str) -> Result<(), String> { self.inner.delete(g, s) }
+        fn list_seen_by(&self, c: &ClassDef, l: usize, o: usize, v: &str) -> Result<(Vec<Row>, usize), String> { self.inner.list_seen_by(c, l, o, v) }
+        fn get_seen_by(&self, c: &ClassDef, n: &str, v: &str) -> Result<Option<Row>, String> { self.inner.get_seen_by(c, n, v) }
+        fn list_where(&self, c: &ClassDef, l: usize, o: usize, v: Option<&str>, w: &crate::store::Where) -> Result<(Vec<Row>, usize), String> { self.inner.list_where(c, l, o, v, w) }
+        fn subject_of(&self, c: &ClassDef, n: &str) -> Result<String, String> { self.inner.subject_of(c, n) }
+        fn rule_hits(&self, q: &str) -> Result<usize, String> { self.inner.rule_hits(q) }
+        fn redeem_update(&self, u: &str) -> Result<(), String> { self.gate.wait(); self.inner.redeem_update(u) }
+    }
+    const RACE_CODE: &str = "Tz7-forwarded-link-code";
+    fn race_store() -> Gated {
+        let e = Embedded::memory();
+        let ig = CLASSES.iter().find(|c| c.name == "Invite").unwrap().graph;
+        let h1: String = crate::redeem::code_hash(RACE_CODE);
+        let h2: String = crate::redeem::code_hash("second-code");
+        e.update(&format!("INSERT DATA {{ GRAPH <{ig}> {{ <{NS}principal-art> a <{NS}Principal> ; <{NS}webId> \"https://id.example/art#me\" . \
+            <{NS}invite-i1> a <{NS}Invite> ; <{NS}inviteCode> \"{h1}\" ; <{NS}inviteStatus> \"pending\" ; \
+            <{NS}shares> \"{NS}wine-w1\"^^<http://www.w3.org/2001/XMLSchema#anyURI> ; <{NS}ownedBy> <{NS}principal-art> . \
+            <{NS}invite-i2> a <{NS}Invite> ; <{NS}inviteCode> \"{h2}\" ; <{NS}inviteStatus> \"pending\" ; \
+            <{NS}shares> \"{NS}wine-w1\"^^<http://www.w3.org/2001/XMLSchema#anyURI> ; <{NS}ownedBy> <{NS}principal-art> . }} }}")).unwrap();
+        Gated { inner: Sparql::over(Box::new(e)), gate: std::sync::Barrier::new(2) }
+    }
+    fn race_op() -> &'static crate::model::RedeemOpDef { &crate::model::REDEEM_OPS[0] }
+    /// one code, one name ("dup"), two WebIDs at once → the two codes, sorted
+    fn race_same_code() -> ([u16; 2], Gated) {
+        let s = race_store();
+        let b = json!({ "code": RACE_CODE, "name": "dup" }).to_string();
+        let c = std::thread::scope(|t| {
+            let x = t.spawn(|| crate::redeem::redeem_for(&s, race_op(), "https://id.example/d1#me", &b, &|| ()).0);
+            let y = t.spawn(|| crate::redeem::redeem_for(&s, race_op(), "https://id.example/d2#me", &b, &|| ()).0);
+            let mut c = [x.join().unwrap(), y.join().unwrap()]; c.sort(); c
+        });
+        (c, s)
+    }
+    /// one WebID, two invites, two names at once → how many Principals hold that WebID
+    fn race_one_webid() -> usize {
+        let s = race_store();
+        let (b1, b2) = (json!({ "code": RACE_CODE, "name": "one1" }).to_string(), json!({ "code": "second-code", "name": "one2" }).to_string());
+        std::thread::scope(|t| {
+            let x = t.spawn(|| crate::redeem::redeem_for(&s, race_op(), "https://id.example/one#me", &b1, &|| ()).0);
+            let y = t.spawn(|| crate::redeem::redeem_for(&s, race_op(), "https://id.example/one#me", &b2, &|| ()).0);
+            (x.join().unwrap(), y.join().unwrap())
+        });
+        s.inner.rule_hits(&format!("SELECT ?p WHERE {{ GRAPH ?g {{ ?p <{NS}webId> ?w FILTER(STR(?w) = \"https://id.example/one#me\") }} }}")).unwrap()
+    }
+
+    /// #5101 AC10 — a grant opens a row only while the grant's owner owns it. Art grants Jen his
+    /// wine w9; w9 is deleted and Bob makes a wine of the same name: Jen's grant opens nothing.
+    /// NEGATIVE PROOF: before the delete the same grant opens w9 for Jen.
+    #[test]
+    fn redeem_probe_5101_ac10_a_grant_opens_only_what_its_owner_still_owns() {
+        let s = store();
+        let (wg, pg) = (class("Wine").graph, class("Permission").graph);
+        s.redeem_update(&format!("INSERT DATA {{ GRAPH <{wg}> {{ <{NS}wine-w9> a <{NS}Wine> ; <{NS}ownedBy> <{NS}principal-art> . }} \
+            GRAPH <{pg}> {{ <{NS}permission-g9> a <{NS}Permission> ; <{NS}agent> <{NS}principal-jen> ; \
+              <{NS}accessTo> \"{NS}wine-w9\"^^<http://www.w3.org/2001/XMLSchema#anyURI> ; <{NS}mode> <http://www.w3.org/ns/auth/acl#Read> ; <{NS}ownedBy> <{NS}principal-art> . }} }}")).unwrap();
+        let jen = format!("{NS}principal-jen");
+        assert!(s.get_seen_by(class("Wine"), "w9", &jen).unwrap().is_some(), "the grant opens Art's w9");
+        s.redeem_update(&format!("DELETE WHERE {{ GRAPH <{wg}> {{ <{NS}wine-w9> ?p ?o }} }}")).unwrap();
+        s.redeem_update(&format!("INSERT DATA {{ GRAPH <{wg}> {{ <{NS}wine-w9> a <{NS}Wine> ; <{NS}ownedBy> <{NS}principal-bob> . }} }}")).unwrap();
+        assert!(s.get_seen_by(class("Wine"), "w9", &jen).unwrap().is_none(), "Bob's new w9 is not opened by Art's grant");
+        let (rows, _) = s.list_seen_by(class("Wine"), 10, 0, &jen).unwrap();
+        assert!(rows.iter().all(|r| r["name"] != json!("w9")), "nor listed");
+    }
+
+    /// #5101 AC11 — a 503 after the committed write refreshes membership, and the same WebID's
+    /// retry is answered as that redeem (201), never "already used".
+    /// NEGATIVE PROOF: a different WebID's redeem of the same code is 409 already-used.
+    #[test]
+    fn redeem_probe_5101_ac11_a_retry_after_a_503_succeeds() {
+        let g = faulty(false, true);
+        let refreshed = std::cell::Cell::new(0);
+        let (code, out) = redeem_for(&g, op(), SAM, &body("sam"), &|| refreshed.set(refreshed.get() + 1));
+        assert_eq!((code, out["error"].clone()), (503, json!("store")), "{out}");
+        assert_eq!(refreshed.get(), 1, "the 503 path refreshes membership");
+        let (code, out) = redeem_for(&g, op(), SAM, &body("sam"), &|| refreshed.set(refreshed.get() + 1));
+        assert_eq!(code, 201, "the same WebID's retry succeeds: {out}");
+        assert_eq!(out["principal"], json!("principal-sam"));
+        let (code, out) = redeem_for(&g, op(), "https://id.example/eve#me", &body("eve"), &|| ());
+        assert_eq!((code, out["error"].clone()), (409, json!("already-used")), "{out}");
+        assert_eq!(principals(&g.inner), 2, "the retry made no second Principal");
+    }
+
+    /// #5101 AC12 — the code is checked first: an unknown code with a taken name answers
+    /// unknown-code, never name-taken (no probing which names exist).
+    /// NEGATIVE PROOF: the same taken name with a real code is told it is taken (AC8's 409).
+    #[test]
+    fn redeem_probe_5101_ac12_the_code_comes_first() {
+        let s = store();
+        let (code, out) = redeem_for(&s, op(), SAM, &json!({ "code": "no-such-code", "name": "art" }).to_string(), &|| ());
+        assert_eq!((code, out["error"].clone()), (404, json!("unknown-code")), "{out}");
+        let (code, out) = redeem_for(&s, op(), SAM, &body("art"), &|| ());
+        assert_eq!((code, out["error"].clone()), (409, json!("name-taken")), "{out}");
+    }
 }
 "#;
+
+pub const RACE_GATE: &str = r#"
+    /// A store whose redeem_update waits at a two-party barrier, so two racing redeems both finish
+    /// every read before either writes (the interleaving a race can take, made certain).
+    struct Gated { inner: Sparql, gate: std::sync::Barrier }
+    impl RowStore for Gated {
+        fn list(&self, c: &ClassDef, l: usize, o: usize) -> Result<(Vec<Row>, usize), String> { self.inner.list(c, l, o) }
+        fn get(&self, c: &ClassDef, n: &str) -> Result<Option<Row>, String> { self.inner.get(c, n) }
+        fn exists(&self, i: &str) -> Result<bool, String> { self.inner.exists(i) }
+        fn version_count(&self, r: &str) -> Result<usize, String> { self.inner.version_count(r) }
+        fn write(&self, g: &str, s: &str, t: Option<&str>, f: &[(String, Vec<Cell>)], w: bool) -> Result<(), String> { self.inner.write(g, s, t, f, w) }
+        fn delete(&self, g: &str, s: &str) -> Result<(), String> { self.inner.delete(g, s) }
+        fn list_seen_by(&self, c: &ClassDef, l: usize, o: usize, v: &str) -> Result<(Vec<Row>, usize), String> { self.inner.list_seen_by(c, l, o, v) }
+        fn get_seen_by(&self, c: &ClassDef, n: &str, v: &str) -> Result<Option<Row>, String> { self.inner.get_seen_by(c, n, v) }
+        fn list_where(&self, c: &ClassDef, l: usize, o: usize, v: Option<&str>, w: &crate::store::Where) -> Result<(Vec<Row>, usize), String> { self.inner.list_where(c, l, o, v, w) }
+        fn subject_of(&self, c: &ClassDef, n: &str) -> Result<String, String> { self.inner.subject_of(c, n) }
+        fn rule_hits(&self, q: &str) -> Result<usize, String> { self.inner.rule_hits(q) }
+        fn redeem_update(&self, u: &str) -> Result<(), String> { self.gate.wait(); self.inner.redeem_update(u) }
+    }
+    const RACE_CODE: &str = "Tz7-forwarded-link-code";
+    fn race_store() -> Gated {
+        let e = Embedded::memory();
+        let ig = CLASSES.iter().find(|c| c.name == "Invite").unwrap().graph;
+        let h1: String = crate::redeem::code_hash(RACE_CODE);
+        let h2: String = crate::redeem::code_hash("second-code");
+        e.update(&format!("INSERT DATA {{ GRAPH <{ig}> {{ <{NS}principal-art> a <{NS}Principal> ; <{NS}webId> \"https://id.example/art#me\" . \
+            <{NS}invite-i1> a <{NS}Invite> ; <{NS}inviteCode> \"{h1}\" ; <{NS}inviteStatus> \"pending\" ; \
+            <{NS}shares> \"{NS}wine-w1\"^^<http://www.w3.org/2001/XMLSchema#anyURI> ; <{NS}ownedBy> <{NS}principal-art> . \
+            <{NS}invite-i2> a <{NS}Invite> ; <{NS}inviteCode> \"{h2}\" ; <{NS}inviteStatus> \"pending\" ; \
+            <{NS}shares> \"{NS}wine-w1\"^^<http://www.w3.org/2001/XMLSchema#anyURI> ; <{NS}ownedBy> <{NS}principal-art> . }} }}")).unwrap();
+        Gated { inner: Sparql::over(Box::new(e)), gate: std::sync::Barrier::new(2) }
+    }
+    fn race_op() -> &'static crate::model::RedeemOpDef { &crate::model::REDEEM_OPS[0] }
+    /// one code, one name ("dup"), two WebIDs at once → the two codes, sorted
+    fn race_same_code() -> ([u16; 2], Gated) {
+        let s = race_store();
+        let b = json!({ "code": RACE_CODE, "name": "dup" }).to_string();
+        let c = std::thread::scope(|t| {
+            let x = t.spawn(|| crate::redeem::redeem_for(&s, race_op(), "https://id.example/d1#me", &b, &|| ()).0);
+            let y = t.spawn(|| crate::redeem::redeem_for(&s, race_op(), "https://id.example/d2#me", &b, &|| ()).0);
+            let mut c = [x.join().unwrap(), y.join().unwrap()]; c.sort(); c
+        });
+        (c, s)
+    }
+    /// one WebID, two invites, two names at once → how many Principals hold that WebID
+    fn race_one_webid() -> usize {
+        let s = race_store();
+        let (b1, b2) = (json!({ "code": RACE_CODE, "name": "one1" }).to_string(), json!({ "code": "second-code", "name": "one2" }).to_string());
+        std::thread::scope(|t| {
+            let x = t.spawn(|| crate::redeem::redeem_for(&s, race_op(), "https://id.example/one#me", &b1, &|| ()).0);
+            let y = t.spawn(|| crate::redeem::redeem_for(&s, race_op(), "https://id.example/one#me", &b2, &|| ()).0);
+            (x.join().unwrap(), y.join().unwrap())
+        });
+        s.inner.rule_hits(&format!("SELECT ?p WHERE {{ GRAPH ?g {{ ?p <{NS}webId> ?w FILTER(STR(?w) = \"https://id.example/one#me\") }} }}")).unwrap()
+    }
+"#;
+
+/// #5101 AC6 — the probe run against a variant: the guard switched off in the same redeem fixture
+/// (the mutation, NEGATIVE PROOF), and a fixture with no redeem operation (the control). In both a
+/// member's POST /principals is made.
+pub const IDENTITY_PROBE: &str = r#"
+#[cfg(test)]
+mod identity_probe_5101 {
+    use super::*;
+    #[test]
+    fn identity_probe_5101_a_member_posts_a_principal() {
+        let s = Sparql::over(Box::new(seeded()));
+        let p = CLASSES.iter().find(|c| c.name == "Principal").unwrap();
+        let (code, out) = crate::write(&ctx(&s), &caller("art"), "POST", p, None,
+            &json!({ "name": "mal", "webId": "https://id.example/mal#me" }).to_string());
+        assert_eq!(code, 201, "{out}");
+    }
+}
+"#;
+
+/// Wren 10:19 — NEGATIVE PROOF for the races: with both webId checks removed from the generated
+/// redeem.rs, the same barrier races show the old bugs (the loser told 201; two Principals for one WebID).
+pub fn race_mutant_probe() -> String {
+    format!(r#"
+#[cfg(test)]
+mod race_mutant_5101 {{
+    use super::*;
+    use crate::store::{{Cell, Row}};
+{gate}
+    #[test]
+    fn race_mutant_5101_loser_told_201_and_two_principals() {{
+        let (codes, _) = race_same_code();
+        assert_eq!(codes, [201, 201], "without the webId check both hear 201");
+        assert_eq!(race_one_webid(), 2, "without the webId filter one WebID gets two Principals");
+    }}
+}}
+"#, gate = RACE_GATE)
+}
+
+/// The two webId checks as the template writes them, and what the race mutation puts in their place
+/// (each keeps its format arguments used, so the mutant compiles).
+pub const RACE_SWAPS: [(&str, &str, &str); 2] = [
+    ("src/redeem.rs", r#"                 FILTER NOT EXISTS {{ GRAPH ?wg_ {{ ?wp_ <{webid}> ?ww_ FILTER(STR(?ww_) = {w}) }} }} ","#,
+     r#"                 FILTER(STR(<{webid}>) != {w} || true) ","#),
+    ("src/redeem.rs", r#"        GRAPH ?wg_ {{ <{principal}> <{}> ?w FILTER(STR(?w) = {}) }} }}","#,
+     r#"        FILTER(STR(<{}>) != {} || true) }}","#),
+];
+
+pub fn run_race_mutant() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("race-mutant", MODEL, &race_mutant_probe(), "race_mutant_5101", &RACE_SWAPS))
+}
+
+/// #5101 AC10 NEGATIVE PROOF — the same delete-and-remake on today's visibility filter (the
+/// no-redeem fixture keeps it): Art's grant still opens the wine Bob remade under w9's name.
+pub const SEEN_PROBE: &str = r#"
+#[cfg(test)]
+mod seen_probe_5101 {
+    use super::*;
+    #[test]
+    fn seen_probe_5101_old_filter_opens_a_remade_row() {
+        let e = Embedded::memory();
+        let w = CLASSES.iter().find(|c| c.name == "Wine").unwrap();
+        let p = CLASSES.iter().find(|c| c.name == "Permission").unwrap();
+        e.update(&format!("INSERT DATA {{ GRAPH <{wg}> {{ <{NS}wine-w9> a <{NS}Wine> ; <{NS}ownedBy> <{NS}principal-art> . }} \
+            GRAPH <{pg}> {{ <{NS}permission-g9> a <{NS}Permission> ; <{NS}agent> <{NS}principal-jen> ; \
+              <{NS}accessTo> \"{NS}wine-w9\"^^<http://www.w3.org/2001/XMLSchema#anyURI> ; <{NS}mode> <http://www.w3.org/ns/auth/acl#Read> ; <{NS}ownedBy> <{NS}principal-art> . }} }}",
+            wg = w.graph, pg = p.graph)).unwrap();
+        e.update(&format!("DELETE WHERE {{ GRAPH <{wg}> {{ <{NS}wine-w9> ?a ?b }} }}", wg = w.graph)).unwrap();
+        e.update(&format!("INSERT DATA {{ GRAPH <{wg}> {{ <{NS}wine-w9> a <{NS}Wine> ; <{NS}ownedBy> <{NS}principal-bob> . }} }}", wg = w.graph)).unwrap();
+        let s = Sparql::over(Box::new(e));
+        assert!(s.get_seen_by(w, "w9", &format!("{NS}principal-jen")).unwrap().is_some(), "the old filter opens Bob's remade w9 to Jen");
+    }
+}
+"#;
+
+/// #5101 AC7 NEGATIVE PROOF — with the outcome guard off, a member PATCHes a pending invite to
+/// accepted (the same redeem fixture; its seeded invite i1 is pending).
+pub const OUTCOME_PROBE: &str = r#"
+#[cfg(test)]
+mod outcome_probe_5101 {
+    use super::*;
+    #[test]
+    fn outcome_probe_5101_a_member_accepts_an_invite() {
+        let e = Embedded::memory();
+        let i = CLASSES.iter().find(|c| c.name == "Invite").unwrap();
+        e.update(&format!("INSERT DATA {{ GRAPH <{g}> {{ <{NS}principal-art> a <{NS}Principal> . <{NS}invite-i1> a <{NS}Invite> ; <{NS}inviteStatus> \"pending\" ; <{NS}ownedBy> <{NS}principal-art> . }} }}", g = i.graph)).unwrap();
+        let s = Sparql::over(Box::new(e));
+        let (code, out) = crate::write(&ctx(&s), &caller("art"), "PATCH", i, Some("i1"), &json!({ "inviteStatus": "accepted" }).to_string());
+        assert_eq!(code, 200, "{out}");
+    }
+}
+"#;
+
+/// The outcome guard's refusal as athena-gen emits it (src/emit.rs OUTCOME); the mutation drops it.
+pub const OUTCOME_REFUSAL: &str = "if let Some(m) = refusal { rules::event(&ctx.events, &caller.principal, op, class, &name, \"redeem-outcome\"); return error(403, \"redeem-outcome\", &m); }";
+
+/// The guard's condition as athena-gen emits it (src/emit.rs GUARD_FN); the mutation makes it `false`.
+pub const GUARD: &str = "    class.name == \"Principal\"\n}";
 
 pub fn repo() -> PathBuf {
     PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR")).join("../../..")
 }
 
 /// Generate the fixture, add the probe, build and run it once per test process.
+/// Generate `model` with the real athena-gen, optionally swap one string in the generated main.rs
+/// (a mutation), append `probe` to its embedded tests, build it and run the tests named `filter`.
+fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
+    // review 09:26 — one build per fixture variant per generator, shared by every test binary: a
+    // stable folder per tag (cargo's fingerprints hold) and the output cached under a key of
+    // everything that decides it, behind a lock so two binaries never build the same one at once
+    use std::hash::{Hash, Hasher};
+    let gen_bin = PathBuf::from(env!("CARGO_BIN_EXE_athena-gen"));
+    let gen_stamp = std::fs::metadata(&gen_bin).and_then(|m| m.modified()).map(|t| format!("{t:?}")).unwrap_or_default();
+    // the fixture crate sits outside the repo (run 4: under target/ cargo took it for a member of
+    // the werk's workspace), at one stable path per variant so its build stays incremental
+    let base = std::env::temp_dir().join("athena-gen-5101-fixtures").join(tag);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    // Wren 09:35 — keyed on the generator's own source too, so a result from an older generator
+    // never answers for a newer one (a stale green must not hide a real red)
+    let crate_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+    let mut sources: Vec<PathBuf> = ["src", "templates"].iter()
+        .flat_map(|d| std::fs::read_dir(crate_dir.join(d)).into_iter().flatten().flatten().map(|e| e.path())).collect();
+    sources.sort();
+    for f in &sources { (f.to_string_lossy().to_string(), std::fs::read(f).unwrap_or_default()).hash(&mut h); }
+    (tag, model, probe, filter, swaps, &gen_stamp, base.to_string_lossy().to_string()).hash(&mut h);
+    let key = format!("{tag}-{:016x}", h.finish());
+    let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("target")).join("gen-check-5101");
+    let cache = target.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let (out_file, lock) = (cache.join(format!("{key}.out")), cache.join(format!("{tag}.lock")));
+    let mut waited = 0;
+    while std::fs::create_dir(&lock).is_err() {
+        if let Ok(o) = std::fs::read_to_string(&out_file) { return o; }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        waited += 1;
+        // a lock older than 30 minutes is a killed build's: take it over
+        if waited > 1800 { let _ = std::fs::remove_dir(&lock); }
+    }
+    if let Ok(o) = std::fs::read_to_string(&out_file) { let _ = std::fs::remove_dir(&lock); return o; }
+    // run 7: a generated crate left from another variant or generator makes generate refuse ("the
+    // model no longer serves …"); start each from nothing (the build folder keeps deps warm)
+    let _ = std::fs::remove_dir_all(&base);
+    let ont = base.join("designing/ontology");
+    std::fs::create_dir_all(&ont).unwrap();
+    std::fs::write(ont.join("m.ttl"), model).unwrap();
+    let out = base.join("api");
+    let gen = Command::new(&gen_bin)
+        .args(["generate", "--root"]).arg(&base).args(["--product", "wine", "--out"]).arg(&out)
+        .arg("--verifier").arg(repo().join("platform/services/chorus-oidc")).output().unwrap();
+    if !gen.status.success() { let _ = std::fs::remove_dir(&lock); }
+    assert!(gen.status.success(), "generate: {}", String::from_utf8_lossy(&gen.stderr));
+    for (file, from, to) in swaps {
+        let path = out.join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        if text.matches(from).count() != 1 { let _ = std::fs::remove_dir(&lock); }
+        assert_eq!(text.matches(from).count(), 1, "the mutation's target {from:?} is not in the generated {file} exactly once");
+        std::fs::write(&path, text.replace(from, to)).unwrap();
+    }
+    let tests = out.join("src/embedded_tests.rs");
+    let text = std::fs::read_to_string(&tests).unwrap();
+    std::fs::write(&tests, format!("{text}{probe}")).unwrap();
+    let o = Command::new(env!("CARGO")).args(["test", "--offline", "--manifest-path"]).arg(out.join("Cargo.toml"))
+        .args([filter]).env("CARGO_TARGET_DIR", target.join("build")).env("CARGO_BUILD_JOBS", "2").output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    if text.contains("test result:") { std::fs::write(&out_file, &text).unwrap(); }
+    let _ = std::fs::remove_dir(&lock);
+    text
+}
+
 pub fn run() -> &'static str {
     static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("probe", MODEL, PROBE, "redeem_probe_5101", &[]))
+}
+
+/// #5101 AC6 and AC7 NEGATIVE PROOF — the same redeem fixture with both guards switched off.
+pub fn run_guard_off() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("guard-off", MODEL, &format!("{IDENTITY_PROBE}{OUTCOME_PROBE}"), "probe_5101_a_member",
+        &[("src/main.rs", GUARD, "    let _ = class;\n    false\n}"), ("src/main.rs", OUTCOME_REFUSAL, "let _ = refusal;")]))
+}
+
+/// #5101 AC6 control — the fixture with no redeem operation (so the guard is not in force).
+pub fn run_no_redeem() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     OUT.get_or_init(|| {
-        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let base = std::env::temp_dir().join(format!("athena-gen-5101-{}-{n}", std::process::id()));
-        let ont = base.join("designing/ontology");
-        std::fs::create_dir_all(&ont).unwrap();
-        std::fs::write(ont.join("m.ttl"), MODEL).unwrap();
-        let out = base.join("api");
-        let gen = Command::new(env!("CARGO_BIN_EXE_athena-gen"))
-            .args(["generate", "--root"]).arg(&base).args(["--product", "wine", "--out"]).arg(&out)
-            .arg("--verifier").arg(repo().join("platform/services/chorus-oidc")).output().unwrap();
-        assert!(gen.status.success(), "generate: {}", String::from_utf8_lossy(&gen.stderr));
-        let tests = out.join("src/embedded_tests.rs");
-        let text = std::fs::read_to_string(&tests).unwrap();
-        std::fs::write(&tests, format!("{text}{PROBE}")).unwrap();
-        let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("target")).join("gen-check-5101");
-        let o = Command::new(env!("CARGO")).args(["test", "--offline", "--manifest-path"]).arg(out.join("Cargo.toml"))
-            .args(["redeem_probe_5101"]).env("CARGO_TARGET_DIR", &target).env("CARGO_BUILD_JOBS", "2").output().unwrap();
-        let _ = std::fs::remove_dir_all(Path::new(&base));
-        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+        let model = MODEL.replace(" c:servesOperation c:operation-wine-redeem ;", "")
+            .replace("c:operation-wine-redeem a c:Operation", "c:operation-wine-redeem-unserved a c:Operation");
+        assert!(!model.contains("c:servesOperation"), "the control fixture still serves the redeem");
+        generate_and_test("no-redeem", &model, &format!("{IDENTITY_PROBE}{SEEN_PROBE}"), "probe_5101_", &[])
     })
 }
 
 pub fn passed(name: &str) -> bool {
-    run().lines().any(|l| l.contains(name) && l.trim_end().ends_with("ok"))
+    passed_in(run(), name)
+}
+
+pub fn passed_in(out: &str, name: &str) -> bool {
+    out.lines().any(|l| l.contains(name) && l.trim_end().ends_with("ok"))
 }

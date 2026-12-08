@@ -30,15 +30,81 @@ const PEOPLE: &str = include_str!("../templates/people.rs");
 const PEOPLE_MOD: &str = "//@@people-mod@@\n";
 const PEOPLE_LOAD: &str = "    //@@people-load@@\n";
 
-/// main.rs with or without the people load. Without, both marker lines go entirely, so a product
-/// with no people file (pulse, principles) generates byte-identical to before #5079.
-pub fn main_rs(domain: &str, with_people: bool) -> String {
+/// #5101 AC6 — main.rs's identity guard: in a product that models a redeem operation, its
+/// Principals are the sign-in allow-set and come only from the people file and the redeem, so no
+/// generic write touches them, refused before anything is read or written. A product with no
+/// redeem gets neither marker line, so it generates byte-identical to before (pulse, principles).
+const GUARD_FN_MARK: &str = "//@@identity-guard-fn@@\n";
+const GUARD_MARK: &str = "    //@@identity-guard@@\n";
+const GUARD_FN: &str = "/// #5101 AC6 — true for the identity class (Principal): this product redeems invites, so its\n\
+/// Principals come only from the people file and the redeem.\n\
+pub fn identity_write_refused(class: &ClassDef) -> bool {\n    class.name == \"Principal\"\n}\n\n";
+const GUARD: &str = "    // #5101 AC6 — refused here, before anything is read or written (never written, then undone)\n    \
+if identity_write_refused(class) {\n        \
+rules::event(&ctx.events, &caller.principal, method, class, name.unwrap_or(\"\"), \"identity-class\");\n        \
+return error(403, \"identity-class\", &format!(\"a {} is made by the people file or an invite's redeem, never by this route\", class.name));\n    }\n";
+
+/// #5101 AC7 — generic routes never set a redeem's outcome: the bound field (becomes) is the
+/// redeem's alone, nothing sets the status to accepted, nothing puts it back to pending once it
+/// has left pending, and a decided invite is never replaced whole. Removed stays allowed.
+const OUTCOME_MARK: &str = "    //@@redeem-outcome-guard@@\n";
+const OUTCOME: &str = r#"    // #5101 AC7 — a redeem's outcome is the redeem's: refused here, before anything is written
+    for o in model::REDEEM_OPS.iter().filter(|o| o.class == class.name) {
+        let local = |iri: &str| iri.rsplit(['#', '/']).next().unwrap_or("").to_string();
+        let (binds, status) = (local(o.binds_field), local(o.status_field));
+        let was = prior.as_ref().and_then(|r| r.get(&status)).and_then(Value::as_str).map(String::from);
+        // a row with no status yet is not decided (review 09:26); a decided one can't lose its status
+        let decided = was.as_deref().is_some_and(|w| !w.is_empty() && w != "pending");
+        let to = obj.get(&status).and_then(Value::as_str);
+        let cleared = obj.get(&status).is_some_and(Value::is_null);
+        let refusal = if op != "delete" && obj.contains_key(&binds) { Some(format!("{binds} is set only by the invite's redeem")) }
+            else if to == Some("accepted") { Some("only the invite's redeem accepts it".to_string()) }
+            else if to == Some("pending") && decided { Some("a used or removed invite never goes back to pending".to_string()) }
+            else if op == "replace" && decided { Some("a used or removed invite is never replaced whole".to_string()) }
+            else if cleared && decided { Some("a used or removed invite keeps its status".to_string()) }
+            else { None };
+        if let Some(m) = refusal { rules::event(&ctx.events, &caller.principal, op, class, &name, "redeem-outcome"); return error(403, "redeem-outcome", &m); }
+    }
+"#;
+
+/// #5101 AC10 — in a product that redeems invites, a grant opens a row (or a member's whole diary)
+/// only while the grant's own owner owns it: a grant on your own row stops opening it when the row
+/// is deleted and someone else makes one of the same name. The graph branch is unchanged (a note on
+/// #5101). A product with no redeem keeps today's filter byte for byte.
+const SEEN_GRANT: &str = "?perm a <{NS}Permission> ; <{NS}agent> <{viewer}> ; <{NS}accessTo> ?t ; <{NS}mode> ?m }} \\";
+const SEEN_GRANT_OWNED: &str = "?perm a <{NS}Permission> ; <{NS}agent> <{viewer}> ; <{NS}accessTo> ?t ; <{NS}mode> ?m OPTIONAL {{ ?perm <{NS}ownedBy> ?pown }} }} \\";
+const SEEN_BRANCHES: &str = "FILTER( (STR(?t) = STR(?s) || (BOUND(?own) && STR(?t) = STR(?own)) || STR(?t) = \\\"{graph}\\\")";
+const SEEN_BRANCHES_OWNED: &str = "FILTER( ((BOUND(?own) && BOUND(?pown) && ?pown = ?own && (STR(?t) = STR(?s) || STR(?t) = STR(?own))) || STR(?t) = \\\"{graph}\\\")";
+
+/// #5101 AC12 — spine::Routed forwards the redeem's one update to the graph store in a product that
+/// redeems (else the trait default refuses every redeem there); others keep today's spine.rs.
+const SPINE_RULE_HITS: &str = "    fn rule_hits(&self, q: &str) -> Result<usize, String> { self.graph.rule_hits(q) }\n";
+const SPINE_REDEEM: &str = "    fn redeem_update(&self, u: &str) -> Result<(), String> { self.graph.redeem_update(u) }\n";
+
+pub fn spine_rs(domain: &str, redeem: bool) -> String {
+    if !redeem { return retag(SPINE, domain); }
+    assert_eq!(SPINE.matches(SPINE_RULE_HITS).count(), 1, "spine.rs: Routed's rule_hits moved");
+    retag(&SPINE.replace(SPINE_RULE_HITS, &format!("{SPINE_RULE_HITS}{SPINE_REDEEM}")), domain)
+}
+
+/// store.rs, with the grant-owner check in the visibility filter for a product that redeems.
+pub fn store_rs(domain: &str, redeem: bool) -> String {
+    if !redeem { return retag(STORE, domain); }
+    assert_eq!(STORE.matches(SEEN_GRANT).count(), 1, "store.rs: the visibility grant pattern moved");
+    assert_eq!(STORE.matches(SEEN_BRANCHES).count(), 1, "store.rs: the visibility branches moved");
+    retag(&STORE.replace(SEEN_GRANT, SEEN_GRANT_OWNED).replace(SEEN_BRANCHES, SEEN_BRANCHES_OWNED), domain)
+}
+
+/// main.rs with or without the people load and the identity guard. Without, the marker lines go
+/// entirely, so a product with no people file (pulse, principles) generates byte-identical to before #5079.
+pub fn main_rs(domain: &str, with_people: bool, with_guard: bool) -> String {
     let (m, l) = if with_people {
         ("mod people;\n", "    // #5079 AC3 — this product's people load before the store opens for serving (see people.rs)\n    \
           match people::load_at_start(&s) {\n        Ok(m) => eprintln!(\"{PRODUCT}-api: {m}\"),\n        \
           Err(m) => { eprintln!(\"{PRODUCT}-api: {m}; refusing to start\"); std::process::exit(2) }\n    }\n")
     } else { ("", "") };
-    retag(&MAIN.replace(PEOPLE_MOD, m).replace(PEOPLE_LOAD, l), domain)
+    let (gf, g, oc) = if with_guard { (GUARD_FN, GUARD, OUTCOME) } else { ("", "", "") };
+    retag(&MAIN.replace(PEOPLE_MOD, m).replace(PEOPLE_LOAD, l).replace(GUARD_FN_MARK, gf).replace(GUARD_MARK, g).replace(OUTCOME_MARK, oc), domain)
 }
 
 /// #5079 AC3 — people.rs: the loader, with the product's people file as a constant. Err when the
@@ -52,7 +118,7 @@ pub fn people_rs(domain: &str, trig: &str) -> Result<String, String> {
 pub fn add_people(files: &mut BTreeMap<String, String>, p: &Product, trig: &str) -> Result<(), String> {
     let domain = p.domains.first().map(|d| d.name.as_str()).unwrap_or("domains");
     if trig.trim().is_empty() { return Err("designing/data/people.trig is empty".into()); }
-    files.insert("src/main.rs".into(), main_rs(domain, true));
+    files.insert("src/main.rs".into(), main_rs(domain, true, !p.redeem_ops.is_empty()));
     files.insert("src/people.rs".into(), people_rs(people_domain(p), trig)?);
     Ok(())
 }
@@ -284,15 +350,15 @@ pub fn crate_files_ops(p: &Product, model_version: &str, settings: &[(String, St
     out.insert("src/redeem.rs".into(), retag(REDEEM, UNPLACED));
     out.insert("src/static_files.rs".into(), retag(STATIC_FILES, UNPLACED));
     out.insert("src/reqlog.rs".into(), retag(REQLOG, UNPLACED));
-    out.insert("src/main.rs".into(), main_rs(domain, false));
+    out.insert("src/main.rs".into(), main_rs(domain, false, !p.redeem_ops.is_empty()));
     out.insert("src/rules.rs".into(), retag(RULES, domain));
     out.insert("src/checks.rs".into(), retag(CHECKS, domain));
     out.insert("src/requirements_tests.rs".into(), retag(REQUIREMENTS, UNPLACED));
     out.insert("src/embedded_tests.rs".into(), retag(EMBEDDED_TESTS, UNPLACED));
     out.insert("src/door_tests.rs".into(), retag(DOOR_TESTS, UNPLACED));
     out.insert("tests/model.rs".into(), retag(MODEL_TEST, UNPLACED));
-    out.insert("src/store.rs".into(), retag(STORE, domain));
-    out.insert("src/spine.rs".into(), retag(SPINE, domain));
+    out.insert("src/store.rs".into(), store_rs(domain, !p.redeem_ops.is_empty()));
+    out.insert("src/spine.rs".into(), spine_rs(domain, !p.redeem_ops.is_empty()));
     out.insert("src/spine_log.rs".into(), retag(SPINE_LOG, domain));
     out.insert("src/spine_tests.rs".into(), retag(SPINE_TESTS, UNPLACED));
     out.insert("src/settings.rs".into(), retag(SETTINGS, domain));
