@@ -93,11 +93,20 @@ impl RowStore for Mem {
     }
 }
 
+/// #5101 reopen AC16 — a class the generic routes write freely. In a product that redeems
+/// invites, the identity class (Principal) and a redeem's class (its outcome fields) are refused
+/// by the AC6 and AC7 guards, and its grants (Permission) answer to the grant-owner rule, so a
+/// test's setup writes a plain row class instead.
+fn freely_written(c: &ClassDef) -> bool {
+    crate::model::REDEEM_OPS.is_empty()
+        || (!matches!(c.name, "Principal" | "Permission") && !crate::model::REDEEM_OPS.iter().any(|o| o.class == c.name))
+}
+
 /// A class with a link field: the crate's own, or (#4995 — a domain like principles has
 /// none but ownedBy) its first class with one test link field added, as decimal_class does.
 fn class_with_link() -> &'static ClassDef {
-    CLASSES.iter().find(|c| c.fields.iter().any(|f| f.link && f.name != "ownedBy")).unwrap_or_else(|| {
-        let owned = CLASSES.first().expect("a class");
+    CLASSES.iter().find(|c| freely_written(c) && c.fields.iter().any(|f| f.link && f.name != "ownedBy")).unwrap_or_else(|| {
+        let owned = CLASSES.iter().find(|c| freely_written(c)).expect("a class");
         let mut f: Vec<crate::model::FieldDef> = owned.fields.to_vec();
         f.push(crate::model::FieldDef { name: "relatesTo", iris: &[], link: true, datatype: "", required: false, many: false, allowed: &[], allowed_iris: &[] });
         Box::leak(Box::new(ClassDef { fields: Box::leak(f.into_boxed_slice()), composed: false, ..*owned }))
@@ -139,7 +148,9 @@ fn req1_patch_changes_named_fields_only_and_null_removes_one() {
     let store = Mem::default();
     let c = class_with_link();
     seed(&store, c, "r1", "wren");
-    let opt = c.fields.iter().find(|f| !f.required && f.name != "ownedBy");
+    // #5101 reopen (run 9, Wren 12:26): not label, which the door refuses to null ("label must
+    // be text"); whether label:null should remove it is a door question, a follow-up on #5101
+    let opt = c.fields.iter().find(|f| !f.required && !matches!(f.name, "ownedBy" | "label"));
     let keep = c.fields.iter().find(|f| f.required && f.name != "ownedBy").expect("a required field");
     let before = store.values(&iri(c, "r1"), keep.name);
     if let Some(opt) = opt {

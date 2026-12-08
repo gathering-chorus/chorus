@@ -9,11 +9,20 @@ use crate::store::{iri, Embedded, Engine, RowStore, Sparql};
 use crate::{write, Ctx};
 use serde_json::{json, Value};
 
+/// #5101 reopen AC16 — a class the generic routes write freely. In a product that redeems
+/// invites, the identity class (Principal) and a redeem's class (its outcome fields) are refused
+/// by the AC6 and AC7 guards, and its grants (Permission) answer to the grant-owner rule, so a
+/// test's setup writes a plain row class instead.
+fn freely_written(c: &ClassDef) -> bool {
+    crate::model::REDEEM_OPS.is_empty()
+        || (!matches!(c.name, "Principal" | "Permission") && !crate::model::REDEEM_OPS.iter().any(|o| o.class == c.name))
+}
+
 /// A class with a link field: the crate's own, or (#4995 — a domain like principles has
 /// none but ownedBy) its first class with one test link field added, as decimal_class does.
 fn class_with_link() -> &'static ClassDef {
-    CLASSES.iter().find(|c| c.fields.iter().any(|f| f.link && f.name != "ownedBy")).unwrap_or_else(|| {
-        let owned = CLASSES.first().expect("a class");
+    CLASSES.iter().find(|c| freely_written(c) && c.fields.iter().any(|f| f.link && f.name != "ownedBy")).unwrap_or_else(|| {
+        let owned = CLASSES.iter().find(|c| freely_written(c)).expect("a class");
         let mut f: Vec<crate::model::FieldDef> = owned.fields.to_vec();
         f.push(crate::model::FieldDef { name: "relatesTo", iris: &[], link: true, datatype: "", required: false, many: false, allowed: &[], allowed_iris: &[] });
         Box::leak(Box::new(ClassDef { fields: Box::leak(f.into_boxed_slice()), composed: false, ..*owned }))
@@ -73,6 +82,7 @@ fn create_then_read_back_on_the_embedded_store() {
     assert_eq!((rows.len(), total), (1, 1));
 }
 
+//@@redeem-guard-tests@@
 #[test]
 fn a_wrong_kind_link_is_removed_by_the_real_update() {
     let c = class_with_link();
@@ -147,18 +157,21 @@ fn store_embedded(s: &Sparql) -> &Embedded {
 // ── #4524: reads show a caller only their own rows and the rows granted to them ──
 
 fn any_class() -> &'static ClassDef {
-    CLASSES.iter().find(|c| c.fields.iter().any(|f| f.name == "ownedBy")).expect("a class with an owner")
+    CLASSES.iter().find(|c| freely_written(c) && c.fields.iter().any(|f| f.name == "ownedBy")).expect("a class with an owner")
 }
 
-/// Two members, Art and Jennifer, each owning one row; a stranger owning nothing.
+/// Two members, Art and Jennifer, each owning one row; a stranger owning nothing. In a product that
+/// redeems invites a grant is Art's (#5101 reopen AC15): there a grant opens only what its owner
+/// owns (AC10); elsewhere the grant keeps no owner, so today's filter is tested as it was.
 fn two_owners(grant: Option<(&str, &str)>) -> Sparql {
     let c = any_class();
     let e = Embedded::memory();
     let row = |who: &str| format!("<{s}> a <{NS}{cls}> ; <{NS}ownedBy> <{NS}principal-{who}> .", s = iri(c, &format!("row-{who}")), cls = c.name);
     e.update(&format!("INSERT DATA {{ GRAPH <{g}> {{ {a} {j} }} }}", g = c.graph, a = row("art"), j = row("jennifer"))).unwrap();
     if let Some((mode, target)) = grant {
+        let owner = if crate::model::REDEEM_OPS.is_empty() { String::new() } else { format!(" ; <{NS}ownedBy> <{NS}principal-art>") };
         e.update(&format!(
-            "INSERT DATA {{ GRAPH <urn:test:grants> {{ <{NS}permission-t> a <{NS}Permission> ; <{NS}agent> <{NS}principal-jennifer> ; <{NS}accessTo> \"{target}\" ; <{NS}mode> <http://www.w3.org/ns/auth/acl#{mode}> }} }}"
+            "INSERT DATA {{ GRAPH <urn:test:grants> {{ <{NS}permission-t> a <{NS}Permission> ; <{NS}agent> <{NS}principal-jennifer> ; <{NS}accessTo> \"{target}\" ; <{NS}mode> <http://www.w3.org/ns/auth/acl#{mode}>{owner} }} }}"
         )).unwrap();
     }
     Sparql::over(Box::new(e))
