@@ -32,6 +32,20 @@ pub fn find(path: &str) -> Option<(&'static RedeemOpDef, &'static str)> {
     REDEEM_OPS.iter().find(|o| o.domain == parts[1] && o.segment == parts[2]).map(|o| (o, action))
 }
 
+/// #5101 reopen (review 15:14) — a name part safe inside an IRI: anything but letters, digits,
+/// '-', '_' and '.' is percent-encoded, so a member named by another door never makes IRI() fail.
+fn enc(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// #5101 reopen AC21 — the grant a redeem makes for one shared value, the one place the name is
+/// built: permission-<who>-<invite>-<first 16 hex of sha256(value)>. A page that revokes a friend
+/// names each grant with this same rule (the value as stored, not trimmed).
+pub fn grant_iri(who: &str, invite: &str, value: &str) -> String {
+    let h: String = Sha256::digest(value.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    format!("{NS}permission-{}-{}-{}", enc(who), enc(invite), &h[..16])
+}
+
 /// The sha-256 of a code, hex: the only form the store or any answer holds.
 pub fn code_hash(code: &str) -> String {
     Sha256::digest(code.trim().as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
@@ -135,8 +149,12 @@ pub fn redeem_for(store: &dyn RowStore, op: &RedeemOpDef, web_id: &str, body: &s
     let who = member.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| name.clone());
     // a member's own subject (a row another door wrote keeps its subject, #5017); a new one is minted
     let principal = member.as_ref().map(|(_, s)| s.clone()).unwrap_or_else(|| format!("{NS}principal-{who}"));
-    // one grant per invite, named for the person and the invite (#5101 AC8: it must not exist yet)
-    let permission = format!("{NS}permission-{who}-{invite}");
+    // #5101 reopen AC21 — one grant per value of the invite's grants field (a bottle and its label
+    // photos), each named for the person, the invite and its value:
+    // permission-<who>-<invite>-<first 16 hex of sha256(value)> (grant_iri, built here in SPARQL so
+    // it is decided inside the one update). None of them may exist yet (AC8, AC24).
+    let permission = format!("{NS}permission-{}-{}-", enc(&who), enc(&invite));
+    let grant_of = |v: &str| format!("IRI(CONCAT({}, SUBSTR(SHA256(STR({v})), 1, 16)))", lit(&permission));
     let make_principal = if member.is_some() { String::new() } else {
         format!("GRAPH <{pg}> {{ <{principal}> a <{NS}Principal> ; <{webid}> {w} ; <{role}> <{NS}role-member> ; <{RDFS_LABEL}> {label} }} ",
             webid = iri("Principal", "webId"), w = format!("{}^^<{ANY_URI}>", lit(web_id)), role = iri("Principal", "holdsRole"), label = lit(&name))
@@ -154,14 +172,18 @@ pub fn redeem_for(store: &dyn RowStore, op: &RedeemOpDef, web_id: &str, body: &s
         "DELETE {{ GRAPH <{g}> {{ ?i <{status}> {pending} }} }} \
          INSERT {{ GRAPH <{g}> {{ ?i <{status}> {accepted} ; <{binds}> <{principal}> }} \
                    {make_principal}\
-                   GRAPH <{permg}> {{ <{permission}> a <{NS}Permission> ; <{agent}> <{principal}> ; <{access}> ?t ; <{mode}> <{ACL_READ}> ; <{owner}> ?o }} }} \
+                   GRAPH <{permg}> {{ ?perm_ a <{NS}Permission> ; <{agent}> <{principal}> ; <{access}> ?t ; <{mode}> <{ACL_READ}> ; <{owner}> ?o }} }} \
          WHERE {{ GRAPH <{g}> {{ ?i <{code}> {hash} ; <{status}> {pending} ; <{grants}> ?t ; <{iowner}> ?o }} \
+                 BIND({grant_t} AS ?perm_) \
                  {principal_absent}\
-                 FILTER NOT EXISTS {{ GRAPH ?qg_ {{ <{permission}> ?qp_ ?qo_ }} }} }}",
+                 FILTER NOT EXISTS {{ GRAPH <{g}> {{ ?i <{grants}> ?t2_ }} BIND({grant_t2} AS ?p2_) GRAPH ?qg_ {{ ?p2_ ?qp_ ?qo_ }} }} }}",
         g = op.graph, status = op.status_field, binds = op.binds_field, code = op.code_field, grants = op.grants_field,
         pending = lit("pending"), accepted = lit("accepted"), hash = lit(&hash),
         agent = iri("Permission", "agent"), access = iri("Permission", "accessTo"), mode = iri("Permission", "mode"),
         owner = iri("Permission", "ownedBy"), iowner = iri(&op.class, "ownedBy"),
+        // all or none (AC21): the NOT EXISTS above covers every value's grant, so one planted grant
+        // (for any value) makes the whole update match nothing
+        grant_t = grant_of("?t"), grant_t2 = grant_of("?t2_"),
     );
     if let Err(e) = store.redeem_update(&update) {
         return problem(503, "store", &e);
@@ -184,6 +206,13 @@ pub fn redeem_for(store: &dyn RowStore, op: &RedeemOpDef, web_id: &str, body: &s
         refresh();
         return (201, json!({ "principal": format!("principal-{who}"), "status": "accepted", "member": member.is_some() }));
     }
+    // #5101 AC11 (review 15:14) — this WebID's own redeem of this invite won meanwhile (a double
+    // tap): that redeem's answer, never name-taken for grants it just made
+    match redeemed_by(store, op, &hash, web_id, pclass) {
+        Ok(Some(w)) => { refresh(); return (201, json!({ "principal": format!("principal-{w}"), "status": "accepted", "retry": true })); }
+        Ok(None) => {}
+        Err(e) => return problem(503, "store", &e),
+    }
     // #5101 AC8 — the update writes nothing when the new Principal or the grant row already exists
     // (a planted grant, or a same-name redeem that won the race): say so, never "already used"
     // a stranger whose WebID became a member meanwhile (another redeem of theirs won the race)
@@ -194,13 +223,20 @@ pub fn redeem_for(store: &dyn RowStore, op: &RedeemOpDef, web_id: &str, body: &s
             Err(e) => return problem(503, "store", &e),
         }
     }
-    let taken: Vec<&String> = if member.is_some() { vec![&permission] } else { vec![&principal, &permission] };
-    for row in taken {
-        match store.exists(row) {
-            Ok(true) => return problem(409, "name-taken", &format!("{} already exists", row.trim_start_matches(NS))),
+    if member.is_none() {
+        match store.exists(&principal) {
+            Ok(true) => return problem(409, "name-taken", &format!("{} already exists", principal.trim_start_matches(NS))),
             Ok(false) => {}
             Err(e) => return problem(503, "store", &e),
         }
+    }
+    // any of this invite's exact grants already there (planted, or a same-name redeem's) — AC8,
+    // AC24; the update's own names, bounded (review 15:14: no store-wide prefix scan)
+    match store.rule_hits(&format!("SELECT ?p WHERE {{ GRAPH <{}> {{ ?i <{}> {} ; <{}> ?t2_ }} BIND({} AS ?p) GRAPH ?q_ {{ ?p ?x_ ?y_ }} }} LIMIT 1",
+        op.graph, op.code_field, lit(&hash), op.grants_field, grant_of("?t2_"))) {
+        Ok(n) if n > 0 => return problem(409, "name-taken", &format!("{}… already exists", permission.trim_start_matches(NS))),
+        Ok(_) => {}
+        Err(e) => return problem(503, "store", &e),
     }
     match count(store, op, &hash, None) {
         Ok(0) => problem(404, "unknown-code", "no invite holds this code"),
