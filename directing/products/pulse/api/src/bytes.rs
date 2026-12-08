@@ -13,6 +13,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// #5101 reopen AC26 (Wren 17:02) — a stored file is gated per caller, so no shared cache may
+/// keep it: a Cloudflare edge copy would reach a stranger without passing the gate.
+pub const CACHE_CONTROL: &str = "private, no-store";
+
 pub enum Reply {
     /// status, body, extra headers
     Json(u16, Value, Vec<(&'static str, String)>),
@@ -89,6 +93,63 @@ pub fn put(dir: &Path, sha: &str, media_type: &str, body: &[u8]) -> Result<bool,
     Ok(true)
 }
 
+/// #5101 reopen AC26 (review 17:06) — who uploaded `sha`, one principal a line in `<sha>.owner`.
+/// A POST of the same bytes by someone else adds them (they hold the file already). None: a
+/// file stored before uploaders were kept (served by the row rule alone until the backfill).
+pub fn owners(dir: &Path, sha: &str) -> Result<Option<Vec<String>>, String> {
+    match std::fs::read_to_string(dir.join(format!("{sha}.owner"))) {
+        Ok(t) => Ok(Some(t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("owner {}: {e}", dir.display())),
+    }
+}
+
+/// Record `principal` as an uploader of `sha` (once).
+pub fn add_owner(dir: &Path, sha: &str, principal: &str) -> Result<(), String> {
+    if owners(dir, sha)?.is_some_and(|o| o.iter().any(|p| p == principal)) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("bytes dir {}: {e}", dir.display()))?;
+    use std::io::Write;
+    std::fs::OpenOptions::new().create(true).append(true).open(dir.join(format!("{sha}.owner")))
+        .and_then(|mut f| writeln!(f, "{principal}")).map_err(|e| format!("owner {}: {e}", dir.display()))
+}
+
+/// #5101 reopen AC26 (Wren 17:07, 17:10) — once, at start: every stored file kept before
+/// uploaders were gets one uploader, the owner of the EARLIEST row naming it (a row someone
+/// planted later never becomes one). Run by the API itself (the files and the store are its own).
+/// Returns (files given an uploader, files named by more than one owner): 0 given on every later
+/// start. A file several owners name with no earliest one is left as it is, and counted.
+pub fn backfill_owners(store: &dyn crate::store::RowStore, root: &str) -> Result<(usize, usize), String> {
+    backfill_owners_in(store, root, BYTE_OPS)
+}
+
+/// The backfill over given byte operations (the model's, or a test's own).
+pub fn backfill_owners_in(store: &dyn crate::store::RowStore, root: &str, ops: &[ByteOpDef]) -> Result<(usize, usize), String> {
+    let (mut n, mut many) = (0, 0);
+    for op in ops {
+        let dir = op_dir(root, op);
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let sha = e.file_name().to_string_lossy().to_string();
+            if !valid_sha(&sha) || owners(&dir, &sha)?.is_some() { continue; }
+            let who = store.owners_of_value(&sha)?;
+            if who.len() > 1 { many += 1; }
+            let first = match who.as_slice() {
+                [] => continue,
+                [(p, _)] => p,
+                // the earliest only when it has a time strictly before the next
+                [(p, Some(t)), (_, Some(u)), ..] if t < u => p,
+                [(p, Some(_)), (_, None), ..] => p,
+                _ => continue,
+            };
+            add_owner(&dir, &sha, first)?;
+            n += 1;
+        }
+    }
+    Ok((n, many))
+}
+
 pub fn get(dir: &Path, sha: &str) -> Result<Option<(String, Vec<u8>)>, String> {
     let file = dir.join(sha);
     if !file.is_file() {
@@ -97,6 +158,18 @@ pub fn get(dir: &Path, sha: &str) -> Result<Option<(String, Vec<u8>)>, String> {
     let body = std::fs::read(&file).map_err(|e| format!("bytes {}: {e}", file.display()))?;
     let media_type = std::fs::read_to_string(dir.join(format!("{sha}.type"))).map_err(|e| format!("type {}: {e}", dir.display()))?;
     Ok(Some((media_type, body)))
+}
+
+/// #5101 reopen AC26 — may this principal have the file `sha`? Its uploader may; anyone else needs
+/// a row they may read that names the sha AND is owned by an uploader (review 17:06: a row of
+/// their own naming someone else's sha opens nothing). `owners` None: a file from before
+/// uploaders were kept, opened by any readable row naming it until the backfill writes them.
+pub fn may_read(store: &dyn crate::store::RowStore, principal: &str, sha: &str, owners: Option<&[String]>) -> Result<bool, String> {
+    if owners.is_some_and(|o| o.iter().any(|p| p == principal)) {
+        return Ok(true);
+    }
+    let Some(viewer) = crate::store::viewer_iri(principal) else { return Ok(false) };
+    store.holds_seen_by(sha, &viewer, owners)
 }
 
 /// A store failure: the path goes to the log, the caller gets a generic 503 (Kade: no fs paths out).
@@ -108,17 +181,40 @@ fn store_failed(m: &str, instance: &str) -> Reply {
 /// One request to a byte route. `body` is read here, capped at the op's max size plus one
 /// byte, and only after the caller, the sha, the media type and the declared length pass.
 #[allow(clippy::too_many_arguments)]
-pub fn serve(who: &crate::auth::Auth, root: &str, op: &ByteOpDef, sha: &str, path: &str, method: &str,
+pub fn serve(who: &crate::auth::Auth, ctx: &crate::Ctx, root: &str, op: &ByteOpDef, sha: &str, path: &str, method: &str,
              authorization: Option<&str>, content_type: Option<&str>, content_length: Option<u64>, body: &mut dyn Read) -> Reply {
-    if let Err(e) = who.caller(authorization) {
-        let (code, kind) = crate::auth::refusal(&e);
-        return refuse(code, kind, &format!("{e:?}"), path);
-    }
+    let caller = match who.caller(authorization) {
+        Ok(c) => c,
+        Err(e) => {
+            let (code, kind) = crate::auth::refusal(&e);
+            return refuse(code, kind, &format!("{e:?}"), path);
+        }
+    };
+    serve_as(&caller.principal, ctx, root, op, sha, path, method, content_type, content_length, body)
+}
+
+/// The byte route for a signed caller (`principal`, as the verifier named them): what `serve`
+/// does after the token, apart so a test drives it with a caller of its choosing.
+#[allow(clippy::too_many_arguments)]
+pub fn serve_as(principal: &str, ctx: &crate::Ctx, root: &str, op: &ByteOpDef, sha: &str, path: &str, method: &str,
+                content_type: Option<&str>, content_length: Option<u64>, body: &mut dyn Read) -> Reply {
     if !valid_sha(sha) {
         return refuse(422, "bad-sha", "the last segment must be the body's sha256: 64 lowercase hex digits", path);
     }
     let dir = op_dir(root, op);
     match method {
+        // #5101 reopen AC26 — a stored file is served only to a caller who may read a row naming
+        // its sha (its owner, or a grant on that row or its owner): anyone else hears 404, as for
+        // a row, so knowing a sha opens nothing. A product whose data is public skips the check.
+        "GET" if !ctx.reads_public => match owners(&dir, sha).and_then(|o| may_read(ctx.store, principal, sha, o.as_deref())) {
+            Ok(true) => match get(&dir, sha) {
+                Ok(Some((t, b))) => Reply::Bytes(200, t, b),
+                Ok(None) => refuse(404, "not-found", "no bytes with that sha", path),
+                Err(m) => store_failed(&m, path),
+            },
+            Ok(false) => refuse(404, "not-found", "no bytes with that sha", path),
+            Err(m) => store_failed(&m, path),
+        },
         "GET" => match get(&dir, sha) {
             Ok(Some((t, b))) => Reply::Bytes(200, t, b),
             Ok(None) => refuse(404, "not-found", "no bytes with that sha", path),
@@ -142,6 +238,10 @@ pub fn serve(who: &crate::auth::Auth, root: &str, op: &ByteOpDef, sha: &str, pat
             if sha256_hex(&data) != sha {
                 return refuse(422, "sha-mismatch", "the body's sha256 is not the sha in the route; nothing stored", path);
             }
+            // review 17:06 — the uploader first, so their own GET opens the file before any row names it
+            if let Err(m) = add_owner(&dir, sha, principal) {
+                return store_failed(&m, path);
+            }
             match put(&dir, sha, &media_type, &data) {
                 Ok(true) => Reply::Json(201, json!({ "status": "ok", "op": "create", "sha": sha }), Vec::new()),
                 Ok(false) => Reply::Json(200, json!({ "status": "ok", "op": "exists", "sha": sha }), Vec::new()),
@@ -160,6 +260,14 @@ mod tests {
         let d = std::env::temp_dir().join(format!("bytes-5069-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// #5101 reopen AC26 — a gated file is never kept by a shared cache. NEGATIVE PROOF:
+    /// bytes_row_gate_5101's public run fails this by name.
+    #[test]
+    fn ac26_a_stored_file_is_never_kept_by_a_shared_cache() {
+        assert!(CACHE_CONTROL.contains("private") && CACHE_CONTROL.contains("no-store"), "{CACHE_CONTROL}");
+        assert!(!CACHE_CONTROL.contains("public") && !CACHE_CONTROL.contains("max-age"), "{CACHE_CONTROL}");
     }
 
     #[test]

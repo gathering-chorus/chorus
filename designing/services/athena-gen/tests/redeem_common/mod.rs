@@ -864,3 +864,73 @@ pub fn passed(name: &str) -> bool {
 pub fn passed_in(out: &str, name: &str) -> bool {
     out.lines().any(|l| l.contains(name) && l.trim_end().ends_with("ok"))
 }
+
+/// #5101 reopen AC25 — the generated tests that prove a caller's value never shapes a query.
+pub const AC25_TESTS: [&str; 3] = [
+    "ac25_a_link_value_that_is_no_iri_is_refused_before_any_query",
+    "ac25_a_path_name_that_cannot_be_in_an_iri_names_no_row",
+    "ac25_text_with_a_newline_quote_or_trailing_backslash_reads_back_intact",
+];
+/// AC25 NEGATIVE PROOF: the IRI check taken out of link_iri and of exists (a value reaches the query).
+pub const IRI_OFF: [(&str, &str, &str); 2] = [
+    ("src/rules.rs", "    if !crate::store::iri_ok(&iri) {", "    if false && !crate::store::iri_ok(&iri) {"),
+    ("src/store.rs", "        if !iri_ok(iri) {\n            return Ok(false);", "        if false && !iri_ok(iri) {\n            return Ok(false);"),
+];
+/// AC25 NEGATIVE PROOF: the path-name check taken out of the write and the read.
+pub const NAME_OFF: [(&str, &str, &str); 2] = [
+    ("src/main.rs", "(_, Some(n)) if !store::name_ok(n) =>", "(_, Some(n)) if false && !store::name_ok(n) =>"),
+    ("src/main.rs", "4 if !store::name_ok(parts[3]) =>", "4 if false && !store::name_ok(parts[3]) =>"),
+];
+/// AC25 NEGATIVE PROOF: the one escaper stops escaping newlines.
+pub const LIT_OFF: [(&str, &str, &str); 1] = [("src/store.rs", ".replace('\\n', \"\\\\n\")", "")];
+pub fn run_iri_off() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("iri-off", &all_model(), "", "ac25_", &IRI_OFF))
+}
+pub fn run_name_off() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("name-off", &all_model(), "", "ac25_", &NAME_OFF))
+}
+pub fn run_lit_off() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("lit-off", &all_model(), "", "ac25_", &LIT_OFF))
+}
+
+/// #5101 reopen AC26 NEGATIVE PROOF: the stored-file gate taken out (any signed caller is served).
+pub const BYTES_OFF: [(&str, &str, &str); 1] = [("src/bytes.rs", "\"GET\" if !ctx.reads_public => match owners(", "\"GET\" if false && !ctx.reads_public => match owners(")];
+/// AC26 NEGATIVE PROOF (Wren 17:02): a stored file sent as publicly cacheable.
+pub const BYTES_PUBLIC: (&str, &str, &str) = ("src/bytes.rs", "pub const CACHE_CONTROL: &str = \"private, no-store\";", "pub const CACHE_CONTROL: &str = \"public, max-age=14400\";");
+pub fn run_bytes_public() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("bytes-public", &all_model(), "", "ac26_", &[BYTES_PUBLIC]))
+}
+pub fn run_bytes_off() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("bytes-off", &all_model(), "", "ac26_", &BYTES_OFF))
+}
+
+/// #5101 reopen AC27 NEGATIVE PROOF: the update's grant names drift from grant_iri's (15 hex, not
+/// GRANT_HASH): the probe's per-value grant test, which names each grant with grant_iri, fails.
+pub const NAME_DRIFT: (&str, &str, &str) = ("src/redeem.rs", "SUBSTR(SHA256(STR({v})), 1, {GRANT_HASH})", "SUBSTR(SHA256(STR({v})), 1, 15)");
+pub fn run_name_drift() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("name-drift", MODEL, PROBE, "redeem_probe_5101_ac21", &[NAME_DRIFT]))
+}
+
+/// #5101 reopen AC28 NEGATIVE PROOF: PATCH null read as a value again (the label branch and the
+/// required check taken out): the generated ac28 test fails by name.
+pub const NULL_OFF: [(&str, &str, &str); 2] = [
+    ("src/rules.rs", "        if k == \"label\" && v.is_null() && allow_null {", "        if false && k == \"label\" && v.is_null() && allow_null {"),
+    ("src/rules.rs", "            Value::Null if allow_null && f.required =>", "            Value::Null if false && allow_null && f.required =>"),
+];
+pub fn run_null_off() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("null-off", &all_model(), "", "ac28_", &NULL_OFF))
+}
+
+/// #5101 reopen AC29 NEGATIVE PROOF: page files sent with a max-age again.
+pub const MAX_AGE: (&str, &str, &str) = ("src/static_files.rs", "pub const CACHE_CONTROL: &str = \"no-cache\";", "pub const CACHE_CONTROL: &str = \"max-age=14400\";");
+pub fn run_max_age() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("max-age", &all_model(), "", "ac29_", &[MAX_AGE]))
+}

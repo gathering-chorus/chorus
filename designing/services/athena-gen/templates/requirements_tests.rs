@@ -148,9 +148,8 @@ fn req1_patch_changes_named_fields_only_and_null_removes_one() {
     let store = Mem::default();
     let c = class_with_link();
     seed(&store, c, "r1", "wren");
-    // #5101 reopen (run 9, Wren 12:26): not label, which the door refuses to null ("label must
-    // be text"); whether label:null should remove it is a door question, a follow-up on #5101
-    let opt = c.fields.iter().find(|f| !f.required && !matches!(f.name, "ownedBy" | "label"));
+    // #5101 reopen AC28: label included again (a PATCH null clears it like any optional field)
+    let opt = c.fields.iter().find(|f| !f.required && f.name != "ownedBy");
     let keep = c.fields.iter().find(|f| f.required && f.name != "ownedBy").expect("a required field");
     let before = store.values(&iri(c, "r1"), keep.name);
     if let Some(opt) = opt {
@@ -455,4 +454,29 @@ fn negative_proof_without_the_iris_the_mode_is_stored_as_text_5100() {
     let (code, out) = write(&ctx(&store), &caller("art", &[c.graph]), "POST", c, None, &json!({ "name": "share", "mode": "Read" }).to_string());
     assert_eq!(code, 201, "{out}");
     assert_eq!(store.values(&iri(c, "share"), "mode"), ["Read"], "the pre-#5100 form: text the read filter never matches");
+}
+
+/// #5101 reopen AC28 — a PATCH null clears the label (200, gone); null on a required field is
+/// refused 422 naming the field, and the field keeps its value. NEGATIVE PROOF: patch_null_5101's
+/// null-off run (null read as a value again) fails this test by name.
+#[test]
+fn ac28_patch_null_clears_the_label_and_never_a_required_field() {
+    let store = Mem::default();
+    let c = class_with_link();
+    seed(&store, c, "r28", "wren");
+    let (code, out) = write(&ctx(&store), &caller("wren", &[]), "PATCH", c, Some("r28"), &json!({ "label": "named" }).to_string());
+    assert_eq!(code, 200, "{out}");
+    let (code, out) = write(&ctx(&store), &caller("wren", &[]), "PATCH", c, Some("r28"), &json!({ "label": Value::Null }).to_string());
+    if c.fields.iter().any(|f| f.name == "label" && f.required) {
+        assert_eq!((code, out["error"].as_str()), (422, Some("required")), "a required label is never cleared: {out}");
+    } else {
+        assert_eq!(code, 200, "{out}");
+        assert!(store.values(&iri(c, "r28"), "label").is_empty(), "null must clear the label");
+    }
+    let keep = c.fields.iter().find(|f| f.required && f.name != "ownedBy").expect("a required field");
+    let before = store.values(&iri(c, "r28"), keep.name);
+    let (code, out) = write(&ctx(&store), &caller("wren", &[]), "PATCH", c, Some("r28"), &json!({ keep.name: Value::Null }).to_string());
+    assert_eq!((code, out["error"].as_str()), (422, Some("required")), "{out}");
+    assert!(out.to_string().contains(keep.name), "the refusal names {}: {out}", keep.name);
+    assert_eq!(store.values(&iri(c, "r28"), keep.name), before, "a refused null leaves the field");
 }
