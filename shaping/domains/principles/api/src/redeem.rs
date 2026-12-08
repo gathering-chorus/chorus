@@ -144,7 +144,11 @@ pub fn redeem_for(store: &dyn RowStore, op: &RedeemOpDef, web_id: &str, body: &s
     let principal_absent = if member.is_some() { String::new() } else {
         // review 09:26 — free means unused: no triple has it as subject, and none points at it (rows
         // still owned by a deleted principal-<name> must not pass to whoever takes that name)
-        format!("FILTER NOT EXISTS {{ GRAPH ?pg_ {{ <{principal}> ?pp_ ?po_ }} }} FILTER NOT EXISTS {{ GRAPH ?rg_ {{ ?rs_ ?rp_ <{principal}> }} }} ")
+        // Wren 10:18 — and this WebID is no member yet, decided inside the one update (a read before
+        // it would let two redeems by one WebID each make a Principal)
+        format!("FILTER NOT EXISTS {{ GRAPH ?pg_ {{ <{principal}> ?pp_ ?po_ }} }} FILTER NOT EXISTS {{ GRAPH ?rg_ {{ ?rs_ ?rp_ <{principal}> }} }} \
+                 FILTER NOT EXISTS {{ GRAPH ?wg_ {{ ?wp_ <{webid}> ?ww_ FILTER(STR(?ww_) = {w}) }} }} ",
+            webid = iri("Principal", "webId"), w = lit(web_id))
     };
     let update = format!(
         "DELETE {{ GRAPH <{g}> {{ ?i <{status}> {pending} }} }} \
@@ -164,8 +168,11 @@ pub fn redeem_for(store: &dyn RowStore, op: &RedeemOpDef, web_id: &str, body: &s
     }
     // the update matched only if this caller won: the invite now names this Principal
     // Wren 20:45 — a store that cannot say who won is a 503, never read as "already used"
-    let won = match store.rule_hits(&format!("SELECT ?i WHERE {{ GRAPH <{}> {{ ?i <{}> {} ; <{}> <{principal}> }} }}",
-        op.graph, op.code_field, lit(&hash), op.binds_field)) {
+    // won only when the invite now names this Principal AND that Principal is this caller's WebID
+    // (Wren 10:18: two redeems of one code under one name must not both hear 201)
+    let won = match store.rule_hits(&format!("SELECT ?i WHERE {{ GRAPH <{}> {{ ?i <{}> {} ; <{}> <{principal}> }} \
+        GRAPH ?wg_ {{ <{principal}> <{}> ?w FILTER(STR(?w) = {}) }} }}",
+        op.graph, op.code_field, lit(&hash), op.binds_field, iri("Principal", "webId"), lit(web_id))) {
         Ok(n) => n > 0,
         // #5101 AC11 — the write may have committed: let a new member in now, so the retry the 503
         // asks for is answered as this redeem (see redeemed_by)
@@ -179,6 +186,14 @@ pub fn redeem_for(store: &dyn RowStore, op: &RedeemOpDef, web_id: &str, body: &s
     }
     // #5101 AC8 — the update writes nothing when the new Principal or the grant row already exists
     // (a planted grant, or a same-name redeem that won the race): say so, never "already used"
+    // a stranger whose WebID became a member meanwhile (another redeem of theirs won the race)
+    if member.is_none() {
+        match member_of(store, pclass, web_id) {
+            Ok(Some(_)) => return problem(409, "already-member", "this WebID became a member in another redeem"),
+            Ok(None) => {}
+            Err(e) => return problem(503, "store", &e),
+        }
+    }
     let taken: Vec<&String> = if member.is_some() { vec![&permission] } else { vec![&principal, &permission] };
     for row in taken {
         match store.exists(row) {
