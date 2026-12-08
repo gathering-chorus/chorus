@@ -60,6 +60,7 @@ pub const PROBE: &str = r#"
 mod redeem_probe_5101 {
     use super::*;
     use crate::redeem::{code_hash, redeem_for, serve_check};
+    use crate::store::{Cell, Row};
     const CODE: &str = "Tz7-forwarded-link-code";
     fn class(n: &str) -> &'static ClassDef { CLASSES.iter().find(|c| c.name == n).unwrap() }
     fn op() -> &'static crate::model::RedeemOpDef { &crate::model::REDEEM_OPS[0] }
@@ -103,6 +104,51 @@ mod redeem_probe_5101 {
         let (code, _) = redeem_for(&s, op(), "https://id.example/x#me", &json!({ "code": "no-such", "name": "x" }).to_string(), &|| ());
         assert_eq!(code, 404);
         assert_eq!((principals(&s), permissions(&s)), (2, 1), "an unknown code creates nothing");
+    }
+
+    /// A store that fails where it is told to: `update` refuses the redeem's write, `read_after`
+    /// refuses every read made after a write succeeded. Everything else is the real store.
+    struct Faulty { inner: Sparql, update: bool, read_after: bool, wrote: std::sync::atomic::AtomicBool }
+    impl RowStore for Faulty {
+        fn list(&self, c: &ClassDef, l: usize, o: usize) -> Result<(Vec<Row>, usize), String> { self.inner.list(c, l, o) }
+        fn get(&self, c: &ClassDef, n: &str) -> Result<Option<Row>, String> { self.inner.get(c, n) }
+        fn exists(&self, i: &str) -> Result<bool, String> { self.inner.exists(i) }
+        fn version_count(&self, r: &str) -> Result<usize, String> { self.inner.version_count(r) }
+        fn write(&self, g: &str, s: &str, t: Option<&str>, f: &[(String, Vec<Cell>)], w: bool) -> Result<(), String> { self.inner.write(g, s, t, f, w) }
+        fn delete(&self, g: &str, s: &str) -> Result<(), String> { self.inner.delete(g, s) }
+        fn list_seen_by(&self, c: &ClassDef, l: usize, o: usize, v: &str) -> Result<(Vec<Row>, usize), String> { self.inner.list_seen_by(c, l, o, v) }
+        fn get_seen_by(&self, c: &ClassDef, n: &str, v: &str) -> Result<Option<Row>, String> { self.inner.get_seen_by(c, n, v) }
+        fn list_where(&self, c: &ClassDef, l: usize, o: usize, v: Option<&str>, w: &crate::store::Where) -> Result<(Vec<Row>, usize), String> { self.inner.list_where(c, l, o, v, w) }
+        fn rule_hits(&self, q: &str) -> Result<usize, String> {
+            // only the first read after the write fails (the "who won" read): a later read
+            // answers, so a redeem that swallowed the error would say already-used, not 503
+            if self.read_after && self.wrote.swap(false, std::sync::atomic::Ordering::SeqCst) { return Err("store gone".into()); }
+            self.inner.rule_hits(q)
+        }
+        fn redeem_update(&self, u: &str) -> Result<(), String> {
+            if self.update { return Err("write refused".into()); }
+            let r = self.inner.redeem_update(u);
+            self.wrote.store(true, std::sync::atomic::Ordering::SeqCst);
+            r
+        }
+    }
+    fn faulty(update: bool, read_after: bool) -> Faulty {
+        Faulty { inner: store(), update, read_after, wrote: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    /// AC1 NEGATIVE PROOF (Wren 20:45) — a redeem whose write fails leaves nothing behind: no
+    /// Principal, no Permission, and the code still usable; the caller gets 503, not a guess.
+    /// And a store that cannot read the outcome after the write is a 503, never 404 or 409.
+    #[test]
+    fn redeem_probe_5101_ac1_a_failed_redeem_leaves_nothing_and_never_guesses() {
+        let f = faulty(true, false);
+        let (code, out) = redeem_for(&f, op(), SAM, &body("sam"), &|| ());
+        assert_eq!((code, out["error"].clone()), (503, json!("store")), "{out}");
+        assert_eq!((principals(&f.inner), permissions(&f.inner)), (1, 0), "nothing left behind");
+        assert_eq!(serve_check(&f.inner, op(), &json!({ "code": CODE }).to_string()).1["usable"], json!(true), "the code is still unused");
+        let g = faulty(false, true);
+        let (code, out) = redeem_for(&g, op(), SAM, &body("sam"), &|| ());
+        assert_eq!((code, out["error"].clone()), (503, json!("store")), "an unreadable outcome is a 503: {out}");
     }
 
     /// AC2 — a code redeems once, also under a race: two redeems at the same moment, one wins.

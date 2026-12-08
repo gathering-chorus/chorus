@@ -8,6 +8,7 @@
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 @prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 
 chorus:Operation a owl:Class ;
     rdfs:label "Operation" ;
@@ -21,6 +22,28 @@ chorus:operationPath a owl:DatatypeProperty ;
     rdfs:label "operation path" ; rdfs:domain chorus:Operation ; rdfs:range xsd:string .
 chorus:handlerPath a owl:DatatypeProperty ;
     rdfs:label "handler path" ; rdfs:domain chorus:Operation ; rdfs:range xsd:string .
+
+# #5101 — an Operation's kind, and the redeem kind's rows (Wren 20:45: declared here, not only in
+# test Turtle). athena-gen reads operationKind "bytes" (#5069) and "redeem" (#5101); a redeem op
+# names the class whose rows its codes name and the four fields its one conditional update uses.
+chorus:operationKind a owl:DatatypeProperty ;
+    rdfs:label "operation kind" ; rdfs:domain chorus:Operation ; rdfs:range xsd:string ;
+    rdfs:comment "What athena-gen generates for the Operation: \"bytes\" (content-addressed uploads, #5069) or \"redeem\" (a one-time code turned once into a member, #5101); absent, a handler operation (#4744)." .
+chorus:redeemsClass a owl:ObjectProperty ;
+    rdfs:label "redeems class" ; rdfs:domain chorus:Operation ; rdfs:range owl:Class ;
+    rdfs:comment "The class whose rows a redeem operation's codes name (an Invite)." .
+chorus:redeemCode a owl:ObjectProperty ;
+    rdfs:label "redeem code field" ; rdfs:domain chorus:Operation ; rdfs:range rdf:Property ;
+    rdfs:comment "The field holding the sha-256 of the one-time code; the code itself is never stored." .
+chorus:redeemStatus a owl:ObjectProperty ;
+    rdfs:label "redeem status field" ; rdfs:domain chorus:Operation ; rdfs:range rdf:Property ;
+    rdfs:comment "The field the redeem moves from \"pending\" to \"accepted\", only while still pending." .
+chorus:redeemBinds a owl:ObjectProperty ;
+    rdfs:label "redeem binds field" ; rdfs:domain chorus:Operation ; rdfs:range rdf:Property ;
+    rdfs:comment "The field set to the Principal the redeem creates for the signed caller." .
+chorus:redeemGrants a owl:ObjectProperty ;
+    rdfs:label "redeem grants field" ; rdfs:domain chorus:Operation ; rdfs:range rdf:Property ;
+    rdfs:comment "The field naming what the new member gets one Read Permission on." .
 
 chorus:OperationShape a sh:NodeShape ;
     sh:property [ sh:path chorus:ownedBy ; sh:minCount 1 ; sh:maxCount 1 ; sh:class chorus:Principal ] ;  # #5002 AC1 (Jeff 11-18 10:04)

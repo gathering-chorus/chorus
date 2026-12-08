@@ -135,8 +135,12 @@ pub fn redeem_for(store: &dyn RowStore, op: &RedeemOpDef, web_id: &str, body: &s
         return problem(503, "store", &e);
     }
     // the update matched only if this caller won: the invite now names this Principal
-    let won = store.rule_hits(&format!("SELECT ?i WHERE {{ GRAPH <{}> {{ ?i <{}> {} ; <{}> <{principal}> }} }}",
-        op.graph, op.code_field, lit(&hash), op.binds_field)).unwrap_or(0) > 0;
+    // Wren 20:45 — a store that cannot say who won is a 503, never read as "already used"
+    let won = match store.rule_hits(&format!("SELECT ?i WHERE {{ GRAPH <{}> {{ ?i <{}> {} ; <{}> <{principal}> }} }}",
+        op.graph, op.code_field, lit(&hash), op.binds_field)) {
+        Ok(n) => n > 0,
+        Err(e) => return problem(503, "store", &format!("the redeem was written but its outcome could not be read: {e}")),
+    };
     if won {
         refresh();
         return (201, json!({ "principal": format!("principal-{name}"), "status": "accepted" }));
