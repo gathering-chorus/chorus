@@ -107,3 +107,18 @@ pub struct ByteOpDef {
 
 pub const BYTE_OPS: &[ByteOpDef] = &[
 ];
+
+/// #5101 — a redeem operation: POST <route>/check and <route>/redeem, the code in the body.
+pub struct RedeemOpDef {
+    pub domain: &'static str,
+    pub segment: &'static str,
+    pub class: &'static str,
+    pub graph: &'static str,
+    pub code_field: &'static str,
+    pub status_field: &'static str,
+    pub binds_field: &'static str,
+    pub grants_field: &'static str,
+}
+
+pub const REDEEM_OPS: &[RedeemOpDef] = &[
+];

@@ -5,6 +5,7 @@
 
 mod auth;
 mod bytes;
+mod redeem;
 mod checks;
 mod model;
 mod ops;
@@ -520,7 +521,11 @@ fn handle(req: &mut tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setting
     let mut body = String::new();
     let _ = std::io::Read::take(req.as_reader(), 1 << 20).read_to_string(&mut body);
     let authorization = header(req, "Authorization");
-    let (code, out) = route(ctx, &method, url, authorization.as_deref(), &body);
+    // #5101 — an invite's check and redeem: POST only; the code is in the body, never the path
+    let (code, out) = match redeem::find(path).filter(|_| method == "POST") {
+        Some((op, action)) => redeem::serve(ctx.store, who, op, action, authorization.as_deref(), &body),
+        None => route(ctx, &method, url, authorization.as_deref(), &body),
+    };
     // #5069 AC2 — the page: only a GET the router found no route for, under /<product>/
     if method == "GET" && is_unknown_route(code, &out) && !DOMAIN_UNIT {
         if let Some(served) = static_files::lookup(&s.static_dir, path) {

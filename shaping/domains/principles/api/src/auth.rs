@@ -63,6 +63,21 @@ pub fn refusal(e: &AuthError) -> (u16, &'static str) {
 }
 
 impl Auth {
+    /// #5101 — an invite's redeem: a fully verified token whose WebID is not a Principal yet.
+    /// Only the redeem route calls this; every other route uses `caller`.
+    pub fn stranger(&self, authorization: Option<&str>) -> Result<String, AuthError> {
+        let token = authorization.and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("");
+        if token.trim().is_empty() {
+            return Err(AuthError::Missing);
+        }
+        self.verifier.verify_unlisted(token, now())
+    }
+
+    /// #5101 — after a redeem's write: the new member is let in on their next request.
+    pub fn refresh(&self) {
+        self.verifier.refresh_membership();
+    }
+
     pub fn caller(&self, authorization: Option<&str>) -> Result<Caller, AuthError> {
         let token = authorization.and_then(|h| h.strip_prefix("Bearer ")).unwrap_or("");
         let t = now();

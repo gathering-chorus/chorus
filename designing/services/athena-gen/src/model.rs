@@ -115,6 +115,9 @@ pub struct Product {
     /// #5069 AC1 — byte operations (`c:operationKind "bytes"`): content-addressed uploads the
     /// generator writes whole (no handler)
     pub byte_ops: Vec<ByteOp>,
+    /// #5101 AC1 — redeem operations (`c:operationKind "redeem"`): a one-time code turned, once,
+    /// into a new Principal and a Read grant; generated whole (no handler)
+    pub redeem_ops: Vec<RedeemOp>,
     /// #4995 — built for one domain (`--domain`): routes are `/<domain>/<segment>`, not
     /// `/<product>/<domain>/<segment>`
     pub domain_unit: bool,
@@ -130,6 +133,27 @@ pub struct ByteOp {
     pub segment: String,
     pub media_types: Vec<String>,
     pub max_bytes: u64,
+}
+
+/// #5101 AC1 — a redeem Operation (Jeff 12-07: forwarded invites allowed, first redeem wins,
+/// once). POST `<route>/check` answers whether a code is unused and spends nothing; POST
+/// `<route>/redeem` turns it, in one conditional store update, into a Principal for the signed
+/// caller and a Read Permission on what the invite shares, and marks it used. The code travels
+/// only in the request body, never the path, so no log line holds it (Wren 19:04). The caller
+/// is a verified token whose WebID has no Principal yet: redeem alone skips the allow-set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedeemOp {
+    pub name: String,
+    pub domain: String,
+    pub segment: String,
+    /// the class whose rows the codes name (Invite) and its graph
+    pub class: String,
+    pub graph: String,
+    /// IRIs: the code's sha-256, the status (pending → accepted), the Principal it becomes, what it shares
+    pub code_field: String,
+    pub status_field: String,
+    pub binds_field: String,
+    pub grants_field: String,
 }
 
 /// #4744 — an Operation row: served at `/<product>/<domain>/<segment>`, computed by the
@@ -412,7 +436,7 @@ pub fn domain_slice(store: &Store, dname: &str, composed: bool, unit: &str, decl
 /// #4995 — the one path that turns domains into classes. A product and a domain both
 /// come through here; the product adds only which domains it owns and composes.
 fn build(store: &Store, name: &str, domains: &[(String, bool)]) -> Result<Product, ModelError> {
-    let mut out = Product { name: name.to_string(), domains: Vec::new(), operations: Vec::new(), byte_ops: Vec::new(), domain_unit: false };
+    let mut out = Product { name: name.to_string(), domains: Vec::new(), operations: Vec::new(), byte_ops: Vec::new(), redeem_ops: Vec::new(), domain_unit: false };
     let declared = settings(store, name)?;
     for (dname, composed) in domains {
         out.domains.push(domain_slice(store, dname, *composed, name, &declared)?);
@@ -427,6 +451,7 @@ fn build(store: &Store, name: &str, domains: &[(String, bool)]) -> Result<Produc
         out.operations.push(Operation { name: oname, domain: d, segment: o["seg"].clone(), handler: o["h"].clone() });
     }
     out.byte_ops = byte_ops(store, name, &out.domains, &declared)?;
+    out.redeem_ops = redeem_ops(store, name, &out.domains)?;
     Ok(out)
 }
 
@@ -458,6 +483,44 @@ fn byte_ops(store: &Store, name: &str, domains: &[Domain], declared: &[(String, 
     }
     if !out.is_empty() && !declared.iter().any(|(k, v)| k == "server.bytes_dir" && !v.is_empty()) {
         return Err(ModelError(format!("{name} serves byte operations but declares no server.bytes_dir: add a Property row (c:{name} c:hasProperty …)")));
+    }
+    Ok(out)
+}
+
+/// #5101 AC1 — the unit's redeem operations. Each is homed in one of its domains and names the
+/// class it redeems and the four fields the update reads and writes; a missing row, a class
+/// that is not in the home domain, or a field the class does not carry is refused by name,
+/// never generated with a default.
+fn redeem_ops(store: &Store, name: &str, domains: &[Domain]) -> Result<Vec<RedeemOp>, ModelError> {
+    let mut out = Vec::new();
+    for o in select_iri(store, &format!(
+        "SELECT ?o ?d ?seg ?cls ?code ?status ?binds ?grants WHERE {{ \
+           c:{name} c:servesOperation ?o . ?o c:operationKind \"redeem\" ; c:homeDomain ?d ; c:operationPath ?seg . \
+           OPTIONAL {{ ?o c:redeemsClass ?cls }} OPTIONAL {{ ?o c:redeemCode ?code }} OPTIONAL {{ ?o c:redeemStatus ?status }} \
+           OPTIONAL {{ ?o c:redeemBinds ?binds }} OPTIONAL {{ ?o c:redeemGrants ?grants }} }} ORDER BY ?o"))? {
+        let (oname, d) = (local_name(&o["o"]), local_name(&o["d"]));
+        let Some(home) = domains.iter().find(|x| x.name == d) else {
+            return Err(ModelError(format!("operation {oname} is homed in {d}, which {name} neither owns nor composes")));
+        };
+        let need = |k: &str, row: &str| o.get(k).cloned().filter(|v| !v.is_empty())
+            .ok_or_else(|| ModelError(format!("redeem operation {oname} names no c:{row}")));
+        let cls = need("cls", "redeemsClass")?;
+        let class = home.classes.iter().find(|c| c.name == local_name(&cls)).ok_or_else(|| ModelError(format!(
+            "redeem operation {oname} redeems {}, which is not a class of {d}", local_name(&cls))))?;
+        let field = |k: &str, row: &str| -> Result<String, ModelError> {
+            let iri = need(k, row)?;
+            if class.fields.iter().any(|f| f.iris.contains(&iri)) { Ok(iri) } else {
+                Err(ModelError(format!("redeem operation {oname}: c:{row} {} is not a field of {}", local_name(&iri), class.name)))
+            }
+        };
+        if home.classes.iter().any(|c| c.segment == o["seg"]) {
+            return Err(ModelError(format!("redeem operation {oname} uses segment {} in {d}, which a class there already serves", o["seg"])));
+        }
+        out.push(RedeemOp {
+            name: oname.clone(), domain: d.clone(), segment: o["seg"].clone(), class: class.name.clone(), graph: class.graph.clone(),
+            code_field: field("code", "redeemCode")?, status_field: field("status", "redeemStatus")?,
+            binds_field: field("binds", "redeemBinds")?, grants_field: field("grants", "redeemGrants")?,
+        });
     }
     Ok(out)
 }
