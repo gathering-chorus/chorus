@@ -864,3 +864,34 @@ pub fn passed(name: &str) -> bool {
 pub fn passed_in(out: &str, name: &str) -> bool {
     out.lines().any(|l| l.contains(name) && l.trim_end().ends_with("ok"))
 }
+
+/// #5101 reopen AC25 — the generated tests that prove a caller's value never shapes a query.
+pub const AC25_TESTS: [&str; 3] = [
+    "ac25_a_link_value_that_is_no_iri_is_refused_before_any_query",
+    "ac25_a_path_name_that_cannot_be_in_an_iri_names_no_row",
+    "ac25_text_with_a_newline_quote_or_trailing_backslash_reads_back_intact",
+];
+/// AC25 NEGATIVE PROOF: the IRI check taken out of link_iri and of exists (a value reaches the query).
+pub const IRI_OFF: [(&str, &str, &str); 2] = [
+    ("src/rules.rs", "    if !crate::store::iri_ok(&iri) {", "    if false && !crate::store::iri_ok(&iri) {"),
+    ("src/store.rs", "        if !iri_ok(iri) {\n            return Ok(false);", "        if false && !iri_ok(iri) {\n            return Ok(false);"),
+];
+/// AC25 NEGATIVE PROOF: the path-name check taken out of the write and the read.
+pub const NAME_OFF: [(&str, &str, &str); 2] = [
+    ("src/main.rs", "(_, Some(n)) if !store::name_ok(n) =>", "(_, Some(n)) if false && !store::name_ok(n) =>"),
+    ("src/main.rs", "4 if !store::name_ok(parts[3]) =>", "4 if false && !store::name_ok(parts[3]) =>"),
+];
+/// AC25 NEGATIVE PROOF: the one escaper stops escaping newlines.
+pub const LIT_OFF: [(&str, &str, &str); 1] = [("src/store.rs", ".replace('\\n', \"\\\\n\")", "")];
+pub fn run_iri_off() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("iri-off", &all_model(), "", "ac25_", &IRI_OFF))
+}
+pub fn run_name_off() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("name-off", &all_model(), "", "ac25_", &NAME_OFF))
+}
+pub fn run_lit_off() -> &'static str {
+    static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUT.get_or_init(|| generate_and_test("lit-off", &all_model(), "", "ac25_", &LIT_OFF))
+}

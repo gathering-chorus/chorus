@@ -48,6 +48,11 @@ fn link_iri(store: &dyn RowStore, f: &FieldDef, v: &str) -> Result<String, Refus
     } else {
         format!("{NS}{}", v.strip_prefix(&format!("{PREFIX}:")).unwrap_or(v))
     };
+    // #5101 reopen AC25 — the value is checked as an IRI before any query sees it (run 17: a space
+    // reached the store's parser, 503; a crafted value could have shaped the query)
+    if !crate::store::iri_ok(&iri) {
+        return Err(refuse(422, "bad-value", format!("{}: '{v}' is not a row name or an IRI", f.name)).on(f.name));
+    }
     match store.exists(&iri) {
         Ok(true) => Ok(iri),
         Ok(false) => Err(refuse(422, "unknown-target", format!("{}: no row {iri} to link to", f.name)).on(f.name)),

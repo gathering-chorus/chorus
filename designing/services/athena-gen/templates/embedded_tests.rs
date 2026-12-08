@@ -431,3 +431,74 @@ fn a_status_filter_on_a_class_without_one_is_refused_by_name() {
         assert_eq!((code, out["error"].as_str()), (400, Some("unknown-field")), "{}: {out}", c.name);
     }
 }
+
+// ── #5101 reopen AC25: a caller's value never shapes a store query ──
+
+/// Every triple in the store: a refused write must leave it unchanged.
+fn triple_count(s: &Sparql) -> usize {
+    store_engine(s).select("SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } }").unwrap()
+        .first().and_then(|r| r["n"]["value"].as_str()).and_then(|n| n.parse().ok()).unwrap()
+}
+
+/// A link value that is no IRI (run 17: a space reached the parser, 503; a value closing the
+/// IRI could add its own pattern) is refused 422 bad-value before any query, and writes nothing.
+/// NEGATIVE PROOF: iri_splice_5101's iri-off run (the check removed) fails this test by name.
+#[test]
+fn ac25_a_link_value_that_is_no_iri_is_refused_before_any_query() {
+    let c = class_with_link();
+    let f = c.fields.iter().find(|f| f.link && f.name != "ownedBy").unwrap();
+    let store = Sparql::over(Box::new(seeded()));
+    let (code, out) = write(&ctx(&store), &caller("wren"), "POST", c, None, &body_for(c, "e4"));
+    assert_eq!(code, 201, "{out}");
+    let before = triple_count(&store);
+    for bad in ["just some text", "x> ?p ?o } } #", "https://a.example/x> ?p ?o } } #", "a\"b", "a{b}", "a\\b"] {
+        let (code, out) = write(&ctx(&store), &caller("wren"), "PATCH", c, Some("e4"), &json!({ f.name: bad }).to_string());
+        assert_eq!((code, out["error"].as_str()), (422, Some("bad-value")), "{bad:?}: {out}");
+    }
+    assert_eq!(triple_count(&store), before, "a refused link writes nothing");
+    // control: a real target is still linked
+    let (code, out) = write(&ctx(&store), &caller("wren"), "PATCH", c, Some("e4"), &json!({ f.name: format!("target-{}", f.name) }).to_string());
+    assert_eq!(code, 200, "{out}");
+}
+
+/// A row name in a request path that cannot be part of an IRI names no row: 404, never a 503
+/// from a broken query, for a read and a write. NEGATIVE PROOF: the name-off run fails this by name.
+#[test]
+fn ac25_a_path_name_that_cannot_be_in_an_iri_names_no_row() {
+    let c = class_with_link();
+    let store = Sparql::over(Box::new(seeded()));
+    let (code, out) = write(&ctx(&store), &caller("wren"), "POST", c, None, &body_for(c, "e5"));
+    assert_eq!(code, 201, "{out}");
+    for bad in ["e5> ?p ?o } } #", "e 5", "e5\"x", "e5{x}"] {
+        let (code, out) = write(&ctx(&store), &caller("wren"), "PATCH", c, Some(bad), &json!({ "label": "x" }).to_string());
+        assert_eq!((code, out["error"].as_str()), (404, Some("not-found")), "write {bad:?}: {out}");
+        let (code, out) = crate::route(&ctx(&store), "GET", &format!("{}/{bad}", crate::model::route_of(c)), None, "");
+        assert_eq!((code, out["error"].as_str()), (404, Some("not-found")), "read {bad:?}: {out}");
+    }
+    // control: the real name still reads
+    let (code, out) = crate::route(&ctx(&store), "GET", &format!("{}/e5", crate::model::route_of(c)), None, "");
+    assert_eq!(code, 200, "{out}");
+}
+
+/// (Wren 16:43) Text with a newline, a quote or a trailing backslash is written and reads back
+/// unchanged, never a 503: every text value enters a query through store::lit, the one escaper
+/// (redeem's and the version count's included). NEGATIVE PROOF: the lit-off run (newlines no
+/// longer escaped) fails this test by name.
+#[test]
+fn ac25_text_with_a_newline_quote_or_trailing_backslash_reads_back_intact() {
+    let c = class_with_link();
+    let store = Sparql::over(Box::new(seeded()));
+    for (i, v) in ["line one\nline two", "say \"hi\"", "ends with \\", "cr\r\nlf"].iter().enumerate() {
+        let n = format!("t{i}");
+        let mut b: serde_json::Map<String, Value> = serde_json::from_str(&body_for(c, &n)).unwrap();
+        b.insert("label".into(), json!(v));
+        let (code, out) = write(&ctx(&store), &caller("wren"), "POST", c, None, &Value::Object(b).to_string());
+        assert_eq!(code, 201, "{v:?}: {out}");
+        assert_eq!(store.get(c, &n).unwrap().unwrap()["label"], json!(v), "{v:?} reads back");
+        // a second write keeps a version, and the filter takes the text as a value
+        let (code, out) = write(&ctx(&store), &caller("wren"), "PATCH", c, Some(n.as_str()), &json!({ "label": v }).to_string());
+        assert_eq!(code, 200, "{v:?}: {out}");
+    }
+    let q = format!("SELECT ?x WHERE {{ BIND({} AS ?x) }}", crate::store::lit("a\nb\\"));
+    assert_eq!(store_engine(&store).select(&q).unwrap()[0]["x"]["value"], json!("a\nb\\"), "lit() keeps the text");
+}

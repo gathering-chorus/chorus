@@ -89,8 +89,25 @@ fn write_iris(type_of: Option<&str>, k: &str) -> Vec<String> {
     }
 }
 
-fn sparql_str(v: &str) -> String {
+/// #5101 reopen AC25 — the one way a text value enters a query: quoted, with backslash, quote,
+/// newline and carriage return escaped (a tasting note with a quote is text, never SPARQL).
+pub fn lit(v: &str) -> String {
     format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r"))
+}
+
+/// #5101 reopen AC25 — may this caller-given value stand inside `<...>` in a query? An http(s)
+/// or urn IRI of letters, digits and `. _ ~ % : / # -` only (an allowlist: anything else, a
+/// space, `>`, `{`, a quote, is refused before any query runs).
+pub fn iri_ok(v: &str) -> bool {
+    (v.starts_with("http://") || v.starts_with("https://") || v.starts_with("urn:"))
+        && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~%:/#-".contains(&b))
+}
+
+/// #5101 reopen AC25 — may a row name from a request path become part of a row's IRI? Letters,
+/// digits and the IRI-safe marks `. _ ~ % - : @ ! $ & ' ( ) * + , ; =` (rows other doors wrote, a
+/// time-stamped event, keep their names); never `/`, `#`, `?`, `<`, `>`, a quote, a brace or a space.
+pub fn name_ok(v: &str) -> bool {
+    !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~%-:@!$&'()*+,;=".contains(&b))
 }
 
 /// The graph pattern for `w`, over the row `?s` in `graph`.
@@ -98,7 +115,7 @@ pub fn where_pattern(w: &Where, class: &ClassDef) -> String {
     let graph = class.graph;
     let mut out = String::new();
     for (i, (field, value)) in w.eq.iter().enumerate() {
-        let (v, p) = (sparql_str(value), pred(class, field));
+        let (v, p) = (lit(value), pred(class, field));
         out.push_str(&format!(
             "GRAPH <{graph}> {{ ?s {p} ?w{i} }} \
              FILTER(STR(?w{i}) = {v} || (isIRI(?w{i}) && (STRENDS(STR(?w{i}), CONCAT(\"#\", {v})) || STRENDS(STR(?w{i}), CONCAT(\"/\", {v}))))) "
@@ -106,7 +123,7 @@ pub fn where_pattern(w: &Where, class: &ClassDef) -> String {
     }
     for (i, (field, op, value)) in w.bounds.iter().enumerate() {
         out.push_str(&format!(
-            "GRAPH <{graph}> {{ ?s {} ?b{i} }} FILTER(STR(?b{i}) {op} {}) ", pred(class, field), sparql_str(value)
+            "GRAPH <{graph}> {{ ?s {} ?b{i} }} FILTER(STR(?b{i}) {op} {}) ", pred(class, field), lit(value)
         ));
     }
     if let Some((field, _)) = &w.sort {
@@ -115,7 +132,7 @@ pub fn where_pattern(w: &Where, class: &ClassDef) -> String {
     if let Some(q) = &w.q {
         out.push_str(&format!(
             "FILTER EXISTS {{ GRAPH <{graph}> {{ ?s ?qp ?qo }} FILTER(isLiteral(?qo) && CONTAINS(LCASE(STR(?qo)), LCASE({}))) }} ",
-            sparql_str(q)
+            lit(q)
         ));
     }
     out
@@ -138,13 +155,10 @@ pub use crate::rules::Cell;
 fn term(c: &Cell) -> String {
     match c {
         Cell::Link(iri) => format!("<{iri}>"),
-        Cell::Literal(v, dt) => {
-            let esc = v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
-            match *dt {
-                "string" | "" => format!("\"{esc}\""),
-                other => format!("\"{esc}\"^^<http://www.w3.org/2001/XMLSchema#{other}>"),
-            }
-        }
+        Cell::Literal(v, dt) => match *dt {
+            "string" | "" => lit(v),
+            other => format!("{}^^<http://www.w3.org/2001/XMLSchema#{other}>", lit(v)),
+        },
     }
 }
 
@@ -661,13 +675,16 @@ impl RowStore for Sparql {
     }
 
     fn exists(&self, iri: &str) -> Result<bool, String> {
+        // #5101 reopen AC25 — a value that is no IRI names no row, and never reaches the query
+        if !iri_ok(iri) {
+            return Ok(false);
+        }
         Ok(!self.select(&format!("SELECT ?p WHERE {{ GRAPH ?g {{ <{iri}> ?p ?o }} }} LIMIT 1"))?.is_empty())
     }
 
     fn version_count(&self, of_row: &str) -> Result<usize, String> {
-        let lit = of_row.replace('"', "");
         let r = self.select(&format!(
-            "SELECT (COUNT(?v) AS ?n) WHERE {{ GRAPH <{GRAPH_PREFIX}provenance> {{ ?v <{NS}ofRow> \"{lit}\" }} }}"))?;
+            "SELECT (COUNT(?v) AS ?n) WHERE {{ GRAPH <{GRAPH_PREFIX}provenance> {{ ?v <{NS}ofRow> {} }} }}", lit(of_row)))?;
         Ok(r.first().and_then(|x| x["n"]["value"].as_str()).and_then(|n| n.parse().ok()).unwrap_or(0))
     }
 

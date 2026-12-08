@@ -158,6 +158,8 @@ pub fn write(ctx: &Ctx, caller: &auth::Caller, method: &str, class: &ClassDef, n
             Some(n) => return error(422, "bad-name", &format!("'{n}': a name is lowercase letters, digits and -")),
             None => return error(422, "no-name", "POST needs a name"),
         },
+        // #5101 reopen AC25 — a path name that cannot be part of an IRI names no row
+        (_, Some(n)) if !store::name_ok(n) => return error(404, "not-found", "no row with that name"),
         (_, Some(n)) => n.to_string(),
         _ => return error(405, "method", "this route takes GET and POST"),
     };
@@ -327,6 +329,9 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
         None
     } else {
         match who.caller(authorization) {
+            // #5101 reopen AC25 — the caller's principal (the token's agent id when the store
+            // names none) becomes an IRI in the read filter: checked like any caller value
+            Ok(c) if !store::iri_ok(&format!("{}principal-{}", model::NS, c.principal)) => return error(403, "not-a-principal", "the caller's principal is not a name a row can have"),
             Ok(c) => Some(format!("{}principal-{}", model::NS, c.principal)),
             Err(e) => {
                 let (code, kind) = auth::refusal(&e);
@@ -353,6 +358,7 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
                 Err(m) => error(503, "store", &m),
             }
         }
+        4 if !store::name_ok(parts[3]) => error(404, "not-found", "no row with that name"),
         4 => match (match &viewer { Some(v) => store.get_seen_by(class, parts[3], v), None => store.get(class, parts[3]) }) {
             Ok(Some(row)) => (200, envelope(class, path, json!(row))),
             Ok(None) => error(404, "not-found", "no row with that name"),
