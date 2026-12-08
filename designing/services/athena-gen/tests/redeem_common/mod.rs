@@ -840,7 +840,9 @@ pub fn run_owner_off() -> &'static str {
 
 /// #5101 reopen AC24 NEGATIVE PROOF — all-or-none made per value (each value checks only its own
 /// grant): a grant planted for one value lets the other be written, ac24 fails by name.
-pub const PER_VALUE: (&str, &str, &str) = ("src/redeem.rs", "BIND({grant_t2} AS ?p2_)", "BIND({grant_t} AS ?p2_)");
+// the format argument swapped, not the text (run 12: dropping {grant_t2} left a named argument
+// unused, so the variant crate did not compile and the check never ran)
+pub const PER_VALUE: (&str, &str, &str) = ("src/redeem.rs", "grant_t2 = grant_of(\"?t2_\")", "grant_t2 = grant_of(\"?t\")");
 pub fn run_per_value() -> &'static str {
     static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     OUT.get_or_init(|| generate_and_test("per-value", MODEL, PROBE, "redeem_probe_5101_ac24", &[PER_VALUE]))
