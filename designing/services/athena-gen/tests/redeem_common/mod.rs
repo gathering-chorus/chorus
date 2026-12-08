@@ -433,8 +433,11 @@ fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &
     use std::hash::{Hash, Hasher};
     let gen_bin = PathBuf::from(env!("CARGO_BIN_EXE_athena-gen"));
     let gen_stamp = std::fs::metadata(&gen_bin).and_then(|m| m.modified()).map(|t| format!("{t:?}")).unwrap_or_default();
+    // the fixture crate sits outside the repo (run 4: under target/ cargo took it for a member of
+    // the werk's workspace), at one stable path per variant so its build stays incremental
+    let base = std::env::temp_dir().join("athena-gen-5101-fixtures").join(tag);
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (tag, model, probe, filter, swaps, &gen_stamp).hash(&mut h);
+    (tag, model, probe, filter, swaps, &gen_stamp, base.to_string_lossy().to_string()).hash(&mut h);
     let key = format!("{tag}-{:016x}", h.finish());
     let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("target")).join("gen-check-5101");
     let cache = target.join("cache");
@@ -449,7 +452,6 @@ fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &
         if waited > 1800 { let _ = std::fs::remove_dir(&lock); }
     }
     if let Ok(o) = std::fs::read_to_string(&out_file) { let _ = std::fs::remove_dir(&lock); return o; }
-    let base = target.join("fixtures").join(tag);
     let _ = std::fs::remove_dir_all(base.join("designing"));
     let ont = base.join("designing/ontology");
     std::fs::create_dir_all(&ont).unwrap();
@@ -473,7 +475,7 @@ fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &
     let o = Command::new(env!("CARGO")).args(["test", "--offline", "--manifest-path"]).arg(out.join("Cargo.toml"))
         .args([filter]).env("CARGO_TARGET_DIR", target.join("build")).env("CARGO_BUILD_JOBS", "2").output().unwrap();
     let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-    std::fs::write(&out_file, &text).unwrap();
+    if text.contains("test result:") { std::fs::write(&out_file, &text).unwrap(); }
     let _ = std::fs::remove_dir(&lock);
     text
 }
