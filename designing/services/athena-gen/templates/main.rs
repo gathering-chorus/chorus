@@ -135,6 +135,7 @@ fn refused(r: rules::Refusal) -> (u16, Value) {
     (code, v)
 }
 
+//@@identity-guard-fn@@
 /// A write, after the caller is known: shape check → owner or Permission → keep the
 /// displaced version → one atomic store write → event. Nothing is written on a refusal.
 pub fn write(ctx: &Ctx, caller: &auth::Caller, method: &str, class: &ClassDef, name: Option<&str>, body: &str) -> (u16, Value) {
@@ -146,6 +147,7 @@ pub fn write(ctx: &Ctx, caller: &auth::Caller, method: &str, class: &ClassDef, n
     if class.store == "spine" {
         return error(405, "read-only", &format!("a {} is read from the spine log; the hooks write it, never this API", class.name));
     }
+    //@@identity-guard@@
     let parsed: Value = if body.trim().is_empty() && method == "DELETE" { json!({}) } else {
         match serde_json::from_str(body) { Ok(v) => v, Err(e) => return error(400, "bad-json", &e.to_string()) }
     };
@@ -167,6 +169,7 @@ pub fn write(ctx: &Ctx, caller: &auth::Caller, method: &str, class: &ClassDef, n
     let op = match method { "POST" => "create", "PUT" => "replace", "PATCH" => "patch", "DELETE" => "delete", _ => return error(405, "method", "unknown method") };
     if op == "create" && prior.is_some() { return error(409, "exists", &format!("{name} already exists; PATCH or PUT it")); }
     if op != "create" && prior.is_none() { return error(404, "not-found", &format!("no {} named {name}; a {op} never creates", class.name)); }
+    //@@redeem-outcome-guard@@
     if op != "create" {
         if let Err(r) = rules::may_write(class, prior.as_ref(), caller) { rules::event(&ctx.events, &caller.principal, op, class, &name, r.kind); return refused(r); }
     } else if let Err(r) = rules::may_write(class, Some(&json!({ "ownedBy": format!("principal-{}", caller.principal) }).as_object().cloned().unwrap_or_default()), caller) {
