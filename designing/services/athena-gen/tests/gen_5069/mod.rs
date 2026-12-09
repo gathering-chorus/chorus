@@ -34,6 +34,7 @@ wd:TastingShape a sh:NodeShape ; sh:targetClass wd:Tasting ;
 wd:RatingShape a sh:NodeShape ; sh:targetClass wd:Rating ;
   sh:property [ sh:path wd:ofTasting ; sh:minCount 1 ; sh:maxCount 1 ; sh:class wd:Tasting ] ;
   sh:property [ sh:path wd:verdict ; sh:maxCount 1 ; sh:in ( "Again" "Fine" "Not for us" ) ] ;
+  sh:property [ sh:path wd:serve ; sh:maxCount 1 ; sh:in ( "chilled" "cellar" "room" ) ] ;
   sh:property [ sh:path wd:ownedBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
   sh:sparql [ sh:message "one rating per person per bottle" ;
     sh:select """SELECT $this WHERE { $this wine:ofTasting ?t ; wine:ownedBy ?o . ?t wine:ofBottle ?b .

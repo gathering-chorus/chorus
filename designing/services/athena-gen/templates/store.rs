@@ -180,6 +180,21 @@ pub fn where_pattern(w: &Where, class: &ClassDef) -> String {
     out
 }
 
+/// #5069 AC9 (#5086 favorites first) — how a sorted read orders its rows. A field with an sh:in
+/// list sorts by the model's order of it (Again, Fine, Not for us), never the alphabet; rows with
+/// no value come last either way. Any other field sorts by its text, as before.
+pub fn order_by(class: &ClassDef, field: &str, desc: bool) -> String {
+    let Some(d) = class.fields.iter().find(|d| d.name == field && !d.allowed.is_empty()) else {
+        return if desc { "ORDER BY DESC(STR(?ord)) ?s".into() } else { "ORDER BY STR(?ord) ?s".into() };
+    };
+    let vals: &[&str] = if d.allowed_iris.is_empty() { d.allowed } else { d.allowed_iris };
+    let mut rank = vals.len().to_string();
+    for (i, v) in vals.iter().enumerate().rev() {
+        rank = format!("IF(STR(?ord) = {}, {i}, {rank})", lit(v));
+    }
+    format!("ORDER BY (IF(BOUND(?ord), 0, 1)) {} ?s", if desc { format!("DESC({rank})") } else { format!("({rank})") })
+}
+
 /// #4524 — the visibility filter, one pattern for list, count and get. `?s` is the row in
 /// `graph`; `viewer` is the caller's Principal IRI. A Permission whose accessTo is a
 /// member's Principal IRI opens everything that member owns.
@@ -704,7 +719,7 @@ impl RowStore for Sparql {
         let count = self.select(&format!("SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }}"))?;
         let total = count.first().and_then(|r| r["n"]["value"].as_str()).and_then(|n| n.parse().ok()).unwrap_or(0);
         // a sorted read keeps the store's order; an unsorted page is sorted by name, as list does
-        let order = match &w.sort { Some((_, true)) => "ORDER BY DESC(STR(?ord)) ?s", Some((_, false)) => "ORDER BY STR(?ord) ?s", None => "" };
+        let order = match &w.sort { Some((f, desc)) => order_by(class, f, *desc), None => String::new() };
         let page = self.select(&format!("SELECT DISTINCT ?s ?ord WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }} {order} LIMIT {limit} OFFSET {offset}"))?;
         let mut subjects: Vec<String> = Vec::new();
         for r in &page {
