@@ -35,15 +35,20 @@ ENTRIES="$(python3 -c '
 import json,sys
 for s in json.load(open(sys.argv[1]))["stores"]:
     if s.get("backup")=="tar" and s.get("role")=="systemOfRecord" and s["match"].get("kind")=="path":
-        print(s["name"], s["match"]["value"], s.get("backupMinBytes",1000))' "$STORE_MAP")" \
+        print(s["name"], s["match"]["value"], s.get("backupMinBytes",1000), s.get("backupMaxAgeHours",0))' "$STORE_MAP")" \
   || { log "store map unreadable: $STORE_MAP"; exit 1; }
 [ -n "$ENTRIES" ] || { log "store map marks no file tree for backup — refusing to back up nothing"; exit 1; }
 
 ssh -n -o ConnectTimeout=10 "$REMOTE" true 2>/dev/null || { log "$REMOTE unreachable"; spine ops.backup.files.failed reason=unreachable; exit 1; }
 mkdir -p "$LOCAL"
 rc=0
-while read -r name path floor; do
+while read -r name path floor maxage; do
   [ -d "$path" ] || { fail "$name" "$path is not a directory" missing; continue; }
+  # #5108 — a folder another process fills (the Wine Diary api's nightly dumps): a fresh tar of
+  # stale files is not tonight's backup. Its newest file must be younger than backupMaxAgeHours.
+  if [ "${maxage:-0}" -gt 0 ] && [ -z "$(find "$path" -type f -mmin "-$(( maxage * 60 ))" -print -quit 2>/dev/null)" ]; then
+    fail "$name" "the newest file in $path is older than ${maxage}h — whatever writes it has stopped" stale-source; continue
+  fi
   out="$LOCAL/${name}_${STAMP}.tar.gz"
   tar -czf "$out" -C "$(dirname "$path")" "$(basename "$path")" || { fail "$name" "tar failed" tar-failed; continue; }
   size=$(stat -f %z "$out")

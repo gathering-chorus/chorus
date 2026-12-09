@@ -28,20 +28,6 @@
       "backupMinBytes": 52428800
     },
     {
-      "name": "fuseki-wine-diary",
-      "label": "Fuseki /wine-diary dataset (Art's wine diary, its own store)",
-      "machine": "library",
-      "storeType": "fuseki-dataset",
-      "match": {
-        "kind": "fuseki-dataset",
-        "value": "/wine-diary"
-      },
-      "servedBy": "library-com-gathering-fuseki",
-      "role": "systemOfRecord",
-      "basis": "inventory",
-      "backupMinBytes": 1000
-    },
-    {
       "name": "fuseki-staging",
       "label": "Fuseki /staging dataset",
       "machine": "library",
@@ -254,19 +240,20 @@
       "backupMinBytes": 1000
     },
     {
-      "name": "wine-diary-photos",
-      "label": "Wine diary label photos (bottles domain's file store; each image named by its sha256)",
+      "name": "wine-diary-backups",
+      "label": "Wine Diary nightly backups: the api's own store dump (restore-drilled) and its photo archive",
       "machine": "library",
       "storeType": "files",
       "match": {
         "kind": "path",
-        "value": "/Users/jeffbridwell/.wine-diary/data/photos"
+        "value": "/Users/wine-diary/backups"
       },
       "role": "systemOfRecord",
       "basis": "inventory",
       "backup": "tar",
-      "backupMinBytes": 1000,
-      "_note": "#4522 — the bottles domain's LabelPhoto rows live in the diary's store; the images they name live here. A row restored without its image is a broken bottle, so both are backed up."
+      "backupMinBytes": 18000000,
+      "backupMaxAgeHours": 36,
+      "_note": "#5108 — the live diary (an embedded store and its photos under the wine-diary account) is dumped nightly by its own api into this folder (#5089 turns it on); the nightly ships the folder. Replaces fuseki-wine-diary and wine-diary-photos, which held a retired store (7957 bytes on 12-09) and an old photo folder. backupMaxAgeHours: a folder whose newest file is older fails the night (the api stopped writing). Floor from Jeff's manual backup 12-09 08:30: dump 30764 B + photos 37304691 B."
     },
     {
       "name": "spine",
