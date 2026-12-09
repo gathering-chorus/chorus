@@ -100,7 +100,7 @@ pub fn cells(store: &dyn RowStore, class: &ClassDef, body: &Map<String, Value>, 
         let f = field(class, k).ok_or_else(|| refuse(422, "off-model", format!("'{k}' is not a field of {}", class.name)).on(k))?;
         // #5069 AC11 (Wren 18:41) — in a product where a role reads every row of a class, the role a
         // Principal holds is set by the server's rows alone: no API write may give one
-        if !crate::model::ROLE_READS.is_empty() && f.iris.iter().any(|i| *i == format!("{NS}holdsRole")) {
+        if !crate::model::ROLE_READS.is_empty() && f.iris.iter().any(|i| crate::store::role_iris().iter().any(|r| r == i)) {
             return Err(refuse(403, "role-field", format!("{k} is set by the server's own rows, never through the API")).on(k));
         }
         let values: Vec<String> = match v {

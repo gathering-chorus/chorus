@@ -150,3 +150,17 @@ wd:PurchaseShape a sh:NodeShape ; sh:targetClass wd:Purchase ;
 pub fn run_search(tag: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
     crate::redeem_common::generate_and_test(&format!("g5069-{tag}"), &search_model(), &format!("{HELPERS}{probe}"), filter, swaps)
 }
+
+/// #5069 review 19:21 — the search fixture where a founder reads every Bottle (but not Purchases).
+pub fn founder_search_model() -> String {
+    let b = "wd:BottleShape a sh:NodeShape ; sh:targetClass wd:Bottle ;\n";
+    let m = search_model();
+    assert_eq!(m.matches(b).count(), 1, "the fixture's Bottle shape moved");
+    m.replace(b, &format!("{b}  c:readableByRole wd:role-founder ;\n"))
+        .replace("wd:Store, wd:Purchase .", "wd:Store, wd:Purchase, wd:Principal .")
+        + "wd:PrincipalShape a sh:NodeShape ; sh:targetClass wd:Principal ;\n  sh:property [ sh:path wd:holdsRole ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] .\n"
+}
+
+pub fn run_founder_search(tag: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
+    crate::redeem_common::generate_and_test(&format!("g5069-{tag}"), &founder_search_model(), &format!("{HELPERS}{probe}"), filter, swaps)
+}

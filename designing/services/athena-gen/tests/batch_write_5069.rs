@@ -96,7 +96,7 @@ const ALL: [&str; 6] = [
 /// AC7 NEGATIVE PROOF: planning off — each row written as write() reaches it.
 const PLAN_OFF: (&str, &str, &str) = ("src/main.rs", "if op == \"create\" && BATCH.with(|b| b.borrow().is_some()) {", "if false && op == \"create\" && BATCH.with(|b| b.borrow().is_some()) {");
 /// AC7 NEGATIVE PROOF: the whole-batch removal off — a rule refusal leaves the batch.
-const UNDO_OFF: (&str, &str, &str) = ("src/main.rs", "            for q in &planned {\n                if let Err(m) = ctx.store.delete(", "            for q in planned.iter().take(0) {\n                if let Err(m) = ctx.store.delete(");
+const UNDO_OFF: (&str, &str, &str) = ("src/main.rs", "ctx.store.delete_all(&subjects)", "ctx.store.delete_all(&subjects[..0])");
 
 #[test]
 fn ac7_a_batch_is_created_all_or_none_5069() {

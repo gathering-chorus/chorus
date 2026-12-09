@@ -43,6 +43,10 @@ mod rank_probe_5069 {
         let s = rated();
         assert_eq!(sorted(&s, "verdict", true), ["rc", "ra", "rb", "rd"], "Not for us, Fine, Again, then unrated");
         assert_eq!(sorted(&s, "serve", true), ["ra", "rb", "rc", "rd"]);
+        // review 19:21 — a value outside the list (another door wrote it) never tops a descending sort
+        let r = class("Rating");
+        s.engine().update(&format!("INSERT DATA {{ GRAPH <{}> {{ <{}> a <{NS}Rating> ; <{NS}verdict> \"Superb\" . }} }}", r.graph, iri(r, "re"))).unwrap();
+        assert_eq!(&sorted(&s, "verdict", true)[..3], ["rc", "ra", "rb"], "the listed values come first");
     }
 }
 "#;

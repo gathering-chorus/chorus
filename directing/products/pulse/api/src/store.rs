@@ -53,6 +53,11 @@ pub trait RowStore: Send + Sync {
         let _ = rows;
         Err("this store cannot create several rows in one update".into())
     }
+    /// #5069 AC7 — remove several rows in ONE update (a refused batch).
+    fn delete_all(&self, rows: &[(&str, &str)]) -> Result<(), String> {
+        let _ = rows;
+        Err("this store cannot remove several rows in one update".into())
+    }
     /// #5101 — one conditional SPARQL update (an invite's redeem), run as one write. A store
     /// that cannot run a conditional update refuses: a redeem is never split into steps.
     fn redeem_update(&self, _update: &str) -> Result<(), String> {
@@ -187,25 +192,29 @@ pub fn where_pattern(w: &Where, class: &ClassDef, viewer: Option<&str>) -> Strin
     out
 }
 
-/// #5069 AC12 — the month a search word names (january … december, or their first three
-/// letters), any case; None for any other word.
+const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/// #5069 AC12 — the month a search word names: a month's name or any start of it of three
+/// letters or more (may, Sept, dec), any case; None for any other word.
 pub fn month_of(word: &str) -> Option<u32> {
-    const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
     let w = word.to_ascii_lowercase();
-    MONTHS.iter().position(|m| *m == w || (w.len() == 3 && m.starts_with(&w))).map(|i| i as u32 + 1)
+    MONTHS.iter().position(|m| w.len() >= 3 && m.starts_with(&w)).map(|i| i as u32 + 1)
 }
 
-/// The test that a literal `v` holds the search word: its text contains it (any case); a month
-/// word instead matches a date or time in that month (any year), or the month's name as a
-/// whole word in text, so "May" finds a bottle bought in May and never "Mayacamas" (AC12).
+/// The test that a literal `v` holds the search word: its text contains it (any case). A month
+/// word also matches a date or time in that month (any year). A word that is a month's whole
+/// name ("may", "march") matches text only as a whole word or the month's name, so "May" never
+/// finds "Mayacamas"; a shorter form ("mar", "sept") still matches text anywhere, so "mar" finds
+/// "Margaux" (review 19:21), and finds "September" written out.
 fn text_matches(v: &str, word: &str, month: Option<u32>) -> String {
-    match month {
-        None => format!("isLiteral({v}) && CONTAINS(LCASE(STR({v})), LCASE({}))", lit(word)),
-        Some(m) => format!(
-            "isLiteral({v}) && ((DATATYPE({v}) IN (<http://www.w3.org/2001/XMLSchema#date>, <http://www.w3.org/2001/XMLSchema#dateTime>) && MONTH({v}) = {m}) \
-             || REGEX(STR({v}), {}, \"i\"))",
-            lit(&format!("(^|[^a-z]){}([^a-z]|$)", word.to_ascii_lowercase()))),
-    }
+    let contains = format!("CONTAINS(LCASE(STR({v})), LCASE({}))", lit(word));
+    let Some(m) = month else { return format!("isLiteral({v}) && {contains}") };
+    let w = word.to_ascii_lowercase();
+    let name = MONTHS[m as usize - 1];
+    let date = format!("(DATATYPE({v}) IN (<http://www.w3.org/2001/XMLSchema#date>, <http://www.w3.org/2001/XMLSchema#dateTime>) && MONTH({v}) = {m})");
+    let named = format!("REGEX(STR({v}), {}, \"i\")", lit(&format!("(^|[^a-z])({w}|{name})([^a-z]|$)")));
+    let text = if w == name { named } else { format!("({contains} || {named})") };
+    format!("isLiteral({v}) && ({date} || {text})")
 }
 
 /// #5069 AC8 — one declared search path as an EXISTS: from the row `?s`, each step forward or
@@ -256,6 +265,14 @@ fn seen_by_hop(viewer: &str, row: &str, graph_var: &str, sfx: &str) -> String {
     out
 }
 
+/// #5069 AC11 (review 19:21) — the predicate IRIs a Principal's role is written under: the
+/// model's own holdsRole field (as the redeem writes it), or <ns>holdsRole when the product
+/// models no Principal. One place, read by the role read and the role-field guard alike.
+pub fn role_iris() -> Vec<String> {
+    CLASSES.iter().find(|c| c.name == "Principal").filter(|c| c.fields.iter().any(|f| f.name == "holdsRole"))
+        .map(|c| field_iris(c, "holdsRole")).unwrap_or_else(|| vec![format!("{NS}holdsRole")])
+}
+
 /// #5069 AC9 (#5086 favorites first) — how a sorted read orders its rows. A field with an sh:in
 /// list sorts by the model's order of it (Again, Fine, Not for us), never the alphabet; rows with
 /// no value come last either way. Any other field sorts by its text, as before.
@@ -264,11 +281,14 @@ pub fn order_by(class: &ClassDef, field: &str, desc: bool) -> String {
         return if desc { "ORDER BY DESC(STR(?ord)) ?s".into() } else { "ORDER BY STR(?ord) ?s".into() };
     };
     let vals: &[&str] = if d.allowed_iris.is_empty() { d.allowed } else { d.allowed_iris };
-    let mut rank = vals.len().to_string();
+    let n = vals.len();
+    let mut rank = n.to_string();
     for (i, v) in vals.iter().enumerate().rev() {
         rank = format!("IF(STR(?ord) = {}, {i}, {rank})", lit(v));
     }
-    format!("ORDER BY (IF(BOUND(?ord), 0, 1)) {} ?s", if desc { format!("DESC({rank})") } else { format!("({rank})") })
+    // a value outside the list (another door wrote it) sorts after the listed ones both ways,
+    // with the rows that have none (review 19:21)
+    format!("ORDER BY (IF(BOUND(?ord) && ({rank}) < {n}, 0, 1)) {} ?s", if desc { format!("DESC({rank})") } else { format!("({rank})") })
 }
 
 /// #4524 — the visibility filter, one pattern for list, count and get. `?s` is the row in
@@ -744,7 +764,8 @@ impl Sparql {
     fn reads_all(&self, class: &ClassDef, viewer: &str) -> Result<bool, String> {
         for (_, role) in crate::model::ROLE_READS.iter().filter(|(c, _)| *c == class.name) {
             if !iri_ok(viewer) || !iri_ok(role) { continue; }
-            let hit = self.select(&format!("SELECT ?x WHERE {{ GRAPH ?g {{ <{viewer}> <{NS}holdsRole> <{role}> }} BIND(1 AS ?x) }} LIMIT 1"))?;
+            let preds: Vec<String> = role_iris().iter().filter(|p| iri_ok(p)).map(|p| format!("<{p}>")).collect();
+            let hit = self.select(&format!("SELECT ?x WHERE {{ VALUES ?rp {{ {} }} GRAPH ?g {{ <{viewer}> ?rp <{role}> }} BIND(1 AS ?x) }} LIMIT 1", preds.join(" ")))?;
             if !hit.is_empty() { return Ok(true); }
         }
         Ok(false)
@@ -789,9 +810,11 @@ impl RowStore for Sparql {
 
     fn list_where(&self, class: &ClassDef, limit: usize, offset: usize, viewer: Option<&str>, w: &Where) -> Result<(Vec<Row>, usize), String> {
         let (g, c) = (class.graph, class.name);
-        // #5069 AC11 — a viewer holding a role that reads this class reads it whole
-        let viewer = match viewer { Some(v) if self.reads_all(class, v)? => None, v => v };
-        let f = format!("{} {}", viewer.map(|v| seen_by(v, g)).unwrap_or_default(), where_pattern(w, class, viewer));
+        // #5069 AC11 — a viewer holding a role that reads this class reads it whole: the row
+        // filter is lifted, but the hops of a search path stay checked as this viewer (review
+        // 19:21: the role covers this class, never the other rows a path passes through)
+        let row_viewer = match viewer { Some(v) if self.reads_all(class, v)? => None, v => v };
+        let f = format!("{} {}", row_viewer.map(|v| seen_by(v, g)).unwrap_or_default(), where_pattern(w, class, viewer));
         let count = self.select(&format!("SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }}"))?;
         let total = count.first().and_then(|r| r["n"]["value"].as_str()).and_then(|n| n.parse().ok()).unwrap_or(0);
         // a sorted read keeps the store's order; an unsorted page is sorted by name, as list does
@@ -911,11 +934,28 @@ impl RowStore for Sparql {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let marker = format!("urn:batch:{}-{nanos}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         self.engine.update(&create_all_update(rows, &marker))?;
-        let won = self.exists(&marker)?;
+        // review 19:21 — after the insert, whether this batch won is read (three tries); the
+        // marker's removal is housekeeping: a marker left behind changes nothing, so its failure
+        // never turns a written batch into a refusal
+        let mut won = Err(String::new());
+        for _ in 0..3 {
+            won = self.exists(&marker);
+            if won.is_ok() { break; }
+        }
+        let won = won.map_err(|e| format!("the batch was sent but whether it was written could not be read: {e}"))?;
         if won {
-            self.engine.update(&format!("DELETE WHERE {{ GRAPH <{GRAPH_PREFIX}batch> {{ <{marker}> ?p ?o }} }}"))?;
+            let _ = self.engine.update(&format!("DELETE WHERE {{ GRAPH <{GRAPH_PREFIX}batch> {{ <{marker}> ?p ?o }} }}"));
         }
         Ok(won)
+    }
+
+    fn delete_all(&self, rows: &[(&str, &str)]) -> Result<(), String> {
+        if self.engine.as_door().is_some() {
+            return Err("a door-backed store has no atomic multi-row write".into());
+        }
+        let ops: Vec<String> = rows.iter().map(|(g, s)| format!("DELETE WHERE {{ GRAPH <{g}> {{ <{s}> ?p ?o }} }}")).collect();
+        if ops.is_empty() { return Ok(()); }
+        self.engine.update(&ops.join(" ;\n"))
     }
 
     fn redeem_update(&self, update: &str) -> Result<(), String> {

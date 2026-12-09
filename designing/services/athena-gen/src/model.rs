@@ -664,13 +664,13 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
          ?p sh:path ?b ; sh:maxCount ?mx . ?b sh:inversePath ?pred }} GROUP BY ?pred ORDER BY ?pred"))?
         .into_iter().filter_map(|r| Some((r["pred"].clone(), r.get("max")?.parse().ok()?))).collect();
     let readable_by = select_iri(store, &format!(
-        "SELECT DISTINCT ?r WHERE {{ ?s sh:targetClass <{iri}> ; c:readableByRole ?r }} ORDER BY ?r"))?
+        "SELECT DISTINCT ?r WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; c:readableByRole ?r }} ORDER BY ?r"))?
         .into_iter().map(|r| r["r"].clone()).collect();
     // #5069 AC8 — each search path's steps in list order: a member's position is how many cells precede it
     let mut search_paths: Vec<Vec<(String, bool)>> = Vec::new();
     let mut current: Option<String> = None;
     for r in select_iri(store, &format!(
-        "SELECT ?path ?step ?inv (COUNT(?mid) AS ?pos) WHERE {{ ?s sh:targetClass <{iri}> ; c:searchPath ?path . \
+        "SELECT ?path ?step ?inv (COUNT(?mid) AS ?pos) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; c:searchPath ?path . \
            ?path rdf:rest* ?mid . ?mid rdf:rest* ?node . ?node rdf:first ?step . OPTIONAL {{ ?step sh:inversePath ?inv }} }} \
          GROUP BY ?path ?step ?inv ?node ORDER BY ?path ?pos"))? {
         if current.as_deref() != Some(r["path"].as_str()) {
@@ -684,6 +684,9 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
         };
         search_paths.last_mut().expect("a path").push(step);
     }
+    // review 19:21 — in the order of their steps, never the list node's random id, so the same
+    // model always generates the same table
+    search_paths.sort();
     for p in &search_paths {
         if p.last().is_some_and(|(_, inv)| *inv) {
             return Err(ModelError(format!("{name}: a c:searchPath must end on a step forward (onto the text), not an inverse one")));

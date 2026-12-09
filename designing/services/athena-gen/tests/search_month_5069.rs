@@ -27,6 +27,7 @@ mod month_probe_5069 {
             format!("<{}> a <{NS}Purchase> ; <{NS}bottle> <{}> ; <{NS}purchasedOn> {} ; {own} .", r("Purchase", "pa"), r("Bottle", "ba"), d("2025-05-14")),
             format!("<{}> a <{NS}Bottle> ; <http://www.w3.org/2000/01/rdf-schema#label> \"Mayacamas Cabernet\" ; {own} .", r("Bottle", "bm")),
             format!("<{}> a <{NS}Purchase> ; <{NS}bottle> <{}> ; <{NS}purchasedOn> {} ; {own} .", r("Purchase", "pm"), r("Bottle", "bm"), d("2026-03-02")),
+            format!("<{}> a <{NS}Bottle> ; <http://www.w3.org/2000/01/rdf-schema#label> \"Chateau Margaux\" ; {own} .", r("Bottle", "bx")),
         ];
         s.engine().update(&format!("INSERT DATA {{ GRAPH <{g}> {{ {} }} }}", rows.join(" "))).unwrap();
         s
@@ -42,10 +43,13 @@ mod month_probe_5069 {
     fn month_probe_5069_ac12_a_month_word_matches_dates_in_that_month() {
         let s = seeded();
         assert_eq!(find(&s, "may"), ["ba"], "bought in May; never Mayacamas, bought in March");
-        assert_eq!(find(&s, "MAR"), ["bm"]);
+        assert_eq!(find(&s, "MAR"), ["bm", "bx"], "bought in March, and (a short form, review 19:21) Margaux still found by text");
         assert_eq!(find(&s, "Italy, May"), ["ba"], "every word: the country and the month");
         assert!(find(&s, "italy march").is_empty(), "no bottle is both");
         assert_eq!(find(&s, "mayacamas"), ["bm"], "text still finds the name");
+        // Wren 19:16 — any start of a month name of three letters or more
+        assert_eq!((crate::store::month_of("Sept"), crate::store::month_of("dec"), crate::store::month_of("September")), (Some(9), Some(12), Some(9)));
+        assert_eq!((crate::store::month_of("ma"), crate::store::month_of("mayacamas"), crate::store::month_of("marsh")), (None, None, None));
     }
 }
 "#;

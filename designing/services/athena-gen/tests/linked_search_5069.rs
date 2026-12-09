@@ -117,3 +117,44 @@ fn ac8_a_path_must_end_on_text_5069() {
     let err = athena_gen::model::product(&store, "wine").unwrap_err().0;
     assert!(err.contains("must end on a step forward"), "{err}");
 }
+
+/// Review 19:21 (Wren: the key catch) — a founder reads every bottle, but the rows a search path
+/// passes through stay checked as the founder: Jen's private purchase never makes her bottle
+/// match the store it was made at. NEGATIVE PROOF: with the hop check off, it leaks.
+const FOUNDER_PROBE: &str = r#"
+#[cfg(test)]
+mod founder_search_probe_5069 {
+    use super::*;
+    use super::gen_5069_helpers::*;
+    #[test]
+    fn founder_search_probe_5069_a_founders_search_still_checks_every_hop() {
+        let s = store();
+        let g = class("Bottle").graph;
+        let r = |c: &str, n: &str| iri(class(c), n);
+        let rows = [
+            format!("<{NS}principal-art> <{NS}holdsRole> <{NS}role-founder> . <{NS}role-founder> a <{NS}Role> ."),
+            format!("<{}> a <{NS}Bottle> ; <{NS}ownedBy> <{NS}principal-jen> .", r("Bottle", "bj")),
+            format!("<{}> a <{NS}Purchase> ; <{NS}bottle> <{}> ; <{NS}atStore> <{}> ; <{NS}ownedBy> <{NS}principal-jen> .", r("Purchase", "pj"), r("Bottle", "bj"), r("Store", "sx")),
+            format!("<{}> a <{NS}Store> ; <http://www.w3.org/2000/01/rdf-schema#label> \"Costco\" ; <{NS}ownedBy> <{NS}principal-art> .", r("Store", "sx")),
+        ];
+        s.engine().update(&format!("INSERT DATA {{ GRAPH <{g}> {{ {} }} }}", rows.join(" "))).unwrap();
+        let art = format!("{NS}principal-art");
+        let all = crate::store::Where::default();
+        assert_eq!(s.list_where(class("Bottle"), 10, 0, Some(&art), &all).unwrap().1, 1, "the founder reads Jen's bottle");
+        let w = crate::store::Where { q: Some("costco".into()), ..Default::default() };
+        assert_eq!(s.list_where(class("Bottle"), 10, 0, Some(&art), &w).unwrap().1, 0, "but not through her private purchase");
+    }
+}
+"#;
+
+#[test]
+fn ac8_a_founders_search_still_checks_every_hop_5069() {
+    let out = redeem_common::ran(gen_5069::run_founder_search("founder-search", FOUNDER_PROBE, "founder_search_probe_5069", &[])).to_string();
+    assert!(redeem_common::passed_in(&out, "founder_search_probe_5069_a_founders_search_still_checks_every_hop"), "{out}");
+}
+
+#[test]
+fn ac8_negative_proof_a_founders_search_without_the_hop_check_leaks_5069() {
+    redeem_common::fails_by_name(&gen_5069::run_founder_search("founder-search-hop-off", FOUNDER_PROBE, "founder_search_probe_5069", &[HOP_OFF]),
+        &["founder_search_probe_5069_a_founders_search_still_checks_every_hop"], "the hop check off");
+}

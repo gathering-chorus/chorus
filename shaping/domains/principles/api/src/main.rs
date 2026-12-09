@@ -158,6 +158,27 @@ thread_local! {
     static BATCH: std::cell::RefCell<Option<Vec<Planned>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// #5069 AC7 (review 19:21) — planning mode, on while this lives: dropping it (at the end of
+/// planning, or while a panic unwinds) always turns it off and forgets the pending subjects, so
+/// a request after a failed batch is never planned instead of written.
+struct Planning;
+impl Planning {
+    fn start() -> Planning {
+        BATCH.with(|b| *b.borrow_mut() = Some(Vec::new()));
+        rules::PENDING.with(|p| p.borrow_mut().clear());
+        Planning
+    }
+    fn rows(&self) -> Vec<Planned> {
+        BATCH.with(|b| b.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+    }
+}
+impl Drop for Planning {
+    fn drop(&mut self) {
+        BATCH.with(|b| *b.borrow_mut() = None);
+        rules::PENDING.with(|p| p.borrow_mut().clear());
+    }
+}
+
 /// A write, after the caller is known: shape check → owner or Permission → keep the
 /// displaced version → one atomic store write → event. Nothing is written on a refusal.
 pub fn write(ctx: &Ctx, caller: &auth::Caller, method: &str, class: &ClassDef, name: Option<&str>, body: &str) -> (u16, Value) {
@@ -303,8 +324,7 @@ pub fn create_rows(ctx: &Ctx, caller: &auth::Caller, rows: &[Value]) -> (u16, Va
         if !seen.insert(key) { return error(409, "duplicate-row", &format!("row {i} repeats {} {}", key.0, key.1)); }
     }
     // plan: every row through write(), nothing written
-    BATCH.with(|b| *b.borrow_mut() = Some(Vec::new()));
-    rules::PENDING.with(|p| p.borrow_mut().clear());
+    let planning = Planning::start();
     let mut refusal = None;
     for (i, r) in rows.iter().enumerate() {
         let Some(mut obj) = r.as_object().cloned() else { refusal = Some(row_refused(error(400, "bad-json", "a row is a JSON object"), i)); break };
@@ -316,8 +336,8 @@ pub fn create_rows(ctx: &Ctx, caller: &auth::Caller, rows: &[Value]) -> (u16, Va
         let (code, out) = write(ctx, caller, "POST", class, None, &Value::Object(obj).to_string());
         if code != 201 { refusal = Some(row_refused((code, out), i)); break; }
     }
-    let planned = BATCH.with(|b| b.borrow_mut().take()).unwrap_or_default();
-    rules::PENDING.with(|p| p.borrow_mut().clear());
+    let planned = planning.rows();
+    drop(planning);
     if let Some(r) = refusal { return r; }
     // write: one conditional update
     let rows: Vec<(&str, String, &str, Vec<(String, Vec<rules::Cell>)>)> = planned.iter()
@@ -330,10 +350,10 @@ pub fn create_rows(ctx: &Ctx, caller: &auth::Caller, rows: &[Value]) -> (u16, Va
     // the cross-row rules read the store the batch leaves; a refusal removes the whole batch
     for (i, p) in planned.iter().enumerate() {
         if let Err(r) = rules::after_write(ctx.store, p.class, &p.subject, &p.cells) {
-            for q in &planned {
-                if let Err(m) = ctx.store.delete(q.class.graph, &q.subject) {
-                    return error(503, "store", &format!("{}; and the batch could not be removed: {m}", r.message));
-                }
+            // review 19:21 — the whole batch in one update, never row by row
+            let subjects: Vec<(&str, &str)> = planned.iter().map(|q| (q.class.graph, q.subject.as_str())).collect();
+            if let Err(m) = ctx.store.delete_all(&subjects) {
+                return error(503, "store", &format!("{}; and the batch could not be removed: {m}", r.message));
             }
             rules::event(&ctx.events, &caller.principal, "create", p.class, &p.name, r.kind);
             return row_refused(refused(r), i);
