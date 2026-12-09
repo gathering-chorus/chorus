@@ -647,6 +647,18 @@ impl Sparql {
 }
 
 impl Sparql {
+    /// #5069 AC11 — does `viewer` hold a role the model lets read every row of `class`? Read from
+    /// the store's own rows (a Principal's holdsRole, which no API write may set — rules::cells),
+    /// never from anything the caller sends.
+    fn reads_all(&self, class: &ClassDef, viewer: &str) -> Result<bool, String> {
+        for (_, role) in crate::model::ROLE_READS.iter().filter(|(c, _)| *c == class.name) {
+            if !iri_ok(viewer) || !iri_ok(role) { continue; }
+            let hit = self.select(&format!("SELECT ?x WHERE {{ GRAPH ?g {{ <{viewer}> <{NS}holdsRole> <{role}> }} BIND(1 AS ?x) }} LIMIT 1"))?;
+            if !hit.is_empty() { return Ok(true); }
+        }
+        Ok(false)
+    }
+
     /// #4716 — the predicates a row has now, for a door write that replaces it whole.
     fn predicates(&self, graph: &str, subject: &str) -> Result<Vec<String>, String> {
         let rows = self.engine.select(&format!("SELECT DISTINCT ?p WHERE {{ GRAPH <{graph}> {{ <{subject}> ?p ?o }} }}"))?;
@@ -674,6 +686,7 @@ impl RowStore for Sparql {
     }
 
     fn list_seen_by(&self, class: &ClassDef, limit: usize, offset: usize, viewer: &str) -> Result<(Vec<Row>, usize), String> {
+        if self.reads_all(class, viewer)? { return self.list(class, limit, offset); }
         let (g, c, f) = (class.graph, class.name, seen_by(viewer, class.graph));
         let count = self.select(&format!("SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }}"))?;
         let total = count.first().and_then(|r| r["n"]["value"].as_str()).and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -685,6 +698,8 @@ impl RowStore for Sparql {
 
     fn list_where(&self, class: &ClassDef, limit: usize, offset: usize, viewer: Option<&str>, w: &Where) -> Result<(Vec<Row>, usize), String> {
         let (g, c) = (class.graph, class.name);
+        // #5069 AC11 — a viewer holding a role that reads this class reads it whole
+        let viewer = match viewer { Some(v) if self.reads_all(class, v)? => None, v => v };
         let f = format!("{} {}", viewer.map(|v| seen_by(v, g)).unwrap_or_default(), where_pattern(w, class));
         let count = self.select(&format!("SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }}"))?;
         let total = count.first().and_then(|r| r["n"]["value"].as_str()).and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -707,6 +722,7 @@ impl RowStore for Sparql {
     }
 
     fn get_seen_by(&self, class: &ClassDef, name: &str, viewer: &str) -> Result<Option<Row>, String> {
+        if self.reads_all(class, viewer)? { return self.get(class, name); }
         let s = self.subject_of(class, name)?;
         let (g, c, f) = (class.graph, class.name, seen_by(viewer, class.graph));
         let hit = self.select(&format!("SELECT ?s WHERE {{ BIND(<{s}> AS ?s) GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }} LIMIT 1"))?;

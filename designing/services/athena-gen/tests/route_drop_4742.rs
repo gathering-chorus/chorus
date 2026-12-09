@@ -15,7 +15,7 @@ fn product(classes: &[(&str, &str)]) -> Product {
             domains.push(Domain { name: d.to_string(), composed: false, classes: Vec::new() });
         }
         let dom = domains.iter_mut().find(|x| x.name == *d).unwrap();
-        dom.classes.push(Class { name: seg.to_string(), segment: seg.to_string(), graph: format!("urn:g:{d}"), store: "graph".into(), fields: Vec::new(), sparql_rules: Vec::new(), inverse_max: Vec::new() });
+        dom.classes.push(Class { name: seg.to_string(), segment: seg.to_string(), graph: format!("urn:g:{d}"), store: "graph".into(), fields: Vec::new(), sparql_rules: Vec::new(), inverse_max: Vec::new(), readable_by: Vec::new() });
     }
     Product { name: "pulse".into(), domains, operations: Vec::new(), byte_ops: Vec::new(), redeem_ops: Vec::new(), domain_unit: false }
 }

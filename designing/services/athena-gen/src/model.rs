@@ -96,6 +96,9 @@ pub struct Class {
     /// #5065 AC4 (Borg Queen 17:47) — `sh:property [ sh:path [ sh:inversePath P ] ; sh:maxCount N ]`:
     /// at most N rows may point at a row of this class through P (one rating per tasting).
     pub inverse_max: Vec<(String, u32)>,
+    /// #5069 AC11 — `c:readableByRole <role>` on the shape: a caller holding that role (its
+    /// Principal row's holdsRole, a server row) reads every row of this class
+    pub readable_by: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -656,7 +659,10 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
         "SELECT ?pred (MIN(?mx) AS ?max) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:property ?p . \
          ?p sh:path ?b ; sh:maxCount ?mx . ?b sh:inversePath ?pred }} GROUP BY ?pred ORDER BY ?pred"))?
         .into_iter().filter_map(|r| Some((r["pred"].clone(), r.get("max")?.parse().ok()?))).collect();
-    Ok(Class { segment: segment(domain, &name), name, graph, store: row_store, fields, sparql_rules, inverse_max })
+    let readable_by = select_iri(store, &format!(
+        "SELECT DISTINCT ?r WHERE {{ ?s sh:targetClass <{iri}> ; c:readableByRole ?r }} ORDER BY ?r"))?
+        .into_iter().map(|r| r["r"].clone()).collect();
+    Ok(Class { segment: segment(domain, &name), name, graph, store: row_store, fields, sparql_rules, inverse_max, readable_by })
 }
 
 /// The model's version (designing/data/model-version.ttl), so every response can say

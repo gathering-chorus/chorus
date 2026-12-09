@@ -106,3 +106,17 @@ pub fn run_ops(tag: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)
     crate::redeem_common::generate_and_test_with(&format!("g5069-{tag}"), &format!("{MODEL}{OPS}"),
         &[("designing/handlers/read_label.rs", READ_LABEL), ("designing/handlers/count.rs", COUNT)], &format!("{HELPERS}{probe}"), filter, swaps)
 }
+
+/// #5069 AC11 — the fixture where a role reads every Tasting: the Tasting shape names
+/// c:readableByRole wd:role-founder, and Principals (owned by themselves) carry holdsRole.
+pub fn roles_model() -> String {
+    let t = "wd:TastingShape a sh:NodeShape ; sh:targetClass wd:Tasting ;\n";
+    assert_eq!(MODEL.matches(t).count(), 1, "the fixture's Tasting shape moved");
+    MODEL.replace(t, &format!("{t}  c:readableByRole wd:role-founder ;\n"))
+        .replace("c:tastings c:definesVocabulary wd:Tasting, wd:Rating .", "c:tastings c:definesVocabulary wd:Tasting, wd:Rating, wd:Principal .")
+        + "wd:PrincipalShape a sh:NodeShape ; sh:targetClass wd:Principal ;\n  sh:property [ sh:path wd:holdsRole ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;\n  sh:property [ sh:path wd:ownedBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] .\n"
+}
+
+pub fn run_roles(tag: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
+    crate::redeem_common::generate_and_test(&format!("g5069-{tag}"), &roles_model(), &format!("{HELPERS}{probe}"), filter, swaps)
+}

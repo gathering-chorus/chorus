@@ -324,6 +324,12 @@ fn model_rs_rules(p: &Product) -> String {
             s.push_str(&format!("    ({}, {}, {}),\n", lit(&c.name), lit(sel), lit(msg)));
         }
     }
+    s.push_str("];\n\n/// #5069 AC11 — (class, role IRI): a caller holding the role reads every row of the class.\npub const ROLE_READS: &[(&str, &str)] = &[\n");
+    for c in p.domains.iter().filter(|d| !d.composed).flat_map(|d| &d.classes) {
+        for r in &c.readable_by {
+            s.push_str(&format!("    ({}, {}),\n", lit(&c.name), lit(r)));
+        }
+    }
     s.push_str("];\n\n/// #5065 AC4 — sh:inversePath caps: (class, predicate, most rows that may point at one row through it).\npub const INVERSE_MAX: &[(&str, &str, usize)] = &[\n");
     for c in p.domains.iter().filter(|d| !d.composed).flat_map(|d| &d.classes) {
         for (pred, max) in &c.inverse_max {
