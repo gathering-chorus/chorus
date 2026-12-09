@@ -96,6 +96,13 @@ pub struct Class {
     /// #5065 AC4 (Borg Queen 17:47) — `sh:property [ sh:path [ sh:inversePath P ] ; sh:maxCount N ]`:
     /// at most N rows may point at a row of this class through P (one rating per tasting).
     pub inverse_max: Vec<(String, u32)>,
+    /// #5069 AC11 — `c:readableByRole <role>` on the shape: a caller holding that role (its
+    /// Principal row's holdsRole, a server row) reads every row of this class
+    pub readable_by: Vec<String>,
+    /// #5069 AC8 — `c:searchPath ( step … )` on the shape: the paths a text search of this class
+    /// also reads. A step is a predicate IRI followed forward, or `[ sh:inversePath p ]` (back);
+    /// the last step lands on the text. Each path in model order of its steps.
+    pub search_paths: Vec<Vec<(String, bool)>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +171,12 @@ pub struct Operation {
     pub domain: String,
     pub segment: String,
     pub handler: String,
+    /// #5069 AC6 — "GET" (a computation read under the read rule) or "POST" (a computation that
+    /// creates rows): `c:operationMethod`, GET when unsaid
+    pub method: String,
+    /// #5069 AC6 — a POST operation's input (`c:inputClass`, a class whose shape the request body
+    /// is checked against with the write door's own rules); None for GET
+    pub input: Option<Class>,
 }
 
 #[derive(Debug)]
@@ -442,13 +455,24 @@ fn build(store: &Store, name: &str, domains: &[(String, bool)]) -> Result<Produc
         out.domains.push(domain_slice(store, dname, *composed, name, &declared)?);
     }
     // #4744 — an operation lives in one of the unit's own domains, or it is refused by name
-    for o in select(store, &format!(
-        "SELECT ?o ?d ?seg ?h WHERE {{ c:{name} c:servesOperation ?o . ?o c:homeDomain ?d ; c:operationPath ?seg ; c:handlerPath ?h }} ORDER BY ?o"))? {
-        let (oname, d) = (o["o"].clone(), o["d"].clone());
+    let prefix = declared.iter().find(|(k, _)| k == "store.graph_prefix").map(|(_, v)| v.clone());
+    for o in select_iri(store, &format!(
+        "SELECT ?o ?d ?seg ?h ?m ?ic WHERE {{ c:{name} c:servesOperation ?o . ?o c:homeDomain ?d ; c:operationPath ?seg ; c:handlerPath ?h \
+           OPTIONAL {{ ?o c:operationMethod ?m }} OPTIONAL {{ ?o c:inputClass ?ic }} }} ORDER BY ?o"))? {
+        let (oname, d) = (local_name(&o["o"]), local_name(&o["d"]));
         if !out.domains.iter().any(|x| x.name == d) {
             return Err(ModelError(format!("operation {oname} is homed in {d}, which {name} neither owns nor composes")));
         }
-        out.operations.push(Operation { name: oname, domain: d, segment: o["seg"].clone(), handler: o["h"].clone() });
+        // #5069 AC6 — a POST operation names the class its input is checked against; GET names none
+        let method = o.get("m").cloned().unwrap_or_else(|| "GET".into());
+        let input = match (method.as_str(), o.get("ic")) {
+            ("GET", None) => None,
+            ("GET", Some(_)) => return Err(ModelError(format!("operation {oname} is GET and names a c:inputClass: only a POST operation takes input"))),
+            ("POST", Some(ic)) => Some(class(store, &d, ic, prefix.as_deref(), name)?),
+            ("POST", None) => return Err(ModelError(format!("POST operation {oname} names no c:inputClass: its input is checked against one"))),
+            (m, _) => return Err(ModelError(format!("operation {oname}: c:operationMethod \"{m}\" is not GET or POST"))),
+        };
+        out.operations.push(Operation { name: oname, domain: d, segment: o["seg"].clone(), handler: o["h"].clone(), method, input });
     }
     out.byte_ops = byte_ops(store, name, &out.domains, &declared)?;
     out.redeem_ops = redeem_ops(store, name, &out.domains)?;
@@ -639,7 +663,36 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
         "SELECT ?pred (MIN(?mx) AS ?max) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; sh:property ?p . \
          ?p sh:path ?b ; sh:maxCount ?mx . ?b sh:inversePath ?pred }} GROUP BY ?pred ORDER BY ?pred"))?
         .into_iter().filter_map(|r| Some((r["pred"].clone(), r.get("max")?.parse().ok()?))).collect();
-    Ok(Class { segment: segment(domain, &name), name, graph, store: row_store, fields, sparql_rules, inverse_max })
+    let readable_by = select_iri(store, &format!(
+        "SELECT DISTINCT ?r WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; c:readableByRole ?r }} ORDER BY ?r"))?
+        .into_iter().map(|r| r["r"].clone()).collect();
+    // #5069 AC8 — each search path's steps in list order: a member's position is how many cells precede it
+    let mut search_paths: Vec<Vec<(String, bool)>> = Vec::new();
+    let mut current: Option<String> = None;
+    for r in select_iri(store, &format!(
+        "SELECT ?path ?step ?inv (COUNT(?mid) AS ?pos) WHERE {{ <{iri}> rdfs:subClassOf* ?anc . ?s sh:targetClass ?anc ; c:searchPath ?path . \
+           ?path rdf:rest* ?mid . ?mid rdf:rest* ?node . ?node rdf:first ?step . OPTIONAL {{ ?step sh:inversePath ?inv }} }} \
+         GROUP BY ?path ?step ?inv ?node ORDER BY ?path ?pos"))? {
+        if current.as_deref() != Some(r["path"].as_str()) {
+            current = Some(r["path"].clone());
+            search_paths.push(Vec::new());
+        }
+        let step = match r.get("inv") {
+            Some(p) => (p.clone(), true),
+            None if r["step"].starts_with("http") => (r["step"].clone(), false),
+            None => return Err(ModelError(format!("{name}: a c:searchPath step is neither an IRI nor [ sh:inversePath p ]"))),
+        };
+        search_paths.last_mut().expect("a path").push(step);
+    }
+    // review 19:21 — in the order of their steps, never the list node's random id, so the same
+    // model always generates the same table
+    search_paths.sort();
+    for p in &search_paths {
+        if p.last().is_some_and(|(_, inv)| *inv) {
+            return Err(ModelError(format!("{name}: a c:searchPath must end on a step forward (onto the text), not an inverse one")));
+        }
+    }
+    Ok(Class { segment: segment(domain, &name), name, graph, store: row_store, fields, sparql_rules, inverse_max, readable_by, search_paths })
 }
 
 /// The model's version (designing/data/model-version.ttl), so every response can say

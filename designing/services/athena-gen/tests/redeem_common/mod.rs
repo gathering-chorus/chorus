@@ -669,7 +669,13 @@ pub fn repo() -> PathBuf {
 /// Generate the fixture, add the probe, build and run it once per test process.
 /// Generate `model` with the real athena-gen, optionally swap one string in the generated main.rs
 /// (a mutation), append `probe` to its embedded tests, build it and run the tests named `filter`.
-fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
+pub fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
+    generate_and_test_with(tag, model, &[], probe, filter, swaps)
+}
+
+/// The same, with repo files beside the model (an operation's handler, #5069 AC6): (path from
+/// the fixture root, text).
+pub fn generate_and_test_with(tag: &str, model: &str, files: &[(&str, &str)], probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
     // review 09:26 — one build per fixture variant per generator, shared by every test binary: a
     // stable folder per tag (cargo's fingerprints hold) and the output cached under a key of
     // everything that decides it, behind a lock so two binaries never build the same one at once
@@ -687,7 +693,7 @@ fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &
         .flat_map(|d| std::fs::read_dir(crate_dir.join(d)).into_iter().flatten().flatten().map(|e| e.path())).collect();
     sources.sort();
     for f in &sources { (f.to_string_lossy().to_string(), std::fs::read(f).unwrap_or_default()).hash(&mut h); }
-    (tag, model, probe, filter, swaps, &gen_stamp, base.to_string_lossy().to_string()).hash(&mut h);
+    (tag, model, files, probe, filter, swaps, &gen_stamp, base.to_string_lossy().to_string()).hash(&mut h);
     let key = format!("{tag}-{:016x}", h.finish());
     let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("target")).join("gen-check-5101");
     let cache = target.join("cache");
@@ -708,6 +714,11 @@ fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &
     let ont = base.join("designing/ontology");
     std::fs::create_dir_all(&ont).unwrap();
     std::fs::write(ont.join("m.ttl"), model).unwrap();
+    for (path, text) in files {
+        let f = base.join(path);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
+    }
     let out = base.join("api");
     let gen = Command::new(&gen_bin)
         .args(["generate", "--root"]).arg(&base).args(["--product", "wine", "--out"]).arg(&out)
@@ -933,4 +944,12 @@ pub const MAX_AGE: (&str, &str, &str) = ("src/static_files.rs", "pub const CACHE
 pub fn run_max_age() -> &'static str {
     static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     OUT.get_or_init(|| generate_and_test("max-age", &all_model(), "", "ac29_", &[MAX_AGE]))
+}
+
+/// #5069 (Wren 19:42) — a NEGATIVE PROOF that fails for the reason it exists: the test failed
+/// by name AND its output carries the assertion message that names the guarded condition, so a
+/// test that fails earlier for another reason (a wrong count) never counts as the proof.
+pub fn fails_with(out: &str, test: &str, message: &str) {
+    fails_by_name(out, &[test], message);
+    assert!(out.contains(message), "{test} failed, but not on \"{message}\":\n{out}");
 }

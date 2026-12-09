@@ -4,15 +4,29 @@
 use serde_json::Value;
 
 
-/// Is `/<product>/<domain>/<segment>` an operation?
+/// Is `/<product>/<domain>/<segment>` a GET operation?
 pub fn has(domain: &str, segment: &str) -> bool {
     let ops: &[(&str, &str)] = &[];
     ops.contains(&(domain, segment))
 }
 
-/// The operation served at `/<product>/<domain>/<segment>[/<rest>…]`, if any.
+/// #5069 AC6 — is `/<product>/<domain>/<segment>` a POST operation?
+pub fn has_post(domain: &str, segment: &str) -> bool {
+    let ops: &[(&str, &str)] = &[];
+    ops.contains(&(domain, segment))
+}
+
+/// The GET operation served at `/<product>/<domain>/<segment>[/<rest>…]`, if any.
 pub fn route(ctx: &crate::Ctx, domain: &str, segment: &str, rest: &[&str], query: &str) -> Option<(u16, Value)> {
     match (domain, segment) {
         _ => { let _ = (ctx, rest, query); None }
+    }
+}
+
+/// #5069 AC6 — the POST operation at `/<product>/<domain>/<segment>`: its handler's `post(ctx, caller, input)`
+/// answers the rows to create (written all or none through the batch), or a refusal.
+pub fn route_post(ctx: &crate::Ctx, caller: &str, domain: &str, segment: &str, input: &serde_json::Map<String, Value>) -> Option<Result<Vec<Value>, (u16, String)>> {
+    match (domain, segment) {
+        _ => { let _ = (ctx, caller, input); None }
     }
 }

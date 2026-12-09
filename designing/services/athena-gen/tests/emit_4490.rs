@@ -30,6 +30,8 @@ fn pulse() -> Product {
                 }],
                 sparql_rules: Vec::new(),
                 inverse_max: Vec::new(),
+                readable_by: Vec::new(),
+                search_paths: Vec::new(),
             }],
         }],
         operations: Vec::new(),

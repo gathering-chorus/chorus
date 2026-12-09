@@ -81,6 +81,10 @@ pub const CLASSES: &[ClassDef] = &[
     },
 ];
 
+/// #5069 AC6 — a POST operation's input, by the operation's (domain, segment).
+pub const INPUTS: &[ClassDef] = &[
+];
+
 /// #5065 AC6 — the value rules the model puts on fields (checks.rs applies them on every write).
 pub const CHECKS: &[crate::checks::Check] = &[
     crate::checks::Check { class: "Principle", field: "jeffReading", min_inclusive: None, max_inclusive: None, min_length: Some(20), max_length: None, pattern: None },
@@ -91,6 +95,14 @@ pub const CHECKS: &[crate::checks::Check] = &[
 
 /// #5065 AC4 — each class's sh:sparql rules: a write the SELECT answers for is refused and undone.
 pub const SPARQL_RULES: &[(&str, &str, &str)] = &[
+];
+
+/// #5069 AC11 — (class, role IRI): a caller holding the role reads every row of the class.
+pub const ROLE_READS: &[(&str, &str)] = &[
+];
+
+/// #5069 AC8 — (class, steps): a text search of the class also reads the text at each path's end; a step is (predicate, inverse).
+pub const SEARCH_PATHS: &[(&str, &[(&str, bool)])] = &[
 ];
 
 /// #5065 AC4 — sh:inversePath caps: (class, predicate, most rows that may point at one row through it).

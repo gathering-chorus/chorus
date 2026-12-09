@@ -46,6 +46,18 @@ pub trait RowStore: Send + Sync {
     fn rule_hits(&self, _select: &str) -> Result<usize, String> {
         Err("this store cannot check the model's sh:sparql rules".into())
     }
+    /// #5069 AC7 — create every row of a batch in ONE conditional update: written only if none
+    /// of the subjects exists yet (two batches racing on a name: one wins, the other writes
+    /// nothing). Ok(false): the condition failed and nothing was written.
+    fn create_all(&self, rows: &[(&str, String, &str, Vec<(String, Vec<Cell>)>)]) -> Result<bool, String> {
+        let _ = rows;
+        Err("this store cannot create several rows in one update".into())
+    }
+    /// #5069 AC7 — remove several rows in ONE update (a refused batch).
+    fn delete_all(&self, rows: &[(&str, &str)]) -> Result<(), String> {
+        let _ = rows;
+        Err("this store cannot remove several rows in one update".into())
+    }
     /// #5101 — one conditional SPARQL update (an invite's redeem), run as one write. A store
     /// that cannot run a conditional update refuses: a redeem is never split into steps.
     fn redeem_update(&self, _update: &str) -> Result<(), String> {
@@ -146,7 +158,7 @@ pub fn viewer_iri(principal: &str) -> Option<String> {
 }
 
 /// The graph pattern for `w`, over the row `?s` in `graph`.
-pub fn where_pattern(w: &Where, class: &ClassDef) -> String {
+pub fn where_pattern(w: &Where, class: &ClassDef, viewer: Option<&str>) -> String {
     let graph = class.graph;
     let mut out = String::new();
     for (i, (field, value)) in w.eq.iter().enumerate() {
@@ -165,12 +177,118 @@ pub fn where_pattern(w: &Where, class: &ClassDef) -> String {
         out.push_str(&format!("OPTIONAL {{ GRAPH <{graph}> {{ ?s {} ?ord }} }} ", pred(class, field)));
     }
     if let Some(q) = &w.q {
-        out.push_str(&format!(
-            "FILTER EXISTS {{ GRAPH <{graph}> {{ ?s ?qp ?qo }} FILTER(isLiteral(?qo) && CONTAINS(LCASE(STR(?qo)), LCASE({}))) }} ",
-            lit(q)
-        ));
+        // #5069 AC12 (Jeff's "Italian, May") — every word of q must be found; a word is found in
+        // the row's own text, or (AC8) at the end of a path its shape declares. q enters the query
+        // only through lit(), and both sides are lower-cased (Wren 19:12).
+        for word in q.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()) {
+            let m = month_of(word);
+            let mut found = vec![format!("EXISTS {{ GRAPH <{graph}> {{ ?s ?qp ?qo }} FILTER({}) }}", text_matches("?qo", word, m))];
+            for (k, (_, steps)) in crate::model::SEARCH_PATHS.iter().filter(|(c, _)| *c == class.name).enumerate() {
+                found.push(path_pattern(k, steps, word, m, viewer));
+            }
+            out.push_str(&format!("FILTER( {} ) ", found.join(" || ")));
+        }
     }
     out
+}
+
+const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/// #5069 AC12 — the month a search word names: a month's name or any start of it of three
+/// letters or more (may, Sept, dec), any case; None for any other word.
+pub fn month_of(word: &str) -> Option<u32> {
+    let w = word.to_ascii_lowercase();
+    MONTHS.iter().position(|m| w.len() >= 3 && m.starts_with(&w)).map(|i| i as u32 + 1)
+}
+
+/// The test that a literal `v` holds the search word: its text contains it (any case). A month
+/// word also matches a date or time in that month (any year). A word that is a month's whole
+/// name ("may", "march") matches text only as a whole word or the month's name, so "May" never
+/// finds "Mayacamas"; a shorter form ("mar", "sept") still matches text anywhere, so "mar" finds
+/// "Margaux" (review 19:21), and finds "September" written out.
+fn text_matches(v: &str, word: &str, month: Option<u32>) -> String {
+    let contains = format!("CONTAINS(LCASE(STR({v})), LCASE({}))", lit(word));
+    let Some(m) = month else { return format!("isLiteral({v}) && {contains}") };
+    let w = word.to_ascii_lowercase();
+    let name = MONTHS[m as usize - 1];
+    let date = format!("(DATATYPE({v}) IN (<http://www.w3.org/2001/XMLSchema#date>, <http://www.w3.org/2001/XMLSchema#dateTime>) && MONTH({v}) = {m})");
+    let named = format!("REGEX(STR({v}), {}, \"i\")", lit(&format!("(^|[^a-z])({w}|{name})([^a-z]|$)")));
+    let text = if w == name { named } else { format!("({contains} || {named})") };
+    format!("isLiteral({v}) && ({date} || {text})")
+}
+
+/// #5069 AC8 — one declared search path as an EXISTS: from the row `?s`, each step forward or
+/// back, through rows the viewer may read (every hop: the same visibility rule as a row read),
+/// to a text that holds the search word (text_matches). `k` keeps each path's names apart.
+fn path_pattern(k: usize, steps: &[(&str, bool)], word: &str, month: Option<u32>, viewer: Option<&str>) -> String {
+    let mut body = String::new();
+    let var = |i: usize| if i == 0 { "?s".to_string() } else { format!("?sp{k}_{i}") };
+    for (i, (p, inverse)) in steps.iter().enumerate() {
+        let (from, to) = (var(i), var(i + 1));
+        if *inverse {
+            body.push_str(&format!("GRAPH ?sg{k}_{i} {{ {to} <{p}> {from} }} "));
+        } else {
+            body.push_str(&format!("GRAPH ?sg{k}_{i} {{ {from} <{p}> {to} }} "));
+        }
+        // every row the path passes through (not the start, which the read already filters,
+        // and not the text at the end) must be one the viewer may read
+        if i + 1 < steps.len() {
+            if let Some(v) = viewer {
+                let hop = var(i + 1);
+                body.push_str(&format!("GRAPH ?sr{k}_{i} {{ {hop} a ?st{k}_{i} }} "));
+                body.push_str(&seen_by_hop(v, &hop, &format!("?sr{k}_{i}"), &format!("{k}_{i}")));
+                body.push(' ');
+            }
+        }
+    }
+    let end = var(steps.len());
+    format!("EXISTS {{ {body}FILTER({}) }}", text_matches(&end, word, month))
+}
+
+/// #5069 AC8 — the visibility rule `seen_by` writes for `?s` in a named graph, for any row
+/// variable in a graph variable: the same text (so a change to the rule is a change here too),
+/// its variables renamed apart with `sfx` and its graph made `graph_var`.
+fn seen_by_hop(viewer: &str, row: &str, graph_var: &str, sfx: &str) -> String {
+    const G: &str = "urn:hop:graph";
+    let text = seen_by(viewer, G).replace(&format!("<{G}>"), graph_var).replace(&format!("\"{G}\""), &format!("STR({graph_var})"));
+    // rename every ?variable: ?s is the hop's row, the rest get the suffix
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '?' { out.push(c); continue; }
+        let mut name = String::new();
+        while let Some(&n) = chars.peek() {
+            if n.is_ascii_alphanumeric() || n == '_' { name.push(n); chars.next(); } else { break; }
+        }
+        if name == "s" { out.push_str(row); } else { out.push_str(&format!("?{name}_h{sfx}")); }
+    }
+    out
+}
+
+/// #5069 AC11 (review 19:21) — the predicate IRIs a Principal's role is written under: the
+/// model's own holdsRole field (as the redeem writes it), or <ns>holdsRole when the product
+/// models no Principal. One place, read by the role read and the role-field guard alike.
+pub fn role_iris() -> Vec<String> {
+    CLASSES.iter().find(|c| c.name == "Principal").filter(|c| c.fields.iter().any(|f| f.name == "holdsRole"))
+        .map(|c| field_iris(c, "holdsRole")).unwrap_or_else(|| vec![format!("{NS}holdsRole")])
+}
+
+/// #5069 AC9 (#5086 favorites first) — how a sorted read orders its rows. A field with an sh:in
+/// list sorts by the model's order of it (Again, Fine, Not for us), never the alphabet; rows with
+/// no value come last either way. Any other field sorts by its text, as before.
+pub fn order_by(class: &ClassDef, field: &str, desc: bool) -> String {
+    let Some(d) = class.fields.iter().find(|d| d.name == field && !d.allowed.is_empty()) else {
+        return if desc { "ORDER BY DESC(STR(?ord)) ?s".into() } else { "ORDER BY STR(?ord) ?s".into() };
+    };
+    let vals: &[&str] = if d.allowed_iris.is_empty() { d.allowed } else { d.allowed_iris };
+    let n = vals.len();
+    let mut rank = n.to_string();
+    for (i, v) in vals.iter().enumerate().rev() {
+        rank = format!("IF(STR(?ord) = {}, {i}, {rank})", lit(v));
+    }
+    // a value outside the list (another door wrote it) sorts after the listed ones both ways,
+    // with the rows that have none (review 19:21)
+    format!("ORDER BY (IF(BOUND(?ord) && ({rank}) < {n}, 0, 1)) {} ?s", if desc { format!("DESC({rank})") } else { format!("({rank})") })
 }
 
 /// #4524 — the visibility filter, one pattern for list, count and get. `?s` is the row in
@@ -223,6 +341,28 @@ pub fn write_update(graph: &str, subject: &str, type_of: Option<&str>, fields: &
         ops.push(format!("INSERT DATA {{ GRAPH <{graph}> {{ {} }} }}", inserts.join(" ")));
     }
     ops.join(" ;\n")
+}
+
+/// #5069 AC7 — the one update a batch is created by (pure, so it is tested without a store):
+/// every row's triples, inserted only when no row of the batch exists yet.
+pub fn create_all_update(rows: &[(&str, String, &str, Vec<(String, Vec<Cell>)>)], marker: &str) -> String {
+    // the marker says this very update matched (a subject another batch made in between would
+    // look the same as ours); the caller reads it and removes it
+    let mut ins = format!("GRAPH <{GRAPH_PREFIX}batch> {{ <{marker}> a <{NS}Batch> }} ");
+    let mut absent = String::new();
+    for (graph, subject, type_of, fields) in rows {
+        let mut t = vec![format!("<{subject}> a <{NS}{type_of}> .")];
+        for (k, cells) in fields {
+            for c in cells {
+                for p in write_iris(Some(type_of), k) {
+                    t.push(format!("<{subject}> <{p}> {} .", term(c)));
+                }
+            }
+        }
+        ins.push_str(&format!("GRAPH <{graph}> {{ {} }} ", t.join(" ")));
+        absent.push_str(&format!("FILTER NOT EXISTS {{ GRAPH ?g_ {{ <{subject}> ?p_ ?o_ }} }} "));
+    }
+    format!("INSERT {{ {ins}}} WHERE {{ {absent}}}")
 }
 
 /// A row's IRI from its name: `<kind>-<name>`, where kind is the class in kebab case
@@ -618,6 +758,19 @@ impl Sparql {
 }
 
 impl Sparql {
+    /// #5069 AC11 — does `viewer` hold a role the model lets read every row of `class`? Read from
+    /// the store's own rows (a Principal's holdsRole, which no API write may set — rules::cells),
+    /// never from anything the caller sends.
+    fn reads_all(&self, class: &ClassDef, viewer: &str) -> Result<bool, String> {
+        for (_, role) in crate::model::ROLE_READS.iter().filter(|(c, _)| *c == class.name) {
+            if !iri_ok(viewer) || !iri_ok(role) { continue; }
+            let preds: Vec<String> = role_iris().iter().filter(|p| iri_ok(p)).map(|p| format!("<{p}>")).collect();
+            let hit = self.select(&format!("SELECT ?x WHERE {{ VALUES ?rp {{ {} }} GRAPH ?g {{ <{viewer}> ?rp <{role}> }} BIND(1 AS ?x) }} LIMIT 1", preds.join(" ")))?;
+            if !hit.is_empty() { return Ok(true); }
+        }
+        Ok(false)
+    }
+
     /// #4716 — the predicates a row has now, for a door write that replaces it whole.
     fn predicates(&self, graph: &str, subject: &str) -> Result<Vec<String>, String> {
         let rows = self.engine.select(&format!("SELECT DISTINCT ?p WHERE {{ GRAPH <{graph}> {{ <{subject}> ?p ?o }} }}"))?;
@@ -645,6 +798,7 @@ impl RowStore for Sparql {
     }
 
     fn list_seen_by(&self, class: &ClassDef, limit: usize, offset: usize, viewer: &str) -> Result<(Vec<Row>, usize), String> {
+        if self.reads_all(class, viewer)? { return self.list(class, limit, offset); }
         let (g, c, f) = (class.graph, class.name, seen_by(viewer, class.graph));
         let count = self.select(&format!("SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }}"))?;
         let total = count.first().and_then(|r| r["n"]["value"].as_str()).and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -656,11 +810,15 @@ impl RowStore for Sparql {
 
     fn list_where(&self, class: &ClassDef, limit: usize, offset: usize, viewer: Option<&str>, w: &Where) -> Result<(Vec<Row>, usize), String> {
         let (g, c) = (class.graph, class.name);
-        let f = format!("{} {}", viewer.map(|v| seen_by(v, g)).unwrap_or_default(), where_pattern(w, class));
+        // #5069 AC11 — a viewer holding a role that reads this class reads it whole: the row
+        // filter is lifted, but the hops of a search path stay checked as this viewer (review
+        // 19:21: the role covers this class, never the other rows a path passes through)
+        let row_viewer = match viewer { Some(v) if self.reads_all(class, v)? => None, v => v };
+        let f = format!("{} {}", row_viewer.map(|v| seen_by(v, g)).unwrap_or_default(), where_pattern(w, class, viewer));
         let count = self.select(&format!("SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }}"))?;
         let total = count.first().and_then(|r| r["n"]["value"].as_str()).and_then(|n| n.parse().ok()).unwrap_or(0);
         // a sorted read keeps the store's order; an unsorted page is sorted by name, as list does
-        let order = match &w.sort { Some((_, true)) => "ORDER BY DESC(STR(?ord)) ?s", Some((_, false)) => "ORDER BY STR(?ord) ?s", None => "" };
+        let order = match &w.sort { Some((f, desc)) => order_by(class, f, *desc), None => String::new() };
         let page = self.select(&format!("SELECT DISTINCT ?s ?ord WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }} {order} LIMIT {limit} OFFSET {offset}"))?;
         let mut subjects: Vec<String> = Vec::new();
         for r in &page {
@@ -678,6 +836,7 @@ impl RowStore for Sparql {
     }
 
     fn get_seen_by(&self, class: &ClassDef, name: &str, viewer: &str) -> Result<Option<Row>, String> {
+        if self.reads_all(class, viewer)? { return self.get(class, name); }
         let s = self.subject_of(class, name)?;
         let (g, c, f) = (class.graph, class.name, seen_by(viewer, class.graph));
         let hit = self.select(&format!("SELECT ?s WHERE {{ BIND(<{s}> AS ?s) GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }} LIMIT 1"))?;
@@ -765,6 +924,38 @@ impl RowStore for Sparql {
         }).collect();
         if branches.is_empty() { return Ok(false); }
         Ok(!self.select(&format!("SELECT ?s WHERE {{ {} }} LIMIT 1", branches.join(" UNION ")))?.is_empty())
+    }
+
+    fn create_all(&self, rows: &[(&str, String, &str, Vec<(String, Vec<Cell>)>)]) -> Result<bool, String> {
+        if self.engine.as_door().is_some() {
+            return Err("a door-backed store has no atomic multi-row write; a batch is refused here".into());
+        }
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let marker = format!("urn:batch:{}-{nanos}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        self.engine.update(&create_all_update(rows, &marker))?;
+        // review 19:21 — after the insert, whether this batch won is read (three tries); the
+        // marker's removal is housekeeping: a marker left behind changes nothing, so its failure
+        // never turns a written batch into a refusal
+        let mut won = Err(String::new());
+        for _ in 0..3 {
+            won = self.exists(&marker);
+            if won.is_ok() { break; }
+        }
+        let won = won.map_err(|e| format!("the batch was sent but whether it was written could not be read: {e}"))?;
+        if won {
+            let _ = self.engine.update(&format!("DELETE WHERE {{ GRAPH <{GRAPH_PREFIX}batch> {{ <{marker}> ?p ?o }} }}"));
+        }
+        Ok(won)
+    }
+
+    fn delete_all(&self, rows: &[(&str, &str)]) -> Result<(), String> {
+        if self.engine.as_door().is_some() {
+            return Err("a door-backed store has no atomic multi-row write".into());
+        }
+        let ops: Vec<String> = rows.iter().map(|(g, s)| format!("DELETE WHERE {{ GRAPH <{g}> {{ <{s}> ?p ?o }} }}")).collect();
+        if ops.is_empty() { return Ok(()); }
+        self.engine.update(&ops.join(" ;\n"))
     }
 
     fn redeem_update(&self, update: &str) -> Result<(), String> {
