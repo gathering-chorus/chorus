@@ -31,6 +31,7 @@ impl Refusal {
 }
 
 /// A value the store will write: a link (full IRI) or a literal with its datatype.
+#[derive(Clone)]
 pub enum Cell {
     Link(String),
     Literal(String, &'static str),
@@ -38,6 +39,12 @@ pub enum Cell {
 
 pub fn field<'a>(class: &'a ClassDef, name: &str) -> Option<&'a FieldDef> {
     class.fields.iter().find(|f| f.name == name)
+}
+
+thread_local! {
+    /// #5069 AC7 — the subjects a batch being planned will create, in order: a later row may
+    /// link to an earlier one (a Tasting to its Purchase) though neither is written yet.
+    pub static PENDING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A link value as an IRI. Accepts a full IRI, `<prefix>:x` (the product's own), or a bare name; the target
@@ -52,6 +59,9 @@ fn link_iri(store: &dyn RowStore, f: &FieldDef, v: &str) -> Result<String, Refus
     // reached the store's parser, 503; a crafted value could have shaped the query)
     if !crate::store::iri_ok(&iri) {
         return Err(refuse(422, "bad-value", format!("{}: '{v}' is not a row name or an IRI", f.name)).on(f.name));
+    }
+    if PENDING.with(|p| p.borrow().contains(&iri)) {
+        return Ok(iri);
     }
     match store.exists(&iri) {
         Ok(true) => Ok(iri),
@@ -88,6 +98,11 @@ pub fn cells(store: &dyn RowStore, class: &ClassDef, body: &Map<String, Value>, 
             continue;
         }
         let f = field(class, k).ok_or_else(|| refuse(422, "off-model", format!("'{k}' is not a field of {}", class.name)).on(k))?;
+        // #5069 AC11 (Wren 18:41) — in a product where a role reads every row of a class, the role a
+        // Principal holds is set by the server's rows alone: no API write may give one
+        if !crate::model::ROLE_READS.is_empty() && f.iris.iter().any(|i| *i == format!("{NS}holdsRole")) {
+            return Err(refuse(403, "role-field", format!("{k} is set by the server's own rows, never through the API")).on(k));
+        }
         let values: Vec<String> = match v {
             // #5101 reopen AC28 — a required field is never cleared: refused by name, nothing written
             Value::Null if allow_null && f.required => return Err(refuse(422, "required", format!("{k} is required; null would remove it")).on(k)),

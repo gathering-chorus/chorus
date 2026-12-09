@@ -115,7 +115,7 @@ fn class_with_link() -> &'static ClassDef {
 
 fn ctx(store: &Mem) -> Ctx<'_> {
     let who = Box::leak(Box::new(auth::build("http://127.0.0.1:9/", |_| None)));
-    Ctx { store, who, events: String::new(), reads_public: true }
+    Ctx { store, who, events: String::new(), reads_public: true, caller: None }
 }
 
 fn caller(name: &str, scopes: &[&str]) -> Caller {
@@ -258,12 +258,12 @@ fn req2_store_side_a_field_change_deletes_every_stored_value_by_wildcard() {
 fn an_unsigned_read_of_a_private_product_is_refused() {
     let store = Mem(Mutex::new(BTreeMap::new()));
     let who = Box::leak(Box::new(auth::build("http://127.0.0.1:9/", |_| None)));
-    let private = Ctx { store: &store, who, events: String::new(), reads_public: false };
+    let private = Ctx { store: &store, who, events: String::new(), reads_public: false, caller: None };
     let c = CLASSES.first().expect("a class");
     let (code, out) = crate::route(&private, "GET", &crate::model::route_of(c), None, "");
     assert_eq!(code, 401, "{out}");
     // negative proof: the same read on a public product answers
-    let public = Ctx { store: &store, who, events: String::new(), reads_public: true };
+    let public = Ctx { store: &store, who, events: String::new(), reads_public: true, caller: None };
     let (code, _) = crate::route(&public, "GET", &crate::model::route_of(c), None, "");
     assert_eq!(code, 200);
 }
@@ -273,7 +273,7 @@ fn an_unsigned_read_of_a_private_product_is_refused() {
 fn every_collection_answers_under_the_product_route() {
     let store = Mem(Mutex::new(BTreeMap::new()));
     let who = Box::leak(Box::new(auth::build("http://127.0.0.1:9/", |_| None)));
-    let public = Ctx { store: &store, who, events: String::new(), reads_public: true };
+    let public = Ctx { store: &store, who, events: String::new(), reads_public: true, caller: None };
     for c in CLASSES {
         let (code, out) = crate::route(&public, "GET", &crate::model::route_of(c), None, "");
         assert_eq!(code, 200, "{}: {out}", crate::model::route_of(c));
@@ -285,7 +285,7 @@ fn every_collection_answers_under_the_product_route() {
 fn negative_proof_the_version_first_route_is_unknown() {
     let store = Mem(Mutex::new(BTreeMap::new()));
     let who = Box::leak(Box::new(auth::build("http://127.0.0.1:9/", |_| None)));
-    let public = Ctx { store: &store, who, events: String::new(), reads_public: true };
+    let public = Ctx { store: &store, who, events: String::new(), reads_public: true, caller: None };
     let c = CLASSES.first().expect("a class");
     let (code, out) = crate::route(&public, "GET", &format!("/{}/{}/{}", crate::model::API_VERSION, c.domain, c.segment), None, "");
     assert_eq!(code, 404, "{out}");
@@ -392,7 +392,7 @@ fn negative_proof_only_get_reads_the_discovery() {
 fn every_owned_collection_serves_its_openapi_document() {
     let store = Mem(Mutex::new(BTreeMap::new()));
     let who = Box::leak(Box::new(auth::build("http://127.0.0.1:9/", |_| None)));
-    let private = Ctx { store: &store, who, events: String::new(), reads_public: false };
+    let private = Ctx { store: &store, who, events: String::new(), reads_public: false, caller: None };
     let (_, disc) = crate::route(&private, "GET", "/", None, "");
     for c in CLASSES.iter().filter(|c| !c.composed) {
         let at = format!("{}/openapi.json", crate::model::route_of(c));
@@ -411,7 +411,7 @@ fn every_owned_collection_serves_its_openapi_document() {
 fn negative_proof_no_document_where_no_owned_collection_is() {
     let store = Mem(Mutex::new(BTreeMap::new()));
     let who = Box::leak(Box::new(auth::build("http://127.0.0.1:9/", |_| None)));
-    let public = Ctx { store: &store, who, events: String::new(), reads_public: true };
+    let public = Ctx { store: &store, who, events: String::new(), reads_public: true, caller: None };
     let (code, out) = crate::route(&public, "GET", "/nosuch/nosuch/openapi.json", None, "");
     assert_eq!(code, 404, "{out}");
     for c in CLASSES.iter().filter(|c| c.composed) {
