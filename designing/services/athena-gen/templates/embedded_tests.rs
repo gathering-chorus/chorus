@@ -66,7 +66,7 @@ fn identity() {
 fn ctx<'a>(store: &'a Sparql) -> Ctx<'a> {
     identity();
     let who = Box::leak(Box::new(auth::build("http://127.0.0.1:9/", |_| None)));
-    Ctx { store, who, events: String::new(), reads_public: true }
+    Ctx { store, who, events: String::new(), reads_public: true, caller: None }
 }
 
 #[test]

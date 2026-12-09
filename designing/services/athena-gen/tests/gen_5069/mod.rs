@@ -90,12 +90,16 @@ pub fn post(_ctx: &crate::Ctx, caller: &str, input: &Map<String, Value>) -> Resu
     let bottle = input.get("bottle").and_then(Value::as_str).unwrap_or("");
     if input.get("hint").and_then(Value::as_str) == Some("fail") { return Err((502, "the label reader did not answer".into())); }
     let b = bottle.rsplit(['#', '/']).next().unwrap_or(bottle);
-    Ok(vec![json!({ "class": "Tasting", "name": format!("read-{b}"), "ofBottle": b, "note": format!("read for {caller}") })])
+    let mut row = json!({ "class": "Tasting", "name": format!("read-{b}"), "ofBottle": b, "note": format!("read for {caller}") });
+    // #5069 AC10 — a handler that tries to make the row someone else's
+    if input.get("hint").and_then(Value::as_str) == Some("as-jen") { row["ownedBy"] = json!("principal-jen"); }
+    Ok(vec![row])
 }
 "#;
 
 pub const COUNT: &str = r#"use serde_json::{json, Value};
-pub fn run(_ctx: &crate::Ctx, _rest: &[&str], _query: &str) -> (u16, Value) { (200, json!({ "n": 1 })) }
+/// #5069 AC10 — answers who it was asked by (ctx.caller), as a "my people" handler would use it
+pub fn run(ctx: &crate::Ctx, _rest: &[&str], _query: &str) -> (u16, Value) { (200, json!({ "n": 1, "caller": ctx.caller })) }
 "#;
 
 pub fn run_ops(tag: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {

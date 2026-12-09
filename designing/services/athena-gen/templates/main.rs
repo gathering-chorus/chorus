@@ -123,6 +123,17 @@ pub struct Ctx<'a> {
     pub events: String,
     /// #4524 — `reads.public`: true lets anyone read; false (the default) filters every read to its caller
     pub reads_public: bool,
+    /// #5069 AC10 (Wren 19:05: a parameter, never shared state) — who the operation being served
+    /// is for: the signed caller's principal name, or None (the server's own context, or an
+    /// unsigned read of a public product). Set per request by the router; a handler reads it.
+    pub caller: Option<String>,
+}
+
+impl Ctx<'_> {
+    /// This context for one request by `caller`.
+    fn for_caller(&self, caller: Option<&str>) -> Ctx<'_> {
+        Ctx { store: self.store, who: self.who, events: self.events.clone(), reads_public: self.reads_public, caller: caller.map(String::from) }
+    }
 }
 
 /// A door refusal as a problem: a field refusal carries ADR-047's per-field `errors[]`; a
@@ -261,6 +272,12 @@ pub fn write_rows(ctx: &Ctx, caller: &auth::Caller, body: &str) -> (u16, Value) 
     create_rows(ctx, caller, rows)
 }
 
+/// #5069 AC10 — a GET operation for `caller` (None: an unsigned read of a public product); the
+/// handler gets the caller in its own context, `ctx.caller`.
+pub fn get_operation(ctx: &Ctx, caller: Option<&auth::Caller>, domain: &str, segment: &str, rest: &[&str], query: &str) -> Option<(u16, Value)> {
+    ops::route(&ctx.for_caller(caller.map(|c| c.principal.as_str())), domain, segment, rest, query)
+}
+
 /// #5069 AC6 — a POST operation for a signed caller: the body checked against the operation's
 /// input class with the write door's own rules (422, nothing run or written), then its handler's
 /// rows created all or none, owned by the caller. A handler's refusal is answered as it says.
@@ -272,7 +289,7 @@ pub fn post_operation(ctx: &Ctx, caller: &auth::Caller, domain: &str, segment: &
     let Some(obj) = parsed.as_object() else { return error(400, "bad-json", "the body must be a JSON object") };
     let cells = match rules::cells(ctx.store, input, obj, false) { Ok(c) => c, Err(r) => return refused(r) };
     if let Some(m) = rules::required_missing(input, &cells) { return error(422, "required", &format!("{m} is required")); }
-    match ops::route_post(ctx, &caller.principal, domain, segment, obj) {
+    match ops::route_post(&ctx.for_caller(Some(&caller.principal)), &caller.principal, domain, segment, obj) {
         Some(Ok(rows)) => create_rows(ctx, caller, &rows),
         Some(Err((code, m))) => error(code, "operation", &m),
         None => error(404, UNKNOWN_ROUTE, "no POST operation here"),
@@ -418,13 +435,14 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
     }
     // #4744 — an operation (a live computation the model declares) answers under the same read rule
     if parts.len() >= 3 && parts[0] == PRODUCT && method == "GET" && ops::has(parts[1], parts[2]) {
-        if !ctx.reads_public {
-            if let Err(e) = who.caller(authorization) {
-                let (code, kind) = auth::refusal(&e);
-                return error(code, kind, &format!("{e:?}"));
-            }
-        }
-        if let Some(r) = ops::route(ctx, parts[1], parts[2], &parts[3..], query) {
+        // #5069 AC10 — the handler is told who asks: a signed caller, refused 401 before the
+        // handler runs when the product's reads are not public (where they are, it may be no one)
+        let caller = match who.caller(authorization) {
+            Ok(c) => Some(c),
+            Err(e) if !ctx.reads_public => { let (code, kind) = auth::refusal(&e); return error(code, kind, &format!("{e:?}")); }
+            Err(_) => None,
+        };
+        if let Some(r) = get_operation(ctx, caller.as_ref(), parts[1], parts[2], &parts[3..], query) {
             return r;
         }
     }
@@ -585,7 +603,7 @@ fn main() {
         std::process::exit(2);
     }
     let who = auth::build(&s.identity_issuer, move |q| engine.select_json(q).ok());
-    let ctx = Ctx { store: store.as_ref(), who: &who, events: s.events_command.clone(), reads_public: s.reads_public };
+    let ctx = Ctx { store: store.as_ref(), who: &who, events: s.events_command.clone(), reads_public: s.reads_public, caller: None };
     let server = match tiny_http::Server::http(&s.bind) {
         Ok(sv) => sv,
         Err(e) => {
