@@ -255,34 +255,56 @@ pub fn model_rs(p: &Product, model_version: &str, settings: &[(String, String)])
     );
     for d in &p.domains {
         for c in &d.classes {
-            s.push_str(&format!(
-                "    ClassDef {{\n        domain: {}, name: {}, kind: {}, plural: {}, segment: {}, graph: {}, store: {}, composed: {},\n        openapi: {},\n        fields: &[\n",
-                lit(&d.name), lit(&c.name), lit(&kebab(&c.name)), lit(&crate::model::pluralize(&c.name)), lit(&c.segment), lit(&c.graph), lit(&c.store), d.composed,
-                // #5042 — embedded, so the served document is the file the generator wrote, never a second copy
-                if d.composed { "None".to_string() } else { format!("Some(include_str!({}))", lit(&format!("../surfaces/{}.openapi.json", c.name))) }
-            ));
-            for f in &c.fields {
-                let allowed: Vec<String> = f.allowed.iter().map(|a| lit(a)).collect();
-                s.push_str(&format!(
-                    "            FieldDef {{ name: {}, iris: &[{}], link: {}, datatype: {}, required: {}, many: {}, allowed: &[{}], allowed_iris: &[{}] }},\n",
-                    lit(&f.name),
-                    f.iris.iter().map(|i| lit(i)).collect::<Vec<_>>().join(", "),
-                    matches!(f.kind, Kind::Link { .. }),
-                    lit(match &f.kind { Kind::Literal { datatype } => datatype.as_str(), Kind::Link { .. } => "" }),
-                    f.required,
-                    f.many,
-                    allowed.join(", "),
-                    f.allowed_iris.iter().map(|i| lit(i)).collect::<Vec<_>>().join(", "),
-                ));
-            }
-            s.push_str("        ],\n    },\n");
+            // #5042 — embedded, so the served document is the file the generator wrote, never a second copy
+            let openapi = if d.composed { "None".to_string() } else { format!("Some(include_str!({}))", lit(&format!("../surfaces/{}.openapi.json", c.name))) };
+            s.push_str(&class_def(&d.name, d.composed, c, &c.segment, &openapi));
         }
     }
     s.push_str("];\n");
+    // #5069 AC6 — each POST operation's input class: the shape its request body is checked against
+    s.push_str("\n/// #5069 AC6 — a POST operation's input, by the operation's (domain, segment).\npub const INPUTS: &[ClassDef] = &[\n");
+    for o in &p.operations {
+        if let Some(c) = &o.input {
+            s.push_str(&class_def(&o.domain, false, c, &o.segment, "None"));
+        }
+    }
+    s.push_str("];\n");
+    s.push_str(&model_rs_rules(p));
+    s
+}
+
+/// One ClassDef literal (a served class, or a POST operation's input).
+fn class_def(domain: &str, composed: bool, c: &crate::model::Class, segment: &str, openapi: &str) -> String {
+    let mut s = format!(
+        "    ClassDef {{\n        domain: {}, name: {}, kind: {}, plural: {}, segment: {}, graph: {}, store: {}, composed: {},\n        openapi: {},\n        fields: &[\n",
+        lit(domain), lit(&c.name), lit(&kebab(&c.name)), lit(&crate::model::pluralize(&c.name)), lit(segment), lit(&c.graph), lit(&c.store), composed, openapi);
+    for f in &c.fields {
+        let allowed: Vec<String> = f.allowed.iter().map(|a| lit(a)).collect();
+        s.push_str(&format!(
+            "            FieldDef {{ name: {}, iris: &[{}], link: {}, datatype: {}, required: {}, many: {}, allowed: &[{}], allowed_iris: &[{}] }},\n",
+            lit(&f.name),
+            f.iris.iter().map(|i| lit(i)).collect::<Vec<_>>().join(", "),
+            matches!(f.kind, Kind::Link { .. }),
+            lit(match &f.kind { Kind::Literal { datatype } => datatype.as_str(), Kind::Link { .. } => "" }),
+            f.required,
+            f.many,
+            allowed.join(", "),
+            f.allowed_iris.iter().map(|i| lit(i)).collect::<Vec<_>>().join(", "),
+        ));
+    }
+    s.push_str("        ],\n    },\n");
+    s
+}
+
+/// model.rs after the classes: value rules, cross-row rules, and the operation tables.
+fn model_rs_rules(p: &Product) -> String {
+    let mut s = String::new();
     // #5065 AC6 — every field's value rules (bounds, lengths, pattern), as the model writes them
     s.push_str("\n/// #5065 AC6 — the value rules the model puts on fields (checks.rs applies them on every write).\npub const CHECKS: &[crate::checks::Check] = &[\n");
-    for d in p.domains.iter().filter(|d| !d.composed) {
-        for c in &d.classes {
+    // #5069 AC6 — a POST operation's input class carries its value rules too
+    let inputs = p.operations.iter().filter_map(|o| o.input.as_ref());
+    for c in p.domains.iter().filter(|d| !d.composed).flat_map(|d| d.classes.iter()).chain(inputs) {
+        {
             for f in c.fields.iter().filter(|f| !f.checks.is_empty()) {
                 let k = &f.checks;
                 let opt = |v: &Option<String>| v.as_ref().map_or("None".to_string(), |x| format!("Some({})", lit(x)));
@@ -512,13 +534,21 @@ pub fn ops_rs(p: &Product, handler_paths: &[(String, String)]) -> String {
     for o in p.operations.iter().filter(|o| !handler_paths.iter().any(|(n, _)| *n == o.name.replace('-', "_"))) {
         s.push_str(&format!("compile_error!({});\n", lit(&format!("operation {} has no handler: generate with its handlerPath", o.name))));
     }
-    let pairs: Vec<String> = p.operations.iter().map(|o| format!("({}, {})", lit(&o.domain), lit(&o.segment))).collect();
-    s.push_str(&format!("\n/// Is `/<product>/<domain>/<segment>` an operation?\npub fn has(domain: &str, segment: &str) -> bool {{\n    let ops: &[(&str, &str)] = &[{}];\n    ops.contains(&(domain, segment))\n}}\n", pairs.join(", ")));
-    s.push_str("\n/// The operation served at `/<product>/<domain>/<segment>[/<rest>…]`, if any.\npub fn route(ctx: &crate::Ctx, domain: &str, segment: &str, rest: &[&str], query: &str) -> Option<(u16, Value)> {\n    match (domain, segment) {\n");
-    for o in &p.operations {
+    let (gets, posts): (Vec<_>, Vec<_>) = p.operations.iter().partition(|o| o.method != "POST");
+    let pairs = |ops: &[&crate::model::Operation]| ops.iter().map(|o| format!("({}, {})", lit(&o.domain), lit(&o.segment))).collect::<Vec<_>>().join(", ");
+    s.push_str(&format!("\n/// Is `/<product>/<domain>/<segment>` a GET operation?\npub fn has(domain: &str, segment: &str) -> bool {{\n    let ops: &[(&str, &str)] = &[{}];\n    ops.contains(&(domain, segment))\n}}\n", pairs(&gets)));
+    s.push_str(&format!("\n/// #5069 AC6 — is `/<product>/<domain>/<segment>` a POST operation?\npub fn has_post(domain: &str, segment: &str) -> bool {{\n    let ops: &[(&str, &str)] = &[{}];\n    ops.contains(&(domain, segment))\n}}\n", pairs(&posts)));
+    s.push_str("\n/// The GET operation served at `/<product>/<domain>/<segment>[/<rest>…]`, if any.\npub fn route(ctx: &crate::Ctx, domain: &str, segment: &str, rest: &[&str], query: &str) -> Option<(u16, Value)> {\n    match (domain, segment) {\n");
+    for o in &gets {
         s.push_str(&format!("        ({}, {}) => Some({}::run(ctx, rest, query)),\n", lit(&o.domain), lit(&o.segment), o.name.replace('-', "_")));
     }
     s.push_str("        _ => { let _ = (ctx, rest, query); None }\n    }\n}\n");
+    // #5069 AC6 — a POST operation: its handler turns the checked input into the rows to create
+    s.push_str("\n/// #5069 AC6 — the POST operation at `/<product>/<domain>/<segment>`: its handler's `post(ctx, caller, input)`\n/// answers the rows to create (written all or none through the batch), or a refusal.\npub fn route_post(ctx: &crate::Ctx, caller: &str, domain: &str, segment: &str, input: &serde_json::Map<String, Value>) -> Option<Result<Vec<Value>, (u16, String)>> {\n    match (domain, segment) {\n");
+    for o in &posts {
+        s.push_str(&format!("        ({}, {}) => Some({}::post(ctx, caller, input)),\n", lit(&o.domain), lit(&o.segment), o.name.replace('-', "_")));
+    }
+    s.push_str("        _ => { let _ = (ctx, caller, input); None }\n    }\n}\n");
     s
 }
 

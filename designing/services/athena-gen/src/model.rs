@@ -164,6 +164,12 @@ pub struct Operation {
     pub domain: String,
     pub segment: String,
     pub handler: String,
+    /// #5069 AC6 — "GET" (a computation read under the read rule) or "POST" (a computation that
+    /// creates rows): `c:operationMethod`, GET when unsaid
+    pub method: String,
+    /// #5069 AC6 — a POST operation's input (`c:inputClass`, a class whose shape the request body
+    /// is checked against with the write door's own rules); None for GET
+    pub input: Option<Class>,
 }
 
 #[derive(Debug)]
@@ -442,13 +448,24 @@ fn build(store: &Store, name: &str, domains: &[(String, bool)]) -> Result<Produc
         out.domains.push(domain_slice(store, dname, *composed, name, &declared)?);
     }
     // #4744 — an operation lives in one of the unit's own domains, or it is refused by name
-    for o in select(store, &format!(
-        "SELECT ?o ?d ?seg ?h WHERE {{ c:{name} c:servesOperation ?o . ?o c:homeDomain ?d ; c:operationPath ?seg ; c:handlerPath ?h }} ORDER BY ?o"))? {
-        let (oname, d) = (o["o"].clone(), o["d"].clone());
+    let prefix = declared.iter().find(|(k, _)| k == "store.graph_prefix").map(|(_, v)| v.clone());
+    for o in select_iri(store, &format!(
+        "SELECT ?o ?d ?seg ?h ?m ?ic WHERE {{ c:{name} c:servesOperation ?o . ?o c:homeDomain ?d ; c:operationPath ?seg ; c:handlerPath ?h \
+           OPTIONAL {{ ?o c:operationMethod ?m }} OPTIONAL {{ ?o c:inputClass ?ic }} }} ORDER BY ?o"))? {
+        let (oname, d) = (local_name(&o["o"]), local_name(&o["d"]));
         if !out.domains.iter().any(|x| x.name == d) {
             return Err(ModelError(format!("operation {oname} is homed in {d}, which {name} neither owns nor composes")));
         }
-        out.operations.push(Operation { name: oname, domain: d, segment: o["seg"].clone(), handler: o["h"].clone() });
+        // #5069 AC6 — a POST operation names the class its input is checked against; GET names none
+        let method = o.get("m").cloned().unwrap_or_else(|| "GET".into());
+        let input = match (method.as_str(), o.get("ic")) {
+            ("GET", None) => None,
+            ("GET", Some(_)) => return Err(ModelError(format!("operation {oname} is GET and names a c:inputClass: only a POST operation takes input"))),
+            ("POST", Some(ic)) => Some(class(store, &d, ic, prefix.as_deref(), name)?),
+            ("POST", None) => return Err(ModelError(format!("POST operation {oname} names no c:inputClass: its input is checked against one"))),
+            (m, _) => return Err(ModelError(format!("operation {oname}: c:operationMethod \"{m}\" is not GET or POST"))),
+        };
+        out.operations.push(Operation { name: oname, domain: d, segment: o["seg"].clone(), handler: o["h"].clone(), method, input });
     }
     out.byte_ops = byte_ops(store, name, &out.domains, &declared)?;
     out.redeem_ops = redeem_ops(store, name, &out.domains)?;

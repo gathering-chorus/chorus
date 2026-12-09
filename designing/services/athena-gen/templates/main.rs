@@ -258,6 +258,30 @@ pub const BATCH_MAX: usize = 50;
 pub fn write_rows(ctx: &Ctx, caller: &auth::Caller, body: &str) -> (u16, Value) {
     let parsed: Value = match serde_json::from_str(body) { Ok(v) => v, Err(e) => return error(400, "bad-json", &e.to_string()) };
     let Some(rows) = parsed.get("rows").and_then(Value::as_array) else { return error(400, "bad-json", "the body is {\"rows\": [ … ]}") };
+    create_rows(ctx, caller, rows)
+}
+
+/// #5069 AC6 — a POST operation for a signed caller: the body checked against the operation's
+/// input class with the write door's own rules (422, nothing run or written), then its handler's
+/// rows created all or none, owned by the caller. A handler's refusal is answered as it says.
+pub fn post_operation(ctx: &Ctx, caller: &auth::Caller, domain: &str, segment: &str, body: &str) -> (u16, Value) {
+    let Some(input) = model::INPUTS.iter().find(|c| c.domain == domain && c.segment == segment) else {
+        return error(404, UNKNOWN_ROUTE, "no POST operation here");
+    };
+    let parsed: Value = match serde_json::from_str(body) { Ok(v) => v, Err(e) => return error(400, "bad-json", &e.to_string()) };
+    let Some(obj) = parsed.as_object() else { return error(400, "bad-json", "the body must be a JSON object") };
+    let cells = match rules::cells(ctx.store, input, obj, false) { Ok(c) => c, Err(r) => return refused(r) };
+    if let Some(m) = rules::required_missing(input, &cells) { return error(422, "required", &format!("{m} is required")); }
+    match ops::route_post(ctx, &caller.principal, domain, segment, obj) {
+        Some(Ok(rows)) => create_rows(ctx, caller, &rows),
+        Some(Err((code, m))) => error(code, "operation", &m),
+        None => error(404, UNKNOWN_ROUTE, "no POST operation here"),
+    }
+}
+
+/// The batch itself: `rows` created all or none (see write_rows). A POST operation's rows come
+/// here too (#5069 AC6), so its output meets the same door.
+pub fn create_rows(ctx: &Ctx, caller: &auth::Caller, rows: &[Value]) -> (u16, Value) {
     if rows.is_empty() { return error(422, "no-rows", "the batch names no row"); }
     if rows.len() > BATCH_MAX { return error(413, "too-many-rows", &format!("a batch creates at most {BATCH_MAX} rows; this one has {}", rows.len())); }
     let mut seen = std::collections::BTreeSet::new();
@@ -380,6 +404,18 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
         parts.insert(0, PRODUCT);
     }
     // #4757 — no root header here: pulse serves its header from its sources (:3475/pulse)
+    // #5069 AC6 — a POST operation: a signed caller, the body checked against its input class with
+    // the write door's own rules, then its handler's rows created all or none under the caller
+    if parts.len() == 3 && parts[0] == PRODUCT && method == "POST" && ops::has_post(parts[1], parts[2]) {
+        return match who.caller(authorization) {
+            Ok(c) => post_operation(ctx, &c, parts[1], parts[2], body),
+            Err(e) => { let (code, kind) = auth::refusal(&e); error(code, kind, &format!("{e:?}")) }
+        };
+    }
+    // a GET operation takes no other method
+    if parts.len() >= 3 && parts[0] == PRODUCT && method != "GET" && ops::has(parts[1], parts[2]) {
+        return error(405, "method", "this operation takes GET only");
+    }
     // #4744 — an operation (a live computation the model declares) answers under the same read rule
     if parts.len() >= 3 && parts[0] == PRODUCT && method == "GET" && ops::has(parts[1], parts[2]) {
         if !ctx.reads_public {

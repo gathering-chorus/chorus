@@ -71,3 +71,34 @@ mod gen_5069_helpers {
 pub fn run(tag: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
     crate::redeem_common::generate_and_test(&format!("g5069-{tag}"), MODEL, &format!("{HELPERS}{probe}"), filter, swaps)
 }
+
+/// #5069 AC6 — the fixture with a POST operation (reads a label: input a bottle and a hint, out a
+/// Tasting) and a GET operation (a count), each with its handler file.
+pub const OPS: &str = r#"
+c:wine c:servesOperation c:operation-read-label, c:operation-count .
+c:operation-read-label a c:Operation ; c:homeDomain c:tastings ; c:operationPath "label-reads" ;
+  c:handlerPath "designing/handlers/read_label.rs" ; c:operationMethod "POST" ; c:inputClass wd:LabelReadRequest .
+c:operation-count a c:Operation ; c:homeDomain c:tastings ; c:operationPath "counts" ; c:handlerPath "designing/handlers/count.rs" .
+wd:LabelReadRequestShape a sh:NodeShape ; sh:targetClass wd:LabelReadRequest ;
+  sh:property [ sh:path wd:bottle ; sh:minCount 1 ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+  sh:property [ sh:path wd:hint ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:maxLength 20 ] .
+"#;
+
+pub const READ_LABEL: &str = r#"use serde_json::{json, Map, Value};
+/// A stand-in for the Claude label read: one Tasting for the bottle, or the reader's failure.
+pub fn post(_ctx: &crate::Ctx, caller: &str, input: &Map<String, Value>) -> Result<Vec<Value>, (u16, String)> {
+    let bottle = input.get("bottle").and_then(Value::as_str).unwrap_or("");
+    if input.get("hint").and_then(Value::as_str) == Some("fail") { return Err((502, "the label reader did not answer".into())); }
+    let b = bottle.rsplit(['#', '/']).next().unwrap_or(bottle);
+    Ok(vec![json!({ "class": "Tasting", "name": format!("read-{b}"), "ofBottle": b, "note": format!("read for {caller}") })])
+}
+"#;
+
+pub const COUNT: &str = r#"use serde_json::{json, Value};
+pub fn run(_ctx: &crate::Ctx, _rest: &[&str], _query: &str) -> (u16, Value) { (200, json!({ "n": 1 })) }
+"#;
+
+pub fn run_ops(tag: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
+    crate::redeem_common::generate_and_test_with(&format!("g5069-{tag}"), &format!("{MODEL}{OPS}"),
+        &[("designing/handlers/read_label.rs", READ_LABEL), ("designing/handlers/count.rs", COUNT)], &format!("{HELPERS}{probe}"), filter, swaps)
+}
