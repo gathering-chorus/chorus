@@ -69,10 +69,14 @@ mod search_probe_5069 {
         assert!(find(&s, "art", "france").is_empty(), "Jen's bottle stays hers");
         // q only through lit(): a quote, a brace, a newline are text
         let ctx = ctx(&s);
-        for q in ["%22", "%7B%7D", "%0A", "x%22%20%7D%20%7D%20%23"] {
+        for q in ["%22", "%7B%7D", "x%0Ay%22", "x%22%20%7D%20%7D%20%23"] {
             let (code, out) = crate::route(&ctx, "GET", &format!("{}?q={q}", crate::model::route_of(class("Bottle"))), None, "");
             assert_eq!((code, out["count"].clone()), (200, json!(0)), "q={q}: {out}");
         }
+        // a q of only a newline is no words: the same answer as no search, never a 503
+        let all = crate::route(&ctx, "GET", &crate::model::route_of(class("Bottle")), None, "").1["count"].clone();
+        let (code, out) = crate::route(&ctx, "GET", &format!("{}?q=%0A", crate::model::route_of(class("Bottle"))), None, "");
+        assert_eq!((code, out["count"].clone()), (200, all), "q=%0A: {out}");
     }
 }
 "#;
