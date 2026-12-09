@@ -90,8 +90,10 @@ pub const READ_LABEL: &str = r#"use serde_json::{json, Map, Value};
 pub fn post(_ctx: &crate::Ctx, caller: &str, input: &Map<String, Value>) -> Result<Vec<Value>, (u16, String)> {
     let bottle = input.get("bottle").and_then(Value::as_str).unwrap_or("");
     if input.get("hint").and_then(Value::as_str) == Some("fail") { return Err((502, "the label reader did not answer".into())); }
+    // a bottle missing (the input check off) still makes a valid row, so that check is what refuses it
     let b = bottle.rsplit(['#', '/']).next().unwrap_or(bottle);
-    let mut row = json!({ "class": "Tasting", "name": format!("read-{b}"), "ofBottle": b, "note": format!("read for {caller}") });
+    let mut row = if b.is_empty() { json!({ "class": "Tasting", "name": "read-none", "note": format!("read for {caller}") }) }
+        else { json!({ "class": "Tasting", "name": format!("read-{b}"), "ofBottle": b, "note": format!("read for {caller}") }) };
     // #5069 AC10 — a handler that tries to make the row someone else's
     if input.get("hint").and_then(Value::as_str) == Some("as-jen") { row["ownedBy"] = json!("principal-jen"); }
     Ok(vec![row])

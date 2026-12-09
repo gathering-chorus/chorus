@@ -945,3 +945,11 @@ pub fn run_max_age() -> &'static str {
     static OUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     OUT.get_or_init(|| generate_and_test("max-age", &all_model(), "", "ac29_", &[MAX_AGE]))
 }
+
+/// #5069 (Wren 19:42) — a NEGATIVE PROOF that fails for the reason it exists: the test failed
+/// by name AND its output carries the assertion message that names the guarded condition, so a
+/// test that fails earlier for another reason (a wrong count) never counts as the proof.
+pub fn fails_with(out: &str, test: &str, message: &str) {
+    fails_by_name(out, &[test], message);
+    assert!(out.contains(message), "{test} failed, but not on \"{message}\":\n{out}");
+}

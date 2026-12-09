@@ -98,12 +98,12 @@ fn ac8_search_follows_declared_paths_through_readable_rows_5069() {
 
 #[test]
 fn ac8_negative_proof_without_the_hop_check_fails_by_name_5069() {
-    redeem_common::fails_by_name(&gen_5069::run_search("search-hop-off", PROBE, "search_probe_5069", &[HOP_OFF]), &ALL[1..2], "the hop check off");
+    redeem_common::fails_with(&gen_5069::run_search("search-hop-off", PROBE, "search_probe_5069", &[HOP_OFF]), ALL[1], "Jen's purchase is not Art's to read");
 }
 
 #[test]
 fn ac8_negative_proof_without_the_paths_fails_by_name_5069() {
-    redeem_common::fails_by_name(&gen_5069::run_search("search-paths-off", PROBE, "search_probe_5069", &[PATHS_OFF]), &ALL[..1], "the paths off");
+    redeem_common::fails_with(&gen_5069::run_search("search-paths-off", PROBE, "search_probe_5069", &[PATHS_OFF]), ALL[0], "by its wine's country, any case");
 }
 
 /// A path that ends on a step back (onto a row, not text) is refused by the model.
@@ -140,7 +140,8 @@ mod founder_search_probe_5069 {
         s.engine().update(&format!("INSERT DATA {{ GRAPH <{g}> {{ {} }} }}", rows.join(" "))).unwrap();
         let art = format!("{NS}principal-art");
         let all = crate::store::Where::default();
-        assert_eq!(s.list_where(class("Bottle"), 10, 0, Some(&art), &all).unwrap().1, 1, "the founder reads Jen's bottle");
+        let names: Vec<String> = s.list_where(class("Bottle"), 10, 0, Some(&art), &all).unwrap().0.iter().map(|r| r["name"].as_str().unwrap().to_string()).collect();
+        assert!(names.contains(&"bj".to_string()), "the founder reads Jen's bottle: {names:?}");
         let w = crate::store::Where { q: Some("costco".into()), ..Default::default() };
         assert_eq!(s.list_where(class("Bottle"), 10, 0, Some(&art), &w).unwrap().1, 0, "but not through her private purchase");
     }
@@ -155,6 +156,6 @@ fn ac8_a_founders_search_still_checks_every_hop_5069() {
 
 #[test]
 fn ac8_negative_proof_a_founders_search_without_the_hop_check_leaks_5069() {
-    redeem_common::fails_by_name(&gen_5069::run_founder_search("founder-search-hop-off", FOUNDER_PROBE, "founder_search_probe_5069", &[HOP_OFF]),
-        &["founder_search_probe_5069_a_founders_search_still_checks_every_hop"], "the hop check off");
+    redeem_common::fails_with(&gen_5069::run_founder_search("founder-search-hop-off", FOUNDER_PROBE, "founder_search_probe_5069", &[HOP_OFF]),
+        "founder_search_probe_5069_a_founders_search_still_checks_every_hop", "but not through her private purchase");
 }

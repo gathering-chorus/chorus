@@ -30,7 +30,7 @@ mod post_op_probe_5069 {
         let s = store();
         let before = triples(&s);
         let (code, out) = read(&s, "art", json!({ "hint": "x" }));
-        assert_eq!((code, out["error"].as_str()), (422, Some("required")), "{out}");
+        assert_eq!((code, out["error"].as_str()), (422, Some("required")), "a body missing its input runs nothing: {out}");
         let (code, out) = read(&s, "art", json!({ "bottle": "b1", "hint": "a hint far longer than twenty" }));
         assert_eq!(code, 422, "the input's own value rules apply: {out}");
         let (code, out) = read(&s, "art", json!({ "bottle": "nowhere" }));
@@ -81,7 +81,7 @@ fn ac6_a_post_operation_creates_its_handlers_rows_5069() {
 
 #[test]
 fn ac6_negative_proof_without_the_input_check_fails_by_name_5069() {
-    redeem_common::fails_by_name(&gen_5069::run_ops("post-op-input-off", PROBE, "post_op_probe_5069", &[INPUT_OFF]), &[ALL[1]], "the input check removed");
+    redeem_common::fails_with(&gen_5069::run_ops("post-op-input-off", PROBE, "post_op_probe_5069", &[INPUT_OFF]), ALL[1], "a body missing its input runs nothing");
 }
 
 /// The model refuses a POST operation with no input class, and a GET one that names one.

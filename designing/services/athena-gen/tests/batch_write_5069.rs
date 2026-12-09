@@ -108,12 +108,12 @@ fn ac7_a_batch_is_created_all_or_none_5069() {
 
 #[test]
 fn ac7_negative_proof_rows_written_one_by_one_fail_by_name_5069() {
-    redeem_common::fails_by_name(&gen_5069::run("batch-plan-off", PROBE, "batch_probe_5069", &[PLAN_OFF]), &[ALL[1]], "planning off");
+    redeem_common::fails_with(&gen_5069::run("batch-plan-off", PROBE, "batch_probe_5069", &[PLAN_OFF]), ALL[1], "nothing of the batch was written");
 }
 
 #[test]
 fn ac7_negative_proof_without_the_whole_batch_removal_fails_by_name_5069() {
-    redeem_common::fails_by_name(&gen_5069::run("batch-undo-off", PROBE, "batch_probe_5069", &[UNDO_OFF]), &[ALL[2]], "the whole-batch removal off");
+    redeem_common::fails_with(&gen_5069::run("batch-undo-off", PROBE, "batch_probe_5069", &[UNDO_OFF]), ALL[2], "the whole batch was removed");
 }
 
 /// Wren 18:41 — the batch is not a second door: in a redeem product a batch holding a Principal
@@ -129,7 +129,7 @@ mod batch_guard_probe_5069 {
         let (code, out) = crate::write_rows(&ctx(&s), &caller("art"), &json!({ "rows": [
             { "class": "Wine", "name": "w1" },
             { "class": "Principal", "name": "mal", "webId": "https://id.example/mal#me" } ] }).to_string());
-        assert_eq!((code, out["row"].as_u64()), (403, Some(1)), "{out}");
+        assert_eq!((code, out["row"].as_u64()), (403, Some(1)), "the identity guard refuses the batch: {out}");
         assert!(s.get(wine, "w1").unwrap().is_none(), "the row before it is not written");
     }
 }
@@ -146,5 +146,5 @@ fn ac7_a_batch_meets_the_identity_guard_5069() {
 fn ac7_negative_proof_guard_off_lets_the_batch_through_5069() {
     let out = redeem_common::generate_and_test("g5069-batch-guard-off", redeem_common::MODEL, GUARD_PROBE, "batch_guard_probe_5069",
         &[("src/main.rs", redeem_common::GUARD, "    let _ = class;\n    false\n}")]);
-    redeem_common::fails_by_name(&out, &["batch_guard_probe_5069_a_batch_holding_a_principal_is_refused"], "the identity guard off");
+    redeem_common::fails_with(&out, "batch_guard_probe_5069_a_batch_holding_a_principal_is_refused", "the identity guard refuses the batch");
 }

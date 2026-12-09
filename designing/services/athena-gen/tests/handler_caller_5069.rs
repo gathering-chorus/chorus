@@ -20,7 +20,7 @@ mod caller_probe_5069 {
     fn caller_probe_5069_ac10_a_handler_is_told_who_asks() {
         let s = store();
         let (code, out) = crate::get_operation(&ctx(&s), Some(&caller("art")), "tastings", "counts", &[], "").unwrap();
-        assert_eq!((code, out["caller"].clone()), (200, json!("art")), "{out}");
+        assert_eq!((code, out["caller"].clone()), (200, json!("art")), "the handler is told the caller: {out}");
         let (_, out) = crate::get_operation(&ctx(&s), None, "tastings", "counts", &[], "").unwrap();
         assert_eq!(out["caller"], Value::Null, "an unsigned public read is no one, never the last caller");
     }
@@ -79,5 +79,7 @@ fn ac10_every_handler_is_told_who_asks_5069() {
 
 #[test]
 fn ac10_negative_proof_without_the_caller_fails_by_name_5069() {
-    redeem_common::fails_by_name(&gen_5069::run_ops("caller-off", PROBE, "caller_probe_5069", &[CALLER_OFF]), &ALL[..2], "the caller not set");
+    let out = gen_5069::run_ops("caller-off", PROBE, "caller_probe_5069", &[CALLER_OFF]);
+    redeem_common::fails_with(&out, ALL[0], "the handler is told the caller");
+    redeem_common::fails_with(&out, ALL[1], "a request saw another's caller");
 }

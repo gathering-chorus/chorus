@@ -42,7 +42,7 @@ mod rank_probe_5069 {
     fn rank_probe_5069_ac9_unset_last_both_ways() {
         let s = rated();
         assert_eq!(sorted(&s, "verdict", true), ["rc", "ra", "rb", "rd"], "Not for us, Fine, Again, then unrated");
-        assert_eq!(sorted(&s, "serve", true), ["ra", "rb", "rc", "rd"]);
+        assert_eq!(sorted(&s, "serve", true), ["ra", "rb", "rc", "rd"], "room, cellar, chilled, then none");
         // review 19:21 — a value outside the list (another door wrote it) never tops a descending sort
         let r = class("Rating");
         s.engine().update(&format!("INSERT DATA {{ GRAPH <{}> {{ <{}> a <{NS}Rating> ; <{NS}verdict> \"Superb\" . }} }}", r.graph, iri(r, "re"))).unwrap();
@@ -67,5 +67,7 @@ fn ac9_sort_follows_the_models_order_unset_last_5069() {
 
 #[test]
 fn ac9_negative_proof_text_order_fails_by_name_5069() {
-    redeem_common::fails_by_name(&gen_5069::run("rank-off", PROBE, "rank_probe_5069", &[RANK_OFF]), &ALL, "the model order off");
+    let out = gen_5069::run("rank-off", PROBE, "rank_probe_5069", &[RANK_OFF]);
+    redeem_common::fails_with(&out, ALL[0], "chilled, cellar, room, then none");
+    redeem_common::fails_with(&out, ALL[1], "room, cellar, chilled, then none");
 }

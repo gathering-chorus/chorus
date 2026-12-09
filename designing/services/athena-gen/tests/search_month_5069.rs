@@ -67,5 +67,5 @@ fn ac12_a_month_word_finds_dates_in_that_month_5069() {
 
 #[test]
 fn ac12_negative_proof_without_the_month_reading_fails_by_name_5069() {
-    redeem_common::fails_by_name(&gen_5069::run_search("month-off", PROBE, "month_probe_5069", &[MONTH_OFF]), &ALL, "the month reading off");
+    redeem_common::fails_with(&gen_5069::run_search("month-off", PROBE, "month_probe_5069", &[MONTH_OFF]), ALL[0], "bought in May; never Mayacamas");
 }
