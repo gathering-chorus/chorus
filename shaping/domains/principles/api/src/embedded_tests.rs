@@ -145,6 +145,39 @@ fn negative_proof_a_dump_missing_a_row_is_caught() {
     assert_ne!(total, 2, "a lossy dump must not restore every row");
 }
 
+/// #5108 AC4 — the nightly drill's own comparison (backup::same_quads) on the real engine: a
+/// dump restored into an empty scratch store holds every live quad.
+#[test]
+fn nightly_drill_finds_every_quad_5108() {
+    let c = class_with_link();
+    let store = Sparql::over(Box::new(seeded()));
+    for n in ["q1", "q2"] {
+        let (code, out) = write(&ctx(&store), &caller("wren"), "POST", c, None, &body_for(c, n));
+        assert_eq!(code, 201, "{out}");
+    }
+    let live = store_embedded(&store);
+    let restored = Embedded::scratch().unwrap();
+    restored.load_trig(&live.dump_trig().unwrap()).unwrap();
+    let n = crate::backup::same_quads(&live.quads().unwrap(), &restored.quads().unwrap()).unwrap();
+    assert!(n > 0, "the drill compared no quads");
+}
+
+/// NEGATIVE PROOF (#5108 AC4): one row gone from the restore and the drill refuses it.
+#[test]
+fn negative_proof_nightly_drill_refuses_a_restore_missing_a_row_5108() {
+    let c = class_with_link();
+    let store = Sparql::over(Box::new(seeded()));
+    for n in ["r1", "r2"] {
+        write(&ctx(&store), &caller("wren"), "POST", c, None, &body_for(c, n));
+    }
+    let live = store_embedded(&store);
+    let restored = Embedded::scratch().unwrap();
+    restored.load_trig(&live.dump_trig().unwrap()).unwrap();
+    restored.update(&format!("DELETE WHERE {{ GRAPH <{}> {{ <{}> ?p ?o }} }}", c.graph, iri(c, "r2"))).unwrap();
+    let err = crate::backup::same_quads(&live.quads().unwrap(), &restored.quads().unwrap()).unwrap_err();
+    assert!(err.contains("missing") && !err.contains(" 0 missing"), "{err}");
+}
+
 fn store_engine(s: &Sparql) -> &dyn Engine {
     s.engine()
 }

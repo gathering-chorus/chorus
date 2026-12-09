@@ -33,6 +33,13 @@ pub struct Settings {
     pub bytes_dir: String,
     /// #5069 AC2 — the built page served under /<product>/; empty: no page
     pub static_dir: String,
+    /// #5108 — the nightly backup (backup.rs): its folder (empty: none), UTC hour, copies kept,
+    /// and the floors under which a dump or bytes archive is refused, raw as set
+    pub backup_dir: String,
+    pub backup_hour: String,
+    pub backup_keep: String,
+    pub backup_dump_floor: String,
+    pub backup_bytes_floor: String,
 }
 
 impl Settings {
@@ -99,5 +106,10 @@ pub fn load() -> Settings {
         spine_path: optional("spine.path", &file, &format!("{}/.chorus/chorus.log", std::env::var("HOME").unwrap_or_default())),
         bytes_dir: optional("server.bytes_dir", &file, ""),
         static_dir: optional("server.static_dir", &file, ""),
+        backup_dir: optional("backup.dir", &file, ""),
+        backup_hour: optional("backup.hour", &file, "4"),
+        backup_keep: optional("backup.keep", &file, "7"),
+        backup_dump_floor: optional("backup.dump_floor", &file, "1000"),
+        backup_bytes_floor: optional("backup.bytes_floor", &file, "1000"),
     }
 }
