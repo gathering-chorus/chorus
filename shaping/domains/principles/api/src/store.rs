@@ -562,7 +562,15 @@ impl Embedded {
     }
     #[cfg(test)]
     pub fn memory() -> Self {
-        Embedded { store: oxigraph::store::Store::new().expect("in-memory store") }
+        Self::scratch().expect("in-memory store")
+    }
+    /// #5108 — an empty in-memory store: where the nightly restore drill loads each dump.
+    pub fn scratch() -> Result<Self, String> {
+        Ok(Embedded { store: oxigraph::store::Store::new().map_err(|e| format!("scratch store: {e}"))? })
+    }
+    /// #5108 — every quad, as text: what the restore drill compares (backup::same_quads).
+    pub fn quads(&self) -> Result<Vec<String>, String> {
+        self.store.iter().map(|q| q.map(|q| q.to_string()).map_err(|e| format!("read: {e}"))).collect()
     }
     /// Load a TriG dump (the move from another store, and the restore half of the drill).
     pub fn load_trig(&self, trig: &[u8]) -> Result<(), String> {
