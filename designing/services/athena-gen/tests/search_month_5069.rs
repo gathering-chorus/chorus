@@ -61,7 +61,7 @@ const MONTH_OFF: (&str, &str, &str) = ("src/store.rs", ".map(|i| i as u32 + 1)",
 
 #[test]
 fn ac12_a_month_word_finds_dates_in_that_month_5069() {
-    let out = redeem_common::ran(gen_5069::run_search("month", PROBE, "month_probe_5069", &[])).to_string();
+    let out = redeem_common::ran(&gen_5069::run_search("month", PROBE, "month_probe_5069", &[])).to_string();
     assert!(redeem_common::passed_in(&out, ALL[0]), "{out}");
 }
 

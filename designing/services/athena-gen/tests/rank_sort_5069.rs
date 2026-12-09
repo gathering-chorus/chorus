@@ -59,7 +59,7 @@ const RANK_OFF: (&str, &str, &str) = ("src/store.rs", "    let Some(d) = class.f
 
 #[test]
 fn ac9_sort_follows_the_models_order_unset_last_5069() {
-    let out = redeem_common::ran(gen_5069::run("rank", PROBE, "rank_probe_5069", &[])).to_string();
+    let out = redeem_common::ran(&gen_5069::run("rank", PROBE, "rank_probe_5069", &[])).to_string();
     for t in ALL {
         assert!(redeem_common::passed_in(&out, t), "{t} did not run and pass:\n{out}");
     }

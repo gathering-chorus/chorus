@@ -67,7 +67,7 @@ const FIELD_OFF: (&str, &str, &str) = ("src/rules.rs", "        if !crate::model
 
 #[test]
 fn ac11_a_role_reads_every_row_and_is_never_self_given_5069() {
-    let out = redeem_common::ran(gen_5069::run_roles("roles", PROBE, "role_probe_5069", &[])).to_string();
+    let out = redeem_common::ran(&gen_5069::run_roles("roles", PROBE, "role_probe_5069", &[])).to_string();
     for t in ALL {
         assert!(redeem_common::passed_in(&out, t), "{t} did not run and pass:\n{out}");
     }

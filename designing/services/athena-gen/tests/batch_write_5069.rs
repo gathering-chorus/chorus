@@ -100,7 +100,7 @@ const UNDO_OFF: (&str, &str, &str) = ("src/main.rs", "ctx.store.delete_all(&subj
 
 #[test]
 fn ac7_a_batch_is_created_all_or_none_5069() {
-    let out = redeem_common::ran(gen_5069::run("batch", PROBE, "batch_probe_5069", &[])).to_string();
+    let out = redeem_common::ran(&gen_5069::run("batch", PROBE, "batch_probe_5069", &[])).to_string();
     for t in ALL {
         assert!(redeem_common::passed_in(&out, t), "{t} did not run and pass:\n{out}");
     }
@@ -137,7 +137,7 @@ mod batch_guard_probe_5069 {
 
 #[test]
 fn ac7_a_batch_meets_the_identity_guard_5069() {
-    let out = redeem_common::ran(redeem_common::generate_and_test("g5069-batch-guard", redeem_common::MODEL, GUARD_PROBE, "batch_guard_probe_5069", &[])).to_string();
+    let out = redeem_common::ran(&redeem_common::generate_and_test("g5069-batch-guard", redeem_common::MODEL, GUARD_PROBE, "batch_guard_probe_5069", &[])).to_string();
     assert!(redeem_common::passed_in(&out, "batch_guard_probe_5069_a_batch_holding_a_principal_is_refused"), "{out}");
 }
 

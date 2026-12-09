@@ -71,7 +71,7 @@ const CALLER_OFF: (&str, &str, &str) = ("src/main.rs", "reads_public: self.reads
 
 #[test]
 fn ac10_every_handler_is_told_who_asks_5069() {
-    let out = redeem_common::ran(gen_5069::run_ops("caller", PROBE, "caller_probe_5069", &[])).to_string();
+    let out = redeem_common::ran(&gen_5069::run_ops("caller", PROBE, "caller_probe_5069", &[])).to_string();
     for t in ALL {
         assert!(redeem_common::passed_in(&out, t), "{t} did not run and pass:\n{out}");
     }

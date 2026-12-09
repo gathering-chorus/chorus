@@ -73,7 +73,7 @@ const INPUT_OFF: (&str, &str, &str) = ("src/main.rs",
 
 #[test]
 fn ac6_a_post_operation_creates_its_handlers_rows_5069() {
-    let out = redeem_common::ran(gen_5069::run_ops("post-op", PROBE, "post_op_probe_5069", &[])).to_string();
+    let out = redeem_common::ran(&gen_5069::run_ops("post-op", PROBE, "post_op_probe_5069", &[])).to_string();
     for t in ALL {
         assert!(redeem_common::passed_in(&out, t), "{t} did not run and pass:\n{out}");
     }

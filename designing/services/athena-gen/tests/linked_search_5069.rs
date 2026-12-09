@@ -90,7 +90,7 @@ const PATHS_OFF: (&str, &str, &str) = ("src/store.rs", "crate::model::SEARCH_PAT
 
 #[test]
 fn ac8_search_follows_declared_paths_through_readable_rows_5069() {
-    let out = redeem_common::ran(gen_5069::run_search("search", PROBE, "search_probe_5069", &[])).to_string();
+    let out = redeem_common::ran(&gen_5069::run_search("search", PROBE, "search_probe_5069", &[])).to_string();
     for t in ALL {
         assert!(redeem_common::passed_in(&out, t), "{t} did not run and pass:\n{out}");
     }
@@ -149,7 +149,7 @@ mod founder_search_probe_5069 {
 
 #[test]
 fn ac8_a_founders_search_still_checks_every_hop_5069() {
-    let out = redeem_common::ran(gen_5069::run_founder_search("founder-search", FOUNDER_PROBE, "founder_search_probe_5069", &[])).to_string();
+    let out = redeem_common::ran(&gen_5069::run_founder_search("founder-search", FOUNDER_PROBE, "founder_search_probe_5069", &[])).to_string();
     assert!(redeem_common::passed_in(&out, "founder_search_probe_5069_a_founders_search_still_checks_every_hop"), "{out}");
 }
 
