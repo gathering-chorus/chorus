@@ -135,6 +135,19 @@ fn refused(r: rules::Refusal) -> (u16, Value) {
     (code, v)
 }
 
+/// #5069 AC7 — a row a batch will create: planned by `write()` (every guard passed), not yet written.
+struct Planned {
+    class: &'static ClassDef,
+    name: String,
+    subject: String,
+    cells: Vec<(String, Vec<rules::Cell>)>,
+}
+
+thread_local! {
+    /// While a batch is planned, `write()` collects each create here instead of writing it.
+    static BATCH: std::cell::RefCell<Option<Vec<Planned>>> = const { std::cell::RefCell::new(None) };
+}
+
 //@@identity-guard-fn@@
 /// A write, after the caller is known: shape check → owner or Permission → keep the
 /// displaced version → one atomic store write → event. Nothing is written on a refusal.
@@ -189,6 +202,14 @@ pub fn write(ctx: &Ctx, caller: &auth::Caller, method: &str, class: &ClassDef, n
         }
         if !cells.iter().any(|(k, _)| k == "label") { cells.push(("label".into(), vec![rules::Cell::Literal(name.clone(), "string")])); }
     }
+    // #5069 AC7 — in a batch, a create is planned here, with every check above passed, and
+    // written later with the rest of the batch in one update
+    if op == "create" && BATCH.with(|b| b.borrow().is_some()) {
+        let Some(class) = CLASSES.iter().find(|c| std::ptr::eq(*c, class)) else { return error(500, "batch", "a batch row's class is not this product's") };
+        rules::PENDING.with(|p| p.borrow_mut().push(s.clone()));
+        BATCH.with(|b| b.borrow_mut().as_mut().map(|v| v.push(Planned { class, name: name.clone(), subject: s.clone(), cells })));
+        return (201, json!({ "status": "planned", "op": op, "name": name }));
+    }
     let mut kept_version: Option<String> = None;
     if let Some(p) = &prior {
         let n = match ctx.store.version_count(&format!("{}/{name}", class.plural)) { Ok(n) => n + 1, Err(m) => { rules::event(&ctx.events, &caller.principal, op, class, &name, "version-error"); return error(503, "store", &m) } };
@@ -222,6 +243,73 @@ pub fn write(ctx: &Ctx, caller: &auth::Caller, method: &str, class: &ClassDef, n
     rules::event(&ctx.events, &caller.principal, op, class, &name, "ok");
     let code = if op == "create" { 201 } else { 200 };
     (code, json!({ "status": "ok", "op": op, "name": name, "by": caller.principal }))
+}
+
+/// #5069 AC7 — the most rows one batch may create (Wren 18:41): more is refused 413, nothing written.
+pub const BATCH_MAX: usize = 50;
+
+/// #5069 AC7 (#5085 dinner entry, #5105 several bottles; Wren 18:41-18:50) — `POST
+/// /<product>/rows` `{"rows": [{"class": "<Class>", "name": …, <fields>…}, …]}`: several rows
+/// created all or none. Each row is planned by the one write door, `write()`, in order (every
+/// guard a single POST meets applies; a row may link to one an earlier row will create); then
+/// all of them are written in ONE conditional update, which writes nothing if any name already
+/// exists (a racing batch: 409). The cross-row rules then read the result; a refusal removes the
+/// whole batch in one update. Readers never see half a batch. Create only.
+pub fn write_rows(ctx: &Ctx, caller: &auth::Caller, body: &str) -> (u16, Value) {
+    let parsed: Value = match serde_json::from_str(body) { Ok(v) => v, Err(e) => return error(400, "bad-json", &e.to_string()) };
+    let Some(rows) = parsed.get("rows").and_then(Value::as_array) else { return error(400, "bad-json", "the body is {\"rows\": [ … ]}") };
+    if rows.is_empty() { return error(422, "no-rows", "the batch names no row"); }
+    if rows.len() > BATCH_MAX { return error(413, "too-many-rows", &format!("a batch creates at most {BATCH_MAX} rows; this one has {}", rows.len())); }
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, r) in rows.iter().enumerate() {
+        let key = (r.get("class").and_then(Value::as_str).unwrap_or(""), r.get("name").and_then(Value::as_str).unwrap_or(""));
+        if !seen.insert(key) { return error(409, "duplicate-row", &format!("row {i} repeats {} {}", key.0, key.1)); }
+    }
+    // plan: every row through write(), nothing written
+    BATCH.with(|b| *b.borrow_mut() = Some(Vec::new()));
+    rules::PENDING.with(|p| p.borrow_mut().clear());
+    let mut refusal = None;
+    for (i, r) in rows.iter().enumerate() {
+        let Some(mut obj) = r.as_object().cloned() else { refusal = Some(row_refused(error(400, "bad-json", "a row is a JSON object"), i)); break };
+        let cname = obj.remove("class").and_then(|c| c.as_str().map(String::from)).unwrap_or_default();
+        let Some(class) = CLASSES.iter().find(|c| c.name == cname) else {
+            refusal = Some(row_refused(error(422, "unknown-class", &format!("'{cname}' is not a class of this product")), i));
+            break;
+        };
+        let (code, out) = write(ctx, caller, "POST", class, None, &Value::Object(obj).to_string());
+        if code != 201 { refusal = Some(row_refused((code, out), i)); break; }
+    }
+    let planned = BATCH.with(|b| b.borrow_mut().take()).unwrap_or_default();
+    rules::PENDING.with(|p| p.borrow_mut().clear());
+    if let Some(r) = refusal { return r; }
+    // write: one conditional update
+    let rows: Vec<(&str, String, &str, Vec<(String, Vec<rules::Cell>)>)> = planned.iter()
+        .map(|p| (p.class.graph, p.subject.clone(), p.class.name, p.cells.iter().map(|(k, c)| (k.clone(), c.clone())).collect())).collect();
+    match ctx.store.create_all(&rows) {
+        Ok(true) => {}
+        Ok(false) => return error(409, "exists", "a row of this batch was created meanwhile; nothing was written"),
+        Err(m) => return error(503, "store", &m),
+    }
+    // the cross-row rules read the store the batch leaves; a refusal removes the whole batch
+    for (i, p) in planned.iter().enumerate() {
+        if let Err(r) = rules::after_write(ctx.store, p.class, &p.subject, &p.cells) {
+            for q in &planned {
+                if let Err(m) = ctx.store.delete(q.class.graph, &q.subject) {
+                    return error(503, "store", &format!("{}; and the batch could not be removed: {m}", r.message));
+                }
+            }
+            rules::event(&ctx.events, &caller.principal, "create", p.class, &p.name, r.kind);
+            return row_refused(refused(r), i);
+        }
+    }
+    for p in &planned { rules::event(&ctx.events, &caller.principal, "create", p.class, &p.name, "ok"); }
+    let names: Vec<Value> = planned.iter().map(|p| json!({ "class": p.class.name, "name": p.name })).collect();
+    (201, json!({ "status": "ok", "op": "create", "rows": names, "by": caller.principal }))
+}
+
+fn row_refused((code, mut out): (u16, Value), i: usize) -> (u16, Value) {
+    out["row"] = json!(i);
+    (code, out)
 }
 
 /// #5065 AC4 — put a row back as it was before a refused write: gone if it was new, else its
@@ -303,6 +391,13 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
         if let Some(r) = ops::route(ctx, parts[1], parts[2], &parts[3..], query) {
             return r;
         }
+    }
+    // #5069 AC7 — several rows created all or none, planned through the one write door
+    if method == "POST" && parts.len() == 2 && parts[0] == PRODUCT && parts[1] == "rows" {
+        return match who.caller(authorization) {
+            Ok(c) => write_rows(ctx, &c, body),
+            Err(e) => { let (code, kind) = auth::refusal(&e); error(code, kind, &format!("{e:?}")) }
+        };
     }
     // #4742 (Jeff 10-25): the product is the top-level route, each of its domains a child route
     if parts.len() < 3 || parts[0] != PRODUCT {

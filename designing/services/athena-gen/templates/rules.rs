@@ -31,6 +31,7 @@ impl Refusal {
 }
 
 /// A value the store will write: a link (full IRI) or a literal with its datatype.
+#[derive(Clone)]
 pub enum Cell {
     Link(String),
     Literal(String, &'static str),
@@ -38,6 +39,12 @@ pub enum Cell {
 
 pub fn field<'a>(class: &'a ClassDef, name: &str) -> Option<&'a FieldDef> {
     class.fields.iter().find(|f| f.name == name)
+}
+
+thread_local! {
+    /// #5069 AC7 — the subjects a batch being planned will create, in order: a later row may
+    /// link to an earlier one (a Tasting to its Purchase) though neither is written yet.
+    pub static PENDING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A link value as an IRI. Accepts a full IRI, `<prefix>:x` (the product's own), or a bare name; the target
@@ -52,6 +59,9 @@ fn link_iri(store: &dyn RowStore, f: &FieldDef, v: &str) -> Result<String, Refus
     // reached the store's parser, 503; a crafted value could have shaped the query)
     if !crate::store::iri_ok(&iri) {
         return Err(refuse(422, "bad-value", format!("{}: '{v}' is not a row name or an IRI", f.name)).on(f.name));
+    }
+    if PENDING.with(|p| p.borrow().contains(&iri)) {
+        return Ok(iri);
     }
     match store.exists(&iri) {
         Ok(true) => Ok(iri),

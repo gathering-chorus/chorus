@@ -669,7 +669,7 @@ pub fn repo() -> PathBuf {
 /// Generate the fixture, add the probe, build and run it once per test process.
 /// Generate `model` with the real athena-gen, optionally swap one string in the generated main.rs
 /// (a mutation), append `probe` to its embedded tests, build it and run the tests named `filter`.
-fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
+pub fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
     // review 09:26 — one build per fixture variant per generator, shared by every test binary: a
     // stable folder per tag (cargo's fingerprints hold) and the output cached under a key of
     // everything that decides it, behind a lock so two binaries never build the same one at once

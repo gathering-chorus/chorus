@@ -46,6 +46,13 @@ pub trait RowStore: Send + Sync {
     fn rule_hits(&self, _select: &str) -> Result<usize, String> {
         Err("this store cannot check the model's sh:sparql rules".into())
     }
+    /// #5069 AC7 — create every row of a batch in ONE conditional update: written only if none
+    /// of the subjects exists yet (two batches racing on a name: one wins, the other writes
+    /// nothing). Ok(false): the condition failed and nothing was written.
+    fn create_all(&self, rows: &[(&str, String, &str, Vec<(String, Vec<Cell>)>)]) -> Result<bool, String> {
+        let _ = rows;
+        Err("this store cannot create several rows in one update".into())
+    }
     /// #5101 — one conditional SPARQL update (an invite's redeem), run as one write. A store
     /// that cannot run a conditional update refuses: a redeem is never split into steps.
     fn redeem_update(&self, _update: &str) -> Result<(), String> {
@@ -223,6 +230,28 @@ pub fn write_update(graph: &str, subject: &str, type_of: Option<&str>, fields: &
         ops.push(format!("INSERT DATA {{ GRAPH <{graph}> {{ {} }} }}", inserts.join(" ")));
     }
     ops.join(" ;\n")
+}
+
+/// #5069 AC7 — the one update a batch is created by (pure, so it is tested without a store):
+/// every row's triples, inserted only when no row of the batch exists yet.
+pub fn create_all_update(rows: &[(&str, String, &str, Vec<(String, Vec<Cell>)>)], marker: &str) -> String {
+    // the marker says this very update matched (a subject another batch made in between would
+    // look the same as ours); the caller reads it and removes it
+    let mut ins = format!("GRAPH <{GRAPH_PREFIX}batch> {{ <{marker}> a <{NS}Batch> }} ");
+    let mut absent = String::new();
+    for (graph, subject, type_of, fields) in rows {
+        let mut t = vec![format!("<{subject}> a <{NS}{type_of}> .")];
+        for (k, cells) in fields {
+            for c in cells {
+                for p in write_iris(Some(type_of), k) {
+                    t.push(format!("<{subject}> <{p}> {} .", term(c)));
+                }
+            }
+        }
+        ins.push_str(&format!("GRAPH <{graph}> {{ {} }} ", t.join(" ")));
+        absent.push_str(&format!("FILTER NOT EXISTS {{ GRAPH ?g_ {{ <{subject}> ?p_ ?o_ }} }} "));
+    }
+    format!("INSERT {{ {ins}}} WHERE {{ {absent}}}")
 }
 
 /// A row's IRI from its name: `<kind>-<name>`, where kind is the class in kebab case
@@ -765,6 +794,21 @@ impl RowStore for Sparql {
         }).collect();
         if branches.is_empty() { return Ok(false); }
         Ok(!self.select(&format!("SELECT ?s WHERE {{ {} }} LIMIT 1", branches.join(" UNION ")))?.is_empty())
+    }
+
+    fn create_all(&self, rows: &[(&str, String, &str, Vec<(String, Vec<Cell>)>)]) -> Result<bool, String> {
+        if self.engine.as_door().is_some() {
+            return Err("a door-backed store has no atomic multi-row write; a batch is refused here".into());
+        }
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let marker = format!("urn:batch:{}-{nanos}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        self.engine.update(&create_all_update(rows, &marker))?;
+        let won = self.exists(&marker)?;
+        if won {
+            self.engine.update(&format!("DELETE WHERE {{ GRAPH <{GRAPH_PREFIX}batch> {{ <{marker}> ?p ?o }} }}"))?;
+        }
+        Ok(won)
     }
 
     fn redeem_update(&self, update: &str) -> Result<(), String> {
