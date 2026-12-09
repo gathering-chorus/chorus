@@ -153,7 +153,7 @@ pub fn viewer_iri(principal: &str) -> Option<String> {
 }
 
 /// The graph pattern for `w`, over the row `?s` in `graph`.
-pub fn where_pattern(w: &Where, class: &ClassDef) -> String {
+pub fn where_pattern(w: &Where, class: &ClassDef, viewer: Option<&str>) -> String {
     let graph = class.graph;
     let mut out = String::new();
     for (i, (field, value)) in w.eq.iter().enumerate() {
@@ -172,10 +172,86 @@ pub fn where_pattern(w: &Where, class: &ClassDef) -> String {
         out.push_str(&format!("OPTIONAL {{ GRAPH <{graph}> {{ ?s {} ?ord }} }} ", pred(class, field)));
     }
     if let Some(q) = &w.q {
-        out.push_str(&format!(
-            "FILTER EXISTS {{ GRAPH <{graph}> {{ ?s ?qp ?qo }} FILTER(isLiteral(?qo) && CONTAINS(LCASE(STR(?qo)), LCASE({}))) }} ",
-            lit(q)
-        ));
+        // #5069 AC12 (Jeff's "Italian, May") — every word of q must be found; a word is found in
+        // the row's own text, or (AC8) at the end of a path its shape declares. q enters the query
+        // only through lit(), and both sides are lower-cased (Wren 19:12).
+        for word in q.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()) {
+            let m = month_of(word);
+            let mut found = vec![format!("EXISTS {{ GRAPH <{graph}> {{ ?s ?qp ?qo }} FILTER({}) }}", text_matches("?qo", word, m))];
+            for (k, (_, steps)) in crate::model::SEARCH_PATHS.iter().filter(|(c, _)| *c == class.name).enumerate() {
+                found.push(path_pattern(k, steps, word, m, viewer));
+            }
+            out.push_str(&format!("FILTER( {} ) ", found.join(" || ")));
+        }
+    }
+    out
+}
+
+/// #5069 AC12 — the month a search word names (january … december, or their first three
+/// letters), any case; None for any other word.
+pub fn month_of(word: &str) -> Option<u32> {
+    const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    let w = word.to_ascii_lowercase();
+    MONTHS.iter().position(|m| *m == w || (w.len() == 3 && m.starts_with(&w))).map(|i| i as u32 + 1)
+}
+
+/// The test that a literal `v` holds the search word: its text contains it (any case); a month
+/// word instead matches a date or time in that month (any year), or the month's name as a
+/// whole word in text, so "May" finds a bottle bought in May and never "Mayacamas" (AC12).
+fn text_matches(v: &str, word: &str, month: Option<u32>) -> String {
+    match month {
+        None => format!("isLiteral({v}) && CONTAINS(LCASE(STR({v})), LCASE({}))", lit(word)),
+        Some(m) => format!(
+            "isLiteral({v}) && ((DATATYPE({v}) IN (<http://www.w3.org/2001/XMLSchema#date>, <http://www.w3.org/2001/XMLSchema#dateTime>) && MONTH({v}) = {m}) \
+             || REGEX(STR({v}), {}, \"i\"))",
+            lit(&format!("(^|[^a-z]){}([^a-z]|$)", word.to_ascii_lowercase()))),
+    }
+}
+
+/// #5069 AC8 — one declared search path as an EXISTS: from the row `?s`, each step forward or
+/// back, through rows the viewer may read (every hop: the same visibility rule as a row read),
+/// to a text that holds the search word (text_matches). `k` keeps each path's names apart.
+fn path_pattern(k: usize, steps: &[(&str, bool)], word: &str, month: Option<u32>, viewer: Option<&str>) -> String {
+    let mut body = String::new();
+    let var = |i: usize| if i == 0 { "?s".to_string() } else { format!("?sp{k}_{i}") };
+    for (i, (p, inverse)) in steps.iter().enumerate() {
+        let (from, to) = (var(i), var(i + 1));
+        if *inverse {
+            body.push_str(&format!("GRAPH ?sg{k}_{i} {{ {to} <{p}> {from} }} "));
+        } else {
+            body.push_str(&format!("GRAPH ?sg{k}_{i} {{ {from} <{p}> {to} }} "));
+        }
+        // every row the path passes through (not the start, which the read already filters,
+        // and not the text at the end) must be one the viewer may read
+        if i + 1 < steps.len() {
+            if let Some(v) = viewer {
+                let hop = var(i + 1);
+                body.push_str(&format!("GRAPH ?sr{k}_{i} {{ {hop} a ?st{k}_{i} }} "));
+                body.push_str(&seen_by_hop(v, &hop, &format!("?sr{k}_{i}"), &format!("{k}_{i}")));
+                body.push(' ');
+            }
+        }
+    }
+    let end = var(steps.len());
+    format!("EXISTS {{ {body}FILTER({}) }}", text_matches(&end, word, month))
+}
+
+/// #5069 AC8 — the visibility rule `seen_by` writes for `?s` in a named graph, for any row
+/// variable in a graph variable: the same text (so a change to the rule is a change here too),
+/// its variables renamed apart with `sfx` and its graph made `graph_var`.
+fn seen_by_hop(viewer: &str, row: &str, graph_var: &str, sfx: &str) -> String {
+    const G: &str = "urn:hop:graph";
+    let text = seen_by(viewer, G).replace(&format!("<{G}>"), graph_var).replace(&format!("\"{G}\""), &format!("STR({graph_var})"));
+    // rename every ?variable: ?s is the hop's row, the rest get the suffix
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '?' { out.push(c); continue; }
+        let mut name = String::new();
+        while let Some(&n) = chars.peek() {
+            if n.is_ascii_alphanumeric() || n == '_' { name.push(n); chars.next(); } else { break; }
+        }
+        if name == "s" { out.push_str(row); } else { out.push_str(&format!("?{name}_h{sfx}")); }
     }
     out
 }
@@ -715,7 +791,7 @@ impl RowStore for Sparql {
         let (g, c) = (class.graph, class.name);
         // #5069 AC11 — a viewer holding a role that reads this class reads it whole
         let viewer = match viewer { Some(v) if self.reads_all(class, v)? => None, v => v };
-        let f = format!("{} {}", viewer.map(|v| seen_by(v, g)).unwrap_or_default(), where_pattern(w, class));
+        let f = format!("{} {}", viewer.map(|v| seen_by(v, g)).unwrap_or_default(), where_pattern(w, class, viewer));
         let count = self.select(&format!("SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }}"))?;
         let total = count.first().and_then(|r| r["n"]["value"].as_str()).and_then(|n| n.parse().ok()).unwrap_or(0);
         // a sorted read keeps the store's order; an unsorted page is sorted by name, as list does

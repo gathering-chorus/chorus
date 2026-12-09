@@ -121,3 +121,32 @@ pub fn roles_model() -> String {
 pub fn run_roles(tag: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
     crate::redeem_common::generate_and_test(&format!("g5069-{tag}"), &roles_model(), &format!("{HELPERS}{probe}"), filter, swaps)
 }
+
+/// #5069 AC8 — the fixture where bottles are searched along declared paths: a bottle's wine's
+/// country (forward), and the label of the store a purchase of the bottle was made at (back then
+/// forward). A tasting's note about a bottle is NOT a declared path.
+pub fn search_model() -> String {
+    MODEL.replace("c:tastings c:definesVocabulary wd:Tasting, wd:Rating .", "c:tastings c:definesVocabulary wd:Tasting, wd:Rating, wd:Bottle, wd:Wine, wd:Store, wd:Purchase .")
+        + r#"
+wd:BottleShape a sh:NodeShape ; sh:targetClass wd:Bottle ;
+  c:searchPath ( wd:wine wd:country ) , ( [ sh:inversePath wd:bottle ] wd:atStore rdfs:label ) , ( [ sh:inversePath wd:bottle ] wd:purchasedOn ) ;
+  sh:property [ sh:path rdfs:label ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+  sh:property [ sh:path wd:wine ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+  sh:property [ sh:path wd:ownedBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] .
+wd:WineShape a sh:NodeShape ; sh:targetClass wd:Wine ;
+  sh:property [ sh:path wd:country ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+  sh:property [ sh:path wd:ownedBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] .
+wd:StoreShape a sh:NodeShape ; sh:targetClass wd:Store ;
+  sh:property [ sh:path rdfs:label ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+  sh:property [ sh:path wd:ownedBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] .
+wd:PurchaseShape a sh:NodeShape ; sh:targetClass wd:Purchase ;
+  sh:property [ sh:path wd:bottle ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+  sh:property [ sh:path wd:atStore ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ;
+  sh:property [ sh:path wd:purchasedOn ; sh:maxCount 1 ; sh:datatype xsd:date ] ;
+  sh:property [ sh:path wd:ownedBy ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] .
+"#
+}
+
+pub fn run_search(tag: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
+    crate::redeem_common::generate_and_test(&format!("g5069-{tag}"), &search_model(), &format!("{HELPERS}{probe}"), filter, swaps)
+}

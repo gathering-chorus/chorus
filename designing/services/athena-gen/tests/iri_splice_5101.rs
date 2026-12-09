@@ -43,6 +43,7 @@ const SAFE: &[(&str, &str)] = &[
     ("t", "the written row's class name, from the model (`<{NS}{t}>`)"),
     ("type_of", "a class name from the model (#5069 AC7 create_all)"),
     ("marker", "a urn the batch makes itself: urn:batch:<pid>-<nanos>-<seq> (#5069 AC7)"),
+    ("G", "a constant placeholder graph IRI that seen_by_hop replaces before use (#5069 AC8)"),
     ("subject", "a row IRI: the namespace and a name that passed name_ok, or one the store returned"),
     ("s", "a row IRI the store returned, or a minted one from a checked name"),
     ("minted", "the namespace, the class kind and a name that passed name_ok"),

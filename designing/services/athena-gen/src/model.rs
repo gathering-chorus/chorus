@@ -99,6 +99,10 @@ pub struct Class {
     /// #5069 AC11 — `c:readableByRole <role>` on the shape: a caller holding that role (its
     /// Principal row's holdsRole, a server row) reads every row of this class
     pub readable_by: Vec<String>,
+    /// #5069 AC8 — `c:searchPath ( step … )` on the shape: the paths a text search of this class
+    /// also reads. A step is a predicate IRI followed forward, or `[ sh:inversePath p ]` (back);
+    /// the last step lands on the text. Each path in model order of its steps.
+    pub search_paths: Vec<Vec<(String, bool)>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -662,7 +666,30 @@ fn class(store: &Store, domain: &str, iri: &str, prefix: Option<&str>, product: 
     let readable_by = select_iri(store, &format!(
         "SELECT DISTINCT ?r WHERE {{ ?s sh:targetClass <{iri}> ; c:readableByRole ?r }} ORDER BY ?r"))?
         .into_iter().map(|r| r["r"].clone()).collect();
-    Ok(Class { segment: segment(domain, &name), name, graph, store: row_store, fields, sparql_rules, inverse_max, readable_by })
+    // #5069 AC8 — each search path's steps in list order: a member's position is how many cells precede it
+    let mut search_paths: Vec<Vec<(String, bool)>> = Vec::new();
+    let mut current: Option<String> = None;
+    for r in select_iri(store, &format!(
+        "SELECT ?path ?step ?inv (COUNT(?mid) AS ?pos) WHERE {{ ?s sh:targetClass <{iri}> ; c:searchPath ?path . \
+           ?path rdf:rest* ?mid . ?mid rdf:rest* ?node . ?node rdf:first ?step . OPTIONAL {{ ?step sh:inversePath ?inv }} }} \
+         GROUP BY ?path ?step ?inv ?node ORDER BY ?path ?pos"))? {
+        if current.as_deref() != Some(r["path"].as_str()) {
+            current = Some(r["path"].clone());
+            search_paths.push(Vec::new());
+        }
+        let step = match r.get("inv") {
+            Some(p) => (p.clone(), true),
+            None if r["step"].starts_with("http") => (r["step"].clone(), false),
+            None => return Err(ModelError(format!("{name}: a c:searchPath step is neither an IRI nor [ sh:inversePath p ]"))),
+        };
+        search_paths.last_mut().expect("a path").push(step);
+    }
+    for p in &search_paths {
+        if p.last().is_some_and(|(_, inv)| *inv) {
+            return Err(ModelError(format!("{name}: a c:searchPath must end on a step forward (onto the text), not an inverse one")));
+        }
+    }
+    Ok(Class { segment: segment(domain, &name), name, graph, store: row_store, fields, sparql_rules, inverse_max, readable_by, search_paths })
 }
 
 /// The model's version (designing/data/model-version.ttl), so every response can say

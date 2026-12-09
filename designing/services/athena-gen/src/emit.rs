@@ -330,6 +330,13 @@ fn model_rs_rules(p: &Product) -> String {
             s.push_str(&format!("    ({}, {}),\n", lit(&c.name), lit(r)));
         }
     }
+    s.push_str("];\n\n/// #5069 AC8 — (class, steps): a text search of the class also reads the text at each path's end; a step is (predicate, inverse).\npub const SEARCH_PATHS: &[(&str, &[(&str, bool)])] = &[\n");
+    for c in p.domains.iter().filter(|d| !d.composed).flat_map(|d| &d.classes) {
+        for path in &c.search_paths {
+            let steps: Vec<String> = path.iter().map(|(p, inv)| format!("({}, {inv})", lit(p))).collect();
+            s.push_str(&format!("    ({}, &[{}]),\n", lit(&c.name), steps.join(", ")));
+        }
+    }
     s.push_str("];\n\n/// #5065 AC4 — sh:inversePath caps: (class, predicate, most rows that may point at one row through it).\npub const INVERSE_MAX: &[(&str, &str, usize)] = &[\n");
     for c in p.domains.iter().filter(|d| !d.composed).flat_map(|d| &d.classes) {
         for (pred, max) in &c.inverse_max {
