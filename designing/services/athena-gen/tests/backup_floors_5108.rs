@@ -67,6 +67,7 @@ fn keep_n_by_name_and_never_another_file_5108() {
 
 #[test]
 fn each_attempt_is_one_json_line_5108() {
-    assert_eq!(line("backup.failed", "cellar", "a \"quoted\" \\ path\nnext"),
-               r#"{"event":"backup.failed","product":"cellar","detail":"a \"quoted\" \\ path next"}"#);
+    // #5113 AC2 — with its level
+    assert_eq!(line("error", "backup.failed", "cellar", "a \"quoted\" \\ path\nnext"),
+               r#"{"level":"error","event":"backup.failed","product":"cellar","detail":"a \"quoted\" \\ path next"}"#);
 }

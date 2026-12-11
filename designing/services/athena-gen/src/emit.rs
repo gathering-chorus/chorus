@@ -141,8 +141,8 @@ pub fn store_rs(domain: &str, redeem: bool) -> String {
 pub fn main_rs(domain: &str, with_people: bool, with_guard: bool) -> String {
     let (m, l) = if with_people {
         ("mod people;\n", "    // #5079 AC3 — this product's people load before the store opens for serving (see people.rs)\n    \
-          match people::load_at_start(&s) {\n        Ok(m) => eprintln!(\"{PRODUCT}-api: {m}\"),\n        \
-          Err(m) => { eprintln!(\"{PRODUCT}-api: {m}; refusing to start\"); std::process::exit(2) }\n    }\n")
+          match people::load_at_start(&s) {\n        Ok(m) => reqlog::log(\"info\", \"api.people\", &format!(\"{PRODUCT}-api: {m}\")),\n        \
+          Err(m) => { reqlog::log(\"error\", \"api.refused\", &format!(\"{PRODUCT}-api: {m}; refusing to start\")); std::process::exit(2) }\n    }\n")
     } else { ("", "") };
     let (gf, g, oc) = if with_guard { (GUARD_FN, GUARD, OUTCOME) } else { ("", "", "") };
     retag(&MAIN.replace(PEOPLE_MOD, m).replace(PEOPLE_LOAD, l).replace(GUARD_FN_MARK, gf).replace(GUARD_MARK, g).replace(OUTCOME_MARK, oc), domain)

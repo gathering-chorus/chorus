@@ -95,21 +95,38 @@ fn emit(mut v: Value) {
     }
 }
 
+/// #5113 AC2 — a request's level: a 5xx is an error (a panic answers 500), a 4xx a warning,
+/// the rest info.
+pub fn level_of(status: u16) -> &'static str {
+    match status { 500..=599 => "error", 400..=499 => "warn", _ => "info" }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn request(method: &str, route: &str, status: u16, ms: u128, ip: &str, principal: Option<&str>, traceparent: &str, request_id: &str, reason: Option<&str>) {
-    let mut v = json!({ "event": "api.request", "method": method, "route": route, "status": status, "ms": ms as u64,
+    let mut v = json!({ "level": level_of(status), "event": "api.request", "method": method, "route": route, "status": status, "ms": ms as u64,
         "ip": ip, "principal": principal.unwrap_or("none"), "trace_id": trace_id(traceparent), "request_id": request_id });
     if let Some(r) = reason { v["reason"] = json!(r); }
     emit(v);
 }
 
-/// A store write's own line (rules::event calls it for every write outcome).
+/// A store write's own line (rules::event calls it for every write outcome): a store failure is
+/// an error, a refused write a warning.
 pub fn write(op: &str, entity: &str, result: &str, principal: &str) {
-    emit(json!({ "event": "api.write", "op": op, "entity": entity, "result": result, "principal": principal }));
+    // Kade 08:43 — named, never guessed from the text: the store failed (or a write could not be
+    // undone) is an error; every other result is a refusal the caller is told about
+    let level = match result { "ok" => "info", "store-error" | "version-error" | "undo-failed" => "error", _ => "warn" };
+    emit(json!({ "level": level, "event": "api.write", "op": op, "entity": entity, "result": result, "principal": principal }));
 }
 
 pub fn started(version: &str, bind: &str, classes: usize) {
-    emit(json!({ "event": "api.started", "version": version, "bind": bind, "classes": classes }));
+    emit(json!({ "level": "info", "event": "api.started", "version": version, "bind": bind, "classes": classes }));
+}
+
+/// #5113 AC2 — the one way the api says anything else (start refusals, a panic, a store
+/// failure, the bytes backfill): a JSON line with its level, on stdout like every other line.
+/// No template prints any other way; platform/tests/test-athena-gen-log-levels-5113.sh scans for it.
+pub fn log(level: &str, event: &str, message: &str) {
+    emit(json!({ "level": level, "event": event, "message": message }));
 }
 
 #[cfg(test)]
@@ -147,6 +164,16 @@ mod tests {
         // NEGATIVE PROOF: a LAN caller cannot claim another address
         assert_eq!(client_ip(Some(lan), Some("203.0.113.9"), None), "192.168.86.20");
         assert_eq!(client_ip(Some(lo), Some("not-an-ip"), None), "127.0.0.1");
+    }
+
+    /// #5113 AC2 — a 5xx (a panic answers 500) is an error, a 4xx a warning, the rest info.
+    /// NEGATIVE PROOF: the 404 and the 503 must not read as info.
+    #[test]
+    fn a_request_line_carries_its_level_5113() {
+        assert_eq!((level_of(200), level_of(304), level_of(404), level_of(413), level_of(500), level_of(503)),
+                   ("info", "info", "warn", "warn", "error", "error"));
+        assert_ne!(level_of(404), "info");
+        assert_ne!(level_of(503), "info");
     }
 
     #[test]

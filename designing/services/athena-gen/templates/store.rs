@@ -635,7 +635,7 @@ pub fn open_engine(s: &Settings) -> std::sync::Arc<dyn Engine> {
             let d = Door { reads: Remote { endpoint: s.store_endpoint.clone(), auth: None }, door: s.store_door.clone(),
                            token: String::new(), token_command: s.store_token_command.clone() };
             if d.current_token().trim().is_empty() {
-                eprintln!("{}: store kind 'door' needs a service token from `{}`; refusing to start", crate::model::PRODUCT, s.store_token_command);
+                crate::reqlog::log("error", "api.refused", &format!("{}: store kind 'door' needs a service token from `{}`; refusing to start", crate::model::PRODUCT, s.store_token_command));
                 std::process::exit(2);
             }
             std::sync::Arc::new(d)
@@ -643,12 +643,12 @@ pub fn open_engine(s: &Settings) -> std::sync::Arc<dyn Engine> {
         "embedded" => match Embedded::open(&s.store_path) {
             Ok(e) => std::sync::Arc::new(e),
             Err(m) => {
-                eprintln!("{}: {m}; refusing to start", crate::model::PRODUCT);
+                crate::reqlog::log("error", "api.refused", &format!("{}: {m}; refusing to start", crate::model::PRODUCT));
                 std::process::exit(2);
             }
         },
         other => {
-            eprintln!("{}: store kind '{other}' is not one of sparql, embedded, door; refusing to start", crate::model::PRODUCT);
+            crate::reqlog::log("error", "api.refused", &format!("{}: store kind '{other}' is not one of sparql, embedded, door; refusing to start", crate::model::PRODUCT));
             std::process::exit(2);
         }
     }
