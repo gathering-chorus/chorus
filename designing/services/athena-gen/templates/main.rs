@@ -698,10 +698,15 @@ fn main() {
         for req in server.incoming_requests() {
             if let Err(e) = tx.try_send(req) {
                 // the shed queue full too: answered here, the one case the dispatch waits
-                if let Err(e) = shed.try_send(e.into_inner()) { busy(e.into_inner(), &s) }
+                if let Err(e) = shed.try_send(handed_back(e)) { busy(handed_back(e), &s) }
             }
         }
     });
+}
+
+/// The request a full (or closed) queue handed back.
+fn handed_back(e: std::sync::mpsc::TrySendError<tiny_http::Request>) -> tiny_http::Request {
+    match e { std::sync::mpsc::TrySendError::Full(r) | std::sync::mpsc::TrySendError::Disconnected(r) => r }
 }
 
 /// #5113 AC1 — the answer when every worker is busy and the queue is full: 503 at once, logged.
