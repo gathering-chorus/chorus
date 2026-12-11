@@ -40,6 +40,14 @@ pub struct Settings {
     pub backup_keep: String,
     pub backup_dump_floor: String,
     pub backup_bytes_floor: String,
+    /// #5113 AC3 — the Content-Security-Policy every response carries. Per product: an API with
+    /// no page keeps the strict default; a product that serves a page declares its own
+    /// (`http.csp`), naming exactly what its page loads.
+    pub http_csp: String,
+    /// #5113 AC1 — how many requests are served at once, and how many may wait for a worker;
+    /// past that a request is answered 503 at once, never queued without end
+    pub workers: String,
+    pub queue: String,
 }
 
 impl Settings {
@@ -85,6 +93,12 @@ pub fn optional(key: &str, file: &BTreeMap<String, String>, default: &str) -> St
     std::env::var(&env).ok().or_else(|| file.get(key).cloned()).unwrap_or_else(|| default.to_string())
 }
 
+/// #5113 AC3 — an API with no page loads nothing and is framed by no one.
+pub const DEFAULT_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+/// #5113 AC3 — a product with a page and no CSP of its own: everything from its own origin
+/// (and images from blob:, a photo picked before it uploads); no plugins, no framing.
+pub const PAGE_CSP: &str = "default-src 'self'; img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+
 pub fn load() -> Settings {
     let path = std::env::var(format!("{}_SETTINGS", PRODUCT.to_uppercase().replace('-', "_"))).unwrap_or_else(|_| format!("{PRODUCT}.toml"));
     let file = file_values(&path);
@@ -111,5 +125,10 @@ pub fn load() -> Settings {
         backup_keep: optional("backup.keep", &file, "7"),
         backup_dump_floor: optional("backup.dump_floor", &file, "1000"),
         backup_bytes_floor: optional("backup.bytes_floor", &file, "1000"),
+        // review 08:48 — a product that serves a page (server.static_dir) and names no CSP gets
+        // one its own page works under (its own scripts, styles and images), never a blank page
+        http_csp: optional("http.csp", &file, if optional("server.static_dir", &file, "").is_empty() { DEFAULT_CSP } else { PAGE_CSP }),
+        workers: optional("server.workers", &file, "8"),
+        queue: optional("server.queue", &file, "64"),
     }
 }

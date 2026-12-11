@@ -29,7 +29,6 @@ mod requirements_tests;
 
 use model::{ClassDef, API_VERSION, CLASSES, CRATE_VERSION, DOMAIN_UNIT, MODEL_VERSION, PRODUCT};
 use serde_json::{json, Value};
-use std::io::Read;
 use store::Engine as _;
 use store::RowStore;
 
@@ -145,6 +144,16 @@ fn refused(r: rules::Refusal) -> (u16, Value) {
         v["errors"] = json!([{ "field": r.field, "detail": r.message }]);
     }
     (code, v)
+}
+
+/// #5113 AC1 — writes stay one at a time while reads run in parallel: a write reads the row it
+/// changes (does it exist, who owns it) and then writes it, and two of those interleaved would
+/// both see "new" and both write. Held around each write, batch, POST operation's rows and
+/// redeem (never around a handler's own work, so a slow label read never holds up the rest).
+static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    // a write that panicked left nothing half-done to protect (the store's update is one unit)
+    WRITES.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// #5069 AC7 — a row a batch will create: planned by `write()` (every guard passed), not yet written.
@@ -312,7 +321,7 @@ pub fn post_operation(ctx: &Ctx, caller: &auth::Caller, domain: &str, segment: &
     let cells = match rules::cells(ctx.store, input, obj, false) { Ok(c) => c, Err(r) => return refused(r) };
     if let Some(m) = rules::required_missing(input, &cells) { return error(422, "required", &format!("{m} is required")); }
     match ops::route_post(&ctx.for_caller(Some(&caller.principal)), &caller.principal, domain, segment, obj) {
-        Some(Ok(rows)) => create_rows(ctx, caller, &rows),
+        Some(Ok(rows)) => { let _w = write_lock(); create_rows(ctx, caller, &rows) }
         Some(Err((code, m))) => error(code, "operation", &m),
         None => error(404, UNKNOWN_ROUTE, "no POST operation here"),
     }
@@ -470,7 +479,7 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
     // #5069 AC7 — several rows created all or none, planned through the one write door
     if method == "POST" && parts.len() == 2 && parts[0] == PRODUCT && parts[1] == "rows" {
         return match who.caller(authorization) {
-            Ok(c) => write_rows(ctx, &c, body),
+            Ok(c) => { let _w = write_lock(); write_rows(ctx, &c, body) }
             Err(e) => { let (code, kind) = auth::refusal(&e); error(code, kind, &format!("{e:?}")) }
         };
     }
@@ -491,6 +500,7 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
             }
         };
         let name = if parts.len() == 4 { Some(parts[3]) } else if parts.len() == 3 { None } else { return error(404, UNKNOWN_ROUTE, "not a route of this API") };
+        let _w = write_lock();
         return write(ctx, &caller, method, class, name, body);
     }
     // #4524 — reads name their caller too, unless the product declares its data public:
@@ -558,18 +568,19 @@ pub(crate) fn declared_identity_prefix() -> &'static str {
 fn main() {
     // #4814 AC2 — a panic on ANY thread ends the process (tiny_http's accept thread
     // panics on EMFILE and would otherwise leave a live process that never answers);
-    // launchd's KeepAlive starts a fresh one. Said on stderr first, with the cause.
+    // launchd's KeepAlive starts a fresh one. Said first, as one error line with the cause.
     // #5069 AC5 (Kade 11:31) — except inside a request: the hook runs before unwinding, so it
     // must not exit there; the request's own catch answers 500 and the server keeps serving.
-    let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if IN_REQUEST.with(|f| f.get()) {
             // one line: the log line and the request's reason both carry it
             PANIC_CAUSE.with(|c| *c.borrow_mut() = Some(info.to_string().replace('\n', " ")));
             return;
         }
-        default_hook(info);
-        eprintln!("{PRODUCT}-api: a thread panicked — exiting so launchd restarts the api");
+        // #5113 AC2 — the panic and the exit as one error line (the default hook's text has no level)
+        // review 08:48 — the stack too (the default hook used to print it), in the same line
+        let trace = std::backtrace::Backtrace::force_capture().to_string().replace('\n', " | ");
+        reqlog::log("error", "api.panic", &format!("{PRODUCT}-api: a thread panicked — exiting so launchd restarts the api: {} · backtrace: {trace}", info.to_string().replace('\n', " ")));
         std::process::exit(70);
     }));
     let s = settings::load();
@@ -578,17 +589,17 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let (Some(cmd), Some(file)) = (args.get(1), args.get(2)) {
         if s.store_kind != "embedded" {
-            eprintln!("{PRODUCT}-api {cmd}: store.kind is '{}', not embedded", s.store_kind);
+            reqlog::log("error", "api.refused", &format!("{PRODUCT}-api {cmd}: store.kind is '{}', not embedded", s.store_kind));
             std::process::exit(2);
         }
-        let e = store::Embedded::open(&s.store_path).unwrap_or_else(|m| { eprintln!("{m}"); std::process::exit(2) });
+        let e = store::Embedded::open(&s.store_path).unwrap_or_else(|m| { reqlog::log("error", "api.refused", &m); std::process::exit(2) });
         let r = match cmd.as_str() {
             "load" => std::fs::read(file).map_err(|x| x.to_string()).and_then(|b| e.load_trig(&b)),
             "dump" => e.dump_trig().and_then(|b| std::fs::write(file, b).map_err(|x| x.to_string())),
             other => Err(format!("unknown command '{other}' (load | dump)")),
         };
-        if let Err(m) = r { eprintln!("{PRODUCT}-api {cmd}: {m}"); std::process::exit(1); }
-        eprintln!("{PRODUCT}-api {cmd} {file}: ok");
+        if let Err(m) = r { reqlog::log("error", "api.command", &format!("{PRODUCT}-api {cmd}: {m}")); std::process::exit(1); }
+        reqlog::log("info", "api.command", &format!("{PRODUCT}-api {cmd} {file}: ok"));
         return;
     }
     //@@people-load@@
@@ -603,24 +614,24 @@ fn main() {
     // #5101 reopen AC26 (Wren 17:07) — stored files kept before uploaders were get theirs, once
     if !s.bytes_dir.is_empty() {
         match bytes::backfill_owners(store.as_ref(), &s.bytes_dir) {
-            Ok((n, many)) => eprintln!("{PRODUCT}-api bytes: {n} stored file(s) given their uploaders; {many} file(s) named by more than one owner"),
-            Err(m) => eprintln!("{PRODUCT}-api bytes: the uploader backfill stopped: {m}"),
+            Ok((n, many)) => reqlog::log("info", "api.bytes.backfill", &format!("{PRODUCT}-api bytes: {n} stored file(s) given their uploaders; {many} file(s) named by more than one owner")),
+            Err(m) => reqlog::log("error", "api.bytes.backfill", &format!("{PRODUCT}-api bytes: the uploader backfill stopped: {m}")),
         }
     }
     // #4519 — the shared verifier reads THIS product's people (its namespace, its
     // identity graphs), never Chorus's; a verifier already set to another model is refused
     if let Err(m) = configure_identity(&s.identity_graph_prefix) {
-        eprintln!("{PRODUCT}-api: {m}");
+        reqlog::log("error", "api.refused", &format!("{PRODUCT}-api: {m}"));
         std::process::exit(2);
     }
     // #5069 (Kade 11:35) — bytes and the page are read from absolute folders only: an unset or
     // relative one would land under the process's cwd (launchd: /). Refused at start, by name.
     if !model::BYTE_OPS.is_empty() && !std::path::Path::new(&s.bytes_dir).is_absolute() {
-        eprintln!("{PRODUCT}-api: server.bytes_dir must be an absolute folder (got '{}'): the model serves byte operations", s.bytes_dir);
+        reqlog::log("error", "api.refused", &format!("{PRODUCT}-api: server.bytes_dir must be an absolute folder (got '{}'): the model serves byte operations", s.bytes_dir));
         std::process::exit(2);
     }
     if !s.static_dir.is_empty() && !std::path::Path::new(&s.static_dir).is_absolute() {
-        eprintln!("{PRODUCT}-api: server.static_dir must be an absolute folder (got '{}')", s.static_dir);
+        reqlog::log("error", "api.refused", &format!("{PRODUCT}-api: server.static_dir must be an absolute folder (got '{}')", s.static_dir));
         std::process::exit(2);
     }
     // #5108 — the nightly backup, run by the api because it holds the store's only lock
@@ -642,11 +653,11 @@ fn main() {
                 |trig: &[u8]| { let scratch = store::Embedded::scratch()?; scratch.load_trig(trig)?; scratch.quads() });
         }
         Ok(Some(_)) => {
-            eprintln!("{PRODUCT}-api: backup.dir is set but store.kind is '{}': only an embedded store is backed up by its api", s.store_kind);
+            reqlog::log("error", "api.refused", &format!("{PRODUCT}-api: backup.dir is set but store.kind is '{}': only an embedded store is backed up by its api", s.store_kind));
             std::process::exit(2);
         }
         Err(m) => {
-            eprintln!("{PRODUCT}-api: {m}; refusing to start");
+            reqlog::log("error", "api.refused", &format!("{PRODUCT}-api: {m}; refusing to start"));
             std::process::exit(2);
         }
     }
@@ -655,37 +666,102 @@ fn main() {
     let server = match tiny_http::Server::http(&s.bind) {
         Ok(sv) => sv,
         Err(e) => {
-            eprintln!("{PRODUCT}-api: cannot bind {}: {e}", s.bind);
+            reqlog::log("error", "api.refused", &format!("{PRODUCT}-api: cannot bind {}: {e}", s.bind));
             std::process::exit(2);
         }
     };
+    // #5113 AC1 — requests are served in parallel: `server.workers` threads take them from a
+    // queue of `server.queue`; a request that finds the queue full is answered 503 at once
+    // (a busy diary says so, it never hangs). Each worker answers one request at a time with
+    // its own thread-locals (a batch's planning, the panic flag), so nothing leaks between them.
+    let num = |k: &str, v: &str| match v.trim().parse::<usize>() {
+        Ok(n) if n > 0 => n,
+        _ => { reqlog::log("error", "api.refused", &format!("{PRODUCT}-api: {k} must be a whole number above 0 (got '{v}')")); std::process::exit(2) }
+    };
+    let (workers, queue) = (num("server.workers", &s.workers), num("server.queue", &s.queue));
     reqlog::started(CRATE_VERSION, &s.bind, CLASSES.len());
-    for mut req in server.incoming_requests() {
-        // #5069 AC4 — every request, whatever answers it, leaves one stdout line and carries a trace
-        let started = std::time::Instant::now();
-        let url = req.url().to_string();
-        let path = url.split('?').next().unwrap_or("").to_string();
-        let header = |req: &tiny_http::Request, name: &'static str| req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string());
-        let traceparent = reqlog::trace(header(&req, "traceparent").as_deref());
-        let request_id = reqlog::request_id(header(&req, "X-Request-Id").as_deref());
-        let ip = reqlog::client_ip(req.remote_addr().copied(), header(&req, "CF-Connecting-IP").as_deref(), header(&req, "X-Forwarded-For").as_deref());
-        let principal = who.caller(header(&req, "Authorization").as_deref()).ok().map(|c| c.web_id);
-        let method = req.method().as_str().to_string();
-        IN_REQUEST.with(|f| f.set(true));
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(&mut req, &ctx, &who, &s, &url, &path)));
-        IN_REQUEST.with(|f| f.set(false));
-        let (resp, reason) = caught.unwrap_or_else(|_| {
-            // #5069 AC5 — a handler panic is this request's 500, logged with its cause and trace
-            let cause = PANIC_CAUSE.with(|c| c.borrow_mut().take()).unwrap_or_else(|| "unknown".into());
-            eprintln!("{PRODUCT}-api: request {method} {path} panicked (trace {}): {cause}", reqlog::trace_id(&traceparent));
-            (Reply::from_data(bytes::problem(500, "internal", "the request failed inside the API; it is logged with its trace", &path).to_string().into_bytes())
-                .with_status_code(500).with_header(hdr("Content-Type", "application/problem+json")), Some(format!("panic: {cause}")))
-        });
-        let status = resp.status_code().0;
-        let resp = resp.with_header(hdr("traceparent", &traceparent)).with_header(hdr("X-Request-Id", &request_id));
-        reqlog::request(&method, &path, status, started.elapsed().as_millis(), &ip, principal.as_deref(), &traceparent, &request_id, reason.as_deref());
-        let _ = req.respond(resp);
-    }
+    let (tx, rx) = std::sync::mpsc::sync_channel::<tiny_http::Request>(queue);
+    let rx = std::sync::Mutex::new(rx);
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            sc.spawn(|| loop {
+                // one worker waits on the queue at a time; the lock is held only for the take
+                let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
+                let Ok(req) = next else { return };
+                serve_one(req, &ctx, &who, &s);
+            });
+        }
+        // review 08:48 — a refused request is answered on its own thread: answering it drops the
+        // request, which reads what is left of its body, and that must never hold the dispatch
+        let (shed, shed_rx) = std::sync::mpsc::sync_channel::<tiny_http::Request>(queue);
+        sc.spawn(|| for req in shed_rx { busy(req, &s) });
+        for req in server.incoming_requests() {
+            if let Err(e) = tx.try_send(req) {
+                // the shed queue full too: answered here, the one case the dispatch waits
+                if let Err(e) = shed.try_send(e.into_inner()) { busy(e.into_inner(), &s) }
+            }
+        }
+    });
+}
+
+/// #5113 AC1 — the answer when every worker is busy and the queue is full: 503 at once, logged.
+fn busy(req: tiny_http::Request, s: &settings::Settings) {
+    let path = req.url().split('?').next().unwrap_or("").to_string();
+    // review 08:48 — the caller's trace and address, as every other request line keeps them
+    let header = |name: &'static str| req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string());
+    let traceparent = reqlog::trace(header("traceparent").as_deref());
+    let request_id = reqlog::request_id(header("X-Request-Id").as_deref());
+    let ip = reqlog::client_ip(req.remote_addr().copied(), header("CF-Connecting-IP").as_deref(), header("X-Forwarded-For").as_deref());
+    let resp = problem_reply(503, "busy", "every worker is busy; try again in a moment", &path).with_header(hdr("Retry-After", "1"));
+    let resp = secured(resp, s).with_header(hdr("traceparent", &traceparent)).with_header(hdr("X-Request-Id", &request_id));
+    reqlog::request(req.method().as_str(), &path, 503, 0, &ip, None, &traceparent, &request_id, Some("/errors/busy"));
+    let _ = req.respond(resp);
+}
+
+/// #5113 AC3 — the browser security headers, on every reply this API sends (a row, a page
+/// file, a refusal, a 413, a panic's 500, a busy 503): the product's Content-Security-Policy
+/// (`http.csp`), no framing, no referrer beyond the origin, and HTTPS only from here on.
+pub fn secured(r: Reply, s: &settings::Settings) -> Reply {
+    // review 08:48 — nosniff here, once, for every reply (it was added by hand on three of them)
+    r.with_header(hdr("X-Content-Type-Options", "nosniff"))
+        .with_header(hdr("Content-Security-Policy", &s.http_csp))
+        .with_header(hdr("X-Frame-Options", "DENY"))
+        .with_header(hdr("Referrer-Policy", "strict-origin-when-cross-origin"))
+        .with_header(hdr("Strict-Transport-Security", "max-age=31536000"))
+}
+
+/// review 08:48 — the one problem reply (RFC 9457 body, its media type), for every refusal built here.
+fn problem_reply(code: u16, kind: &str, detail: &str, path: &str) -> Reply {
+    Reply::from_data(bytes::problem(code, kind, detail, path).to_string().into_bytes())
+        .with_status_code(code).with_header(hdr("Content-Type", "application/problem+json"))
+}
+
+/// One request, start to answer, on a worker thread: the trace, the handler (a panic is this
+/// request's 500), the headers, the one log line.
+fn serve_one(mut req: tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &settings::Settings) {
+    // #5069 AC4 — every request, whatever answers it, leaves one stdout line and carries a trace
+    let started = std::time::Instant::now();
+    let url = req.url().to_string();
+    let path = url.split('?').next().unwrap_or("").to_string();
+    let header = |req: &tiny_http::Request, name: &'static str| req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string());
+    let traceparent = reqlog::trace(header(&req, "traceparent").as_deref());
+    let request_id = reqlog::request_id(header(&req, "X-Request-Id").as_deref());
+    let ip = reqlog::client_ip(req.remote_addr().copied(), header(&req, "CF-Connecting-IP").as_deref(), header(&req, "X-Forwarded-For").as_deref());
+    let principal = who.caller(header(&req, "Authorization").as_deref()).ok().map(|c| c.web_id);
+    let method = req.method().as_str().to_string();
+    IN_REQUEST.with(|f| f.set(true));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(&mut req, ctx, who, s, &url, &path)));
+    IN_REQUEST.with(|f| f.set(false));
+    let (resp, reason) = caught.unwrap_or_else(|_| {
+        // #5069 AC5 — a handler panic is this request's 500, logged with its cause and trace
+        let cause = PANIC_CAUSE.with(|c| c.borrow_mut().take()).unwrap_or_else(|| "unknown".into());
+        reqlog::log("error", "api.request.panic", &format!("{PRODUCT}-api: request {method} {path} panicked (trace {}): {cause}", reqlog::trace_id(&traceparent)));
+        (problem_reply(500, "internal", "the request failed inside the API; it is logged with its trace", &path), Some(format!("panic: {cause}")))
+    });
+    let status = resp.status_code().0;
+    let resp = secured(resp, s).with_header(hdr("traceparent", &traceparent)).with_header(hdr("X-Request-Id", &request_id));
+    reqlog::request(&method, &path, status, started.elapsed().as_millis(), &ip, principal.as_deref(), &traceparent, &request_id, reason.as_deref());
+    let _ = req.respond(resp);
 }
 
 type Reply = tiny_http::Response<std::io::Cursor<Vec<u8>>>;
@@ -724,7 +800,7 @@ fn handle(req: &mut tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setting
         let length = req.body_length().map(|n| n as u64);
         return match bytes::serve(who, ctx, &s.bytes_dir, op, &sha, path, &method, authorization.as_deref(), content_type.as_deref(), length, req.as_reader()) {
             bytes::Reply::Bytes(code, media_type, data) => (Reply::from_data(data).with_status_code(code)
-                .with_header(hdr("Content-Type", &media_type)).with_header(hdr("X-Content-Type-Options", "nosniff"))
+                .with_header(hdr("Content-Type", &media_type))
                 .with_header(hdr("Cache-Control", bytes::CACHE_CONTROL)), None),
             bytes::Reply::Json(code, v, extra) => {
                 let ct = if code >= 400 { "application/problem+json" } else { "application/json" };
@@ -734,12 +810,18 @@ fn handle(req: &mut tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setting
             }
         };
     }
-    let mut body = String::new();
-    let _ = std::io::Read::take(req.as_reader(), 1 << 20).read_to_string(&mut body);
+    // #5113 AC4 — the JSON body through the same capped read as a byte route: over 1 MiB is a
+    // 413 problem and nothing is written (it was cut at 1 MiB without a word, then parsed)
+    let length = req.body_length().map(|n| n as u64);
+    let body = match bytes::read_capped(req.as_reader(), length, bytes::JSON_MAX) {
+        // not UTF-8 reads as empty, as before: the router answers the empty body's refusal
+        Ok(raw) => String::from_utf8(raw).unwrap_or_default(),
+        Err((code, kind, detail)) => return (problem_reply(code, kind, &detail, path), Some(format!("/errors/{kind}"))),
+    };
     let authorization = header(req, "Authorization");
     // #5101 — an invite's check and redeem: POST only; the code is in the body, never the path
     let (code, out) = match redeem::find(path).filter(|_| method == "POST") {
-        Some((op, action)) => redeem::serve(ctx.store, who, op, action, authorization.as_deref(), &body),
+        Some((op, action)) => { let _w = write_lock(); redeem::serve(ctx.store, who, op, action, authorization.as_deref(), &body) }
         None => route(ctx, &method, url, authorization.as_deref(), &body),
     };
     // #5069 AC2 — the page: only a GET the router found no route for, under /<product>/
@@ -755,14 +837,12 @@ fn handle(req: &mut tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setting
                     } else {
                         Reply::from_data(data).with_status_code(200).with_header(hdr("Content-Type", &media_type))
                     };
-                    (r.with_header(hdr("X-Content-Type-Options", "nosniff")).with_header(hdr("ETag", &etag))
+                    (r.with_header(hdr("ETag", &etag))
                         .with_header(hdr("Cache-Control", static_files::CACHE_CONTROL)), None)
                 }
                 static_files::Served::Redirect(to) => (Reply::from_data(Vec::new()).with_status_code(301).with_header(hdr("Location", &to)), None),
                 // a refused path answers exactly like a missing one: nothing outside is confirmed
-                static_files::Served::Refused | static_files::Served::Missing => (Reply::from_data(
-                    bytes::problem(404, "not-found", "no such page file", path).to_string().into_bytes())
-                    .with_status_code(404).with_header(hdr("Content-Type", "application/problem+json")).with_header(hdr("X-Content-Type-Options", "nosniff")),
+                static_files::Served::Refused | static_files::Served::Missing => (problem_reply(404, "not-found", "no such page file", path),
                     Some("/errors/not-found".into())),
             };
         }

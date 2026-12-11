@@ -96,7 +96,8 @@ r,i=intg(i); s,i=intg(i); sys.stdout.buffer.write(r+s)' | b64)
 up() { # $1 binary, $2 data dir
   local bin="$1" d="$2"; mkdir -p "$d"; PORT=$(free_port); BASE="http://127.0.0.1:$PORT"
   printf '<urn:wine:domains:security> { <%sprincipal-art> a <%sPrincipal> ; <%swebId> "https://id.example/art#me" . }\n' "$NS" "$NS" "$NS" > "$d/seed.trig"
-  local envs=(env -i PATH=/usr/bin:/bin HOME="$d" WINE_SERVER_BIND="127.0.0.1:$PORT" WINE_STORE_PATH="$d/store" WINE_IDENTITY_ISSUER="$ISS" WINE_SERVER_BYTES_DIR="$d/bytes" WINE_SERVER_STATIC_DIR="${STATIC_DIR:-}")
+  # #5113 — EXTRA_ENV (an array of NAME=value) adds settings, e.g. WINE_SERVER_WORKERS=1
+  local envs=(env -i PATH=/usr/bin:/bin HOME="$d" WINE_SERVER_BIND="127.0.0.1:$PORT" WINE_STORE_PATH="$d/store" WINE_IDENTITY_ISSUER="$ISS" WINE_SERVER_BYTES_DIR="$d/bytes" WINE_SERVER_STATIC_DIR="${STATIC_DIR:-}" ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"})
   "${envs[@]}" "$bin" load "$d/seed.trig" >/dev/null 2>&1 || { echo "FAIL could not seed"; return 1; }
   (exec "${envs[@]}" "$bin" >"$d/api.log" 2>&1) & API=$!
   for _ in $(seq 50); do curl -sf -o /dev/null "$BASE/health" && return 0; sleep 0.2; done

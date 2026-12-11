@@ -212,16 +212,44 @@ pub fn version_row(class: &ClassDef, name: &str, prior: &Row, count: usize) -> (
 }
 
 /// An event on the spine for every write outcome, through the team's logger when this
-/// deployment has one (setting `events.command`); without one the line goes to stderr.
+/// deployment has one (setting `events.command`). Without one, the write's own log line below
+/// is the record (#5113 AC2: the old second copy on stderr had no level, and said the same).
 pub fn event(command: &str, caller: &str, op: &str, class: &ClassDef, name: &str, result: &str) {
     // #5069 AC4 — every store write outcome has its own stdout line
     crate::reqlog::write(op, &format!("{}/{name}", class.plural), result, caller);
-    let fields = [format!("op={op}"), format!("entity={}/{name}", class.plural), format!("result={result}"), format!("api={}-api", crate::model::PRODUCT)];
     if !command.is_empty() && std::path::Path::new(command).exists() {
-        let _ = std::process::Command::new("bash").arg(command).arg("owl.write").arg(caller).args(&fields).output();
-    } else {
-        eprintln!("event owl.write {caller} {}", fields.join(" "));
+        let fields = [format!("op={op}"), format!("entity={}/{name}", class.plural), format!("result={result}"), format!("api={}-api", crate::model::PRODUCT)];
+        // #5113 AC1 (Kade 08:47) — the logger is a forked script (~150 ms): one event thread runs
+        // them in order, fed by a bounded queue, so a write never holds the write lock while it
+        // runs. A full queue drops the event with a warn line (the stdout line above is the record).
+        let job = (command.to_string(), caller.to_string(), fields.to_vec());
+        send_event(events_queue(), job, &format!("{op} {}/{name}", class.plural));
     }
+}
+
+/// #5113 AC1 — one event onto the logger's queue, never waiting: a full queue drops it with a
+/// warn line and returns false.
+pub fn send_event(q: &std::sync::mpsc::SyncSender<(String, String, Vec<String>)>, job: (String, String, Vec<String>), what: &str) -> bool {
+    if q.try_send(job).is_ok() { return true; }
+    crate::reqlog::log("warn", "api.event.dropped", &format!("the event queue is full; owl.write {what} not sent to the logger"));
+    false
+}
+
+/// #5113 AC1 — how many events may wait for the logger.
+const EVENTS_QUEUE: usize = 256;
+
+/// The one event thread and its queue, started on the first event.
+fn events_queue() -> &'static std::sync::mpsc::SyncSender<(String, String, Vec<String>)> {
+    static Q: std::sync::OnceLock<std::sync::mpsc::SyncSender<(String, String, Vec<String>)>> = std::sync::OnceLock::new();
+    Q.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(String, String, Vec<String>)>(EVENTS_QUEUE);
+        std::thread::spawn(move || {
+            for (command, caller, fields) in rx {
+                let _ = std::process::Command::new("bash").arg(&command).arg("owl.write").arg(&caller).args(&fields).output();
+            }
+        });
+        tx
+    })
 }
 
 /// #4742 gap 7 (the door's #4717 rule, same spelling): the one spelling of a decimal Jena can
@@ -243,4 +271,20 @@ pub fn canonical_decimal(v: &str) -> Option<String> {
     let frac = if frac.is_empty() { "0" } else { frac };
     let zero = int == "0" && frac == "0";
     Some(format!("{}{int}.{frac}", if neg && !zero { "-" } else { "" }))
+}
+
+#[cfg(test)]
+mod tests_5113 {
+    /// #5113 AC1 (Kade 08:48) — a full event queue drops the event at once (never blocks a
+    /// write) and says so. NEGATIVE PROOF: the same send on a queue with room is taken.
+    #[test]
+    fn a_full_event_queue_drops_without_waiting_5113() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let job = || ("c".to_string(), "p".to_string(), vec!["op=create".to_string()]);
+        assert!(super::send_event(&tx, job(), "create x/1"), "a queue with room takes it");
+        let t = std::time::Instant::now();
+        assert!(!super::send_event(&tx, job(), "create x/2"), "a full queue drops it");
+        assert!(t.elapsed() < std::time::Duration::from_millis(100), "and never waits");
+        drop(rx);
+    }
 }

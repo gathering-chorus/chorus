@@ -172,9 +172,32 @@ pub fn may_read(store: &dyn crate::store::RowStore, principal: &str, sha: &str, 
     store.holds_seen_by(sha, &viewer, owners)
 }
 
+/// #5113 AC4 — the one capped body read every generated route uses (a byte route at its op's
+/// max, every other route at JSON_MAX): refused on a declared length over `max` before anything
+/// is read, else read up to `max + 1` bytes and refused if that extra byte came (a chunked body
+/// has no length). Never a silent cut: a body over the cap is a 413, not a shorter body.
+/// Err: the refusal's status, kind and detail.
+pub fn read_capped(body: &mut dyn Read, content_length: Option<u64>, max: u64) -> Result<Vec<u8>, (u16, &'static str, String)> {
+    let over = || (413, "too-large", format!("the body is over {max} bytes"));
+    if content_length.is_some_and(|n| n > max) {
+        return Err(over());
+    }
+    let mut data = Vec::new();
+    if let Err(e) = body.take(max + 1).read_to_end(&mut data) {
+        return Err((400, "bad-body", e.to_string()));
+    }
+    if data.len() as u64 > max {
+        return Err(over());
+    }
+    Ok(data)
+}
+
+/// #5113 AC4 — the largest JSON body a generated route takes (1 MiB).
+pub const JSON_MAX: u64 = 1 << 20;
+
 /// A store failure: the path goes to the log, the caller gets a generic 503 (Kade: no fs paths out).
 fn store_failed(m: &str, instance: &str) -> Reply {
-    eprintln!("{PRODUCT}-api bytes: {m}");
+    crate::reqlog::log("error", "api.bytes.store", &format!("{PRODUCT}-api bytes: {m}"));
     refuse(503, "store", "the bytes store could not be read or written", instance)
 }
 
@@ -225,19 +248,16 @@ pub fn serve_as(principal: &str, ctx: &crate::Ctx, root: &str, op: &ByteOpDef, s
             if !op.media_types.contains(&media_type.as_str()) {
                 return refuse(415, "media-type", &format!("'{media_type}' is not one of {}", op.media_types.join(", ")), path);
             }
-            if content_length.is_some_and(|n| n > op.max_bytes) {
-                return refuse(413, "too-large", &format!("the body is over {} bytes", op.max_bytes), path);
-            }
-            let mut data = Vec::new();
-            if let Err(e) = body.take(op.max_bytes + 1).read_to_end(&mut data) {
-                return refuse(400, "bad-body", &e.to_string(), path);
-            }
-            if data.len() as u64 > op.max_bytes {
-                return refuse(413, "too-large", &format!("the body is over {} bytes", op.max_bytes), path);
-            }
+            let data = match read_capped(body, content_length, op.max_bytes) {
+                Ok(d) => d,
+                Err((code, kind, detail)) => return refuse(code, kind, &detail, path),
+            };
             if sha256_hex(&data) != sha {
                 return refuse(422, "sha-mismatch", "the body's sha256 is not the sha in the route; nothing stored", path);
             }
+            // #5113 AC1 (review 08:48) — the uploader and the file under the write lock, as every
+            // other write: two uploads of one sha at once no longer both answer "create"
+            let _w = crate::write_lock();
             // review 17:06 — the uploader first, so their own GET opens the file before any row names it
             if let Err(m) = add_owner(&dir, sha, principal) {
                 return store_failed(&m, path);

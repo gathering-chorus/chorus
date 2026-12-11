@@ -808,10 +808,13 @@ scrape_configs:
           product: wine-diary
           __path__: /Users/wine-diary/logs/api.log
     pipeline_stages:
+      # #5113 AC2 — every line carries level (info / warn / error): a label, so an alert reads errors
       - json:
           expressions:
             event: event
             status: status
+            level: level
       - labels:
           event:
           status:
+          level:

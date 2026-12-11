@@ -158,9 +158,17 @@ pub fn run(p: &Plan, now: u64, dump: &dyn Fn() -> Result<(Vec<u8>, Vec<String>),
 }
 
 /// One JSON line per attempt (ADR-023's shape), so a log reader can alert on `backup.failed`.
-pub fn line(event: &str, product: &str, detail: &str) -> String {
+/// #5113 AC2 — with its level, like every line the api writes (a failed night is an error).
+pub fn line(level: &str, event: &str, product: &str, detail: &str) -> String {
     let esc = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ");
-    format!("{{\"event\":\"{}\",\"product\":\"{}\",\"detail\":\"{}\"}}", esc(event), esc(product), esc(detail))
+    format!("{{\"level\":\"{}\",\"event\":\"{}\",\"product\":\"{}\",\"detail\":\"{}\"}}", esc(level), esc(event), esc(product), esc(detail))
+}
+
+/// #5113 AC2 — this file's one print site (std only, so it cannot use reqlog): stdout, like
+/// every api line; a line that cannot be written is dropped, never a crash.
+fn say(l: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout().lock(), "{l}");
 }
 
 /// Minutes between attempts on a failed night: often enough to land the night, rare enough not
@@ -171,15 +179,15 @@ pub const RETRY_MINUTES: u64 = 15;
 /// RETRY_MINUTES). Each attempt logs one line.
 pub fn spawn<D, R>(p: Plan, dump: D, restore: R)
 where D: Fn() -> Result<(Vec<u8>, Vec<String>), String> + Send + 'static, R: Fn(&[u8]) -> Result<Vec<String>, String> + Send + 'static {
-    eprintln!("{}", line("backup.planned", &p.product, &format!("nightly from {:02}:00 UTC into {} (keep {})", p.hour, p.dir, p.keep)));
+    say(&line("info", "backup.planned", &p.product, &format!("nightly from {:02}:00 UTC into {} (keep {})", p.hour, p.dir, p.keep)));
     std::thread::spawn(move || {
         let mut next = 0u64;
         loop {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             if now >= next && due(&p, now) {
                 match run(&p, now, &dump, &restore) {
-                    Ok(m) => eprintln!("{}", line("backup.completed", &p.product, &m)),
-                    Err(m) => { eprintln!("{}", line("backup.failed", &p.product, &m)); next = now + RETRY_MINUTES * 60 }
+                    Ok(m) => say(&line("info", "backup.completed", &p.product, &m)),
+                    Err(m) => { say(&line("error", "backup.failed", &p.product, &m)); next = now + RETRY_MINUTES * 60 }
                 }
             }
             std::thread::sleep(std::time::Duration::from_secs(60));
