@@ -124,7 +124,7 @@ pub fn started(version: &str, bind: &str, classes: usize) {
 
 /// #5113 AC2 — the one way the api says anything else (start refusals, a panic, a store
 /// failure, the bytes backfill): a JSON line with its level, on stdout like every other line.
-/// No template prints any other way; platform/tests/5113-gen-log-levels.sh scans for it.
+/// No template prints any other way; platform/tests/test-athena-gen-log-levels-5113.sh scans for it.
 pub fn log(level: &str, event: &str, message: &str) {
     emit(json!({ "level": level, "event": event, "message": message }));
 }

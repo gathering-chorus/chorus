@@ -8,7 +8,7 @@
 #   default of an API with no page; set, exactly what the product names (the diary's page
 #   names its fonts and images in its own model, #5112); a product with a page and no CSP of
 #   its own gets one its page works under. Every reply also carries nosniff. The busy 503 and a panic's 500 go
-#   through the same `secured()` (5113-gen-concurrent.sh checks the 503's).
+#   through the same `secured()` (test-athena-gen-concurrent-5113.sh checks the 503's).
 # NEGATIVE PROOF: the generated serve_one with `secured()` patched out: the headers are gone
 #   from the API reply, and the check goes red.
 set -uo pipefail
