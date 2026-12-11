@@ -18,7 +18,8 @@ sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 R=/wine/bottles/photos
 post() { # $1 token ("" = none), $2 file, $3 sha, $4 type
   curl -s -o "$T/last" -w '%{http_code}' -X POST ${1:+-H "Authorization: Bearer $1"} -H "Content-Type: $4" --data-binary "@$2" "$BASE$R/$3"; }
-stored() { find "$DATA/bytes" -type f ! -name '*.type' 2>/dev/null | wc -l | tr -d ' '; }
+# the stored files themselves: not their .type nor their uploaders (.owner, #5101 reopen AC26)
+stored() { find "$DATA/bytes" -type f ! -name '*.type' ! -name '*.owner' 2>/dev/null | wc -l | tr -d ' '; }
 
 printf 'label-front' > "$T/a.jpg"; printf 'other-bytes' > "$T/b.jpg"; head -c 100 /dev/zero > "$T/big.jpg"
 

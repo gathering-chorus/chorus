@@ -25,6 +25,9 @@ printf '%s\n' 'use serde_json::Value;' \
 printf '%s\n' 'use serde_json::Value;' \
   'pub fn run(_ctx: &crate::Ctx, _rest: &[&str], _query: &str) -> (u16, Value) { std::thread::sleep(std::time::Duration::from_secs(2)); (200, serde_json::json!({ "slept": true })) }' \
   > "$T/$1/ops/slow.rs"; }
+# tiny_http reads a body of 1 KiB or less before the request reaches a worker, so the slow
+# upload is 2 KiB, under a byte op max of 4 KiB
+MAX_BYTES=4096
 handlers conc
 BIN=$(build conc 1 0) || { echo "FAIL generate/build"; exit 1; }
 WROTE=""
@@ -38,11 +41,11 @@ race20() { # 20 creates of one name at once: how many were answered 201 (each on
 
 # Kade 08:48/08:50 — a slow upload (a phone on a poor line) reads its body outside the write
 # lock: a create beside it still answers at once. The upload is a raw socket that sends its
-# headers and 8 of its 64 bytes, waits 2 s, then sends the rest (curl --limit-rate sends a
-# 64-byte body in one write, so it is never slow).
+# headers and 8 of its 2048 bytes, waits 2 s, then sends the rest (curl --limit-rate sends a
+# small body in one write, so it is never slow).
 MS=""; N=0
 slow_beside_create() {
-  N=$((N + 1)); head -c 64 /dev/zero | tr '\0' 'b' > "$T/slow64"; local sha; sha=$(shasum -a 256 < "$T/slow64" | cut -c1-64)
+  N=$((N + 1)); head -c 2048 /dev/zero | tr '\0' 'b' > "$T/slow64"; local sha; sha=$(shasum -a 256 < "$T/slow64" | cut -c1-64)
   python3 -I - "$PORT" "$sha" "$ART" "$T/slow64" <<'PY' & local up=$!
 import socket, sys, time
 port, sha, tok, f = sys.argv[1:5]; body = open(f, "rb").read()

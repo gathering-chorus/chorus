@@ -81,7 +81,7 @@ p = sys.argv[1]; s = open(p).read()
 old = "reqlog::request(&method, &path,"
 assert old in s, "the request line is not where the patch expects it"
 open(p, "w").write(s.replace(old, "if false { reqlog::request(&method, &path,", 1).replace(
-    "reason.as_deref());\n        let _ = req.respond(resp);", "reason.as_deref()); }\n        let _ = req.respond(resp);", 1))
+    "reason.as_deref());\n    let _ = req.respond(resp);", "reason.as_deref()); }\n    let _ = req.respond(resp);", 1))
 PY
 (cd "$base/api" && CARGO_TARGET_DIR="$TARGET" CARGO_BUILD_JOBS=2 nice -n 15 cargo build --offline --quiet) >/dev/null 2>&1 || { echo "FAIL build (NP)"; exit 1; }
 DATA="$T/off"; up "$TARGET/debug/wine-api" "$DATA" || exit 1
