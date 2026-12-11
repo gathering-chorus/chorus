@@ -24,7 +24,7 @@ NS="https://wine.example/diary#"
 
 fixture() { # $1: with the byte op (1/0)
   local op="" link=""
-  [ "$1" = 1 ] && { link=" ; c:servesOperation c:photos"; op='c:photos a c:Operation ; c:operationKind "bytes" ; c:homeDomain c:bottles ; c:operationPath "photos" ; c:mediaType "image/jpeg", "image/png" ; c:maxBytes ${MAX_BYTES:-64} .'; }
+  [ "$1" = 1 ] && { link=" ; c:servesOperation c:photos"; op="c:photos a c:Operation ; c:operationKind \"bytes\" ; c:homeDomain c:bottles ; c:operationPath \"photos\" ; c:mediaType \"image/jpeg\", \"image/png\" ; c:maxBytes ${MAX_BYTES:-64} ."; }
   cat <<EOF
 @prefix c: <https://jeffbridwell.com/chorus#> .
 @prefix sh: <http://www.w3.org/ns/shacl#> .
