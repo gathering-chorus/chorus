@@ -29,8 +29,9 @@ handlers conc
 BIN=$(build conc 1 0) || { echo "FAIL generate/build"; exit 1; }
 WROTE=""
 race20() { # 20 creates of one name at once: how many were answered 201 (each one a write)
+  local pids=()   # a bare `wait` would also wait for the API server itself, forever (run 4 hung so)
   for i in $(seq 1 20); do (curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $ART" -H 'Content-Type: application/json' \
-     -d "{\"name\":\"same20\",\"note\":\"n$i\"}" "$BASE/wine/bottles/bottles" > "$T/r20.$i") & done; wait
+     -d "{\"name\":\"same20\",\"note\":\"n$i\"}" "$BASE/wine/bottles/bottles" > "$T/r20.$i") & pids+=($!); done; wait "${pids[@]}"
   WROTE=$(cat "$T"/r20.* | grep -c '^201$'); rm -f "$T"/r20.*
   check "20 creates of one name at once: one 201 (the rest 409)" "$WROTE" 1
 }
@@ -70,8 +71,8 @@ DATA="$T/on"; up "$BIN" "$DATA" || exit 1
 ART=$(mint https://id.example/art#me)
 fast_beside_slow
 # two creates of one name at once: one wins, one row
-for i in 1 2; do (curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $ART" -H 'Content-Type: application/json' \
-   -d '{"name":"same","note":"x"}' "$BASE/wine/bottles/bottles" > "$T/race.$i") & done; wait
+pids=(); for i in 1 2; do (curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $ART" -H 'Content-Type: application/json' \
+   -d '{"name":"same","note":"x"}' "$BASE/wine/bottles/bottles" > "$T/race.$i") & pids+=($!); done; wait "${pids[@]}"
 check "two creates of one name at once: one 201" "$(cat "$T/race.1" "$T/race.2" | grep -c '^201$')" 1
 # the fixture's Bottle has no owner field, so reads never show it: the row is there if a third
 # create of the name answers 409
