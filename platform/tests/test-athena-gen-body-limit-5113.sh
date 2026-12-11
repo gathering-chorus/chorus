@@ -21,21 +21,23 @@ sys.stdout.write(head + "x" * (size - len(head) - len(tail)) + tail)' "$1" "$2";
 MIB=1048576
 post() { # $1 file, $2 extra curl args -> status, body in $T/out
   curl -s -o "$T/out" -w '%{http_code}' -X POST -H "Authorization: Bearer $ART" -H 'Content-Type: application/json' $2 --data-binary @"$1" "$BASE/wine/bottles/bottles"; }
-row() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ART" "$BASE/wine/bottles/bottles/$1"; }
+# Does a row named $1 exist? The fixture's Bottle has no owner field, so a read never shows it
+# (the read filter): a small create of the same name answers 409 when it exists, 201 when not.
+taken() { curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $ART" -H 'Content-Type: application/json' \
+  -d "{\"name\":\"$1\",\"note\":\"probe\"}" "$BASE/wine/bottles/bottles"; }
 
 run_checks() {
   ART=$(mint https://id.example/art#me)
-  body_of $((MIB + 1)) big > "$T/big.json"
+  body_of $((MIB + 1)) big1 > "$T/big.json"; body_of $((MIB + 1)) big2 > "$T/big2.json"
   GOT413=$(post "$T/big.json" "")
   check "1 MiB + 1 (Content-Length) is refused 413" "$GOT413" 413
   check "  as a too-large problem" "$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1])).get("type"))' "$T/out" 2>/dev/null)" /errors/too-large
-  check "  and nothing was written" "$(row big)" 404
-  check "1 MiB + 1 chunked (no length) is refused 413" "$(post "$T/big.json" "-H Transfer-Encoding:chunked")" 413
-  check "  and nothing was written" "$(row big)" 404
+  check "1 MiB + 1 chunked (no length) is refused 413" "$(post "$T/big2.json" "-H Transfer-Encoding:chunked")" 413
+  check "  and neither refused body was written (their names are still free)" "$(taken big1) $(taken big2)" "201 201"
   body_of $MIB exact > "$T/exact.json"
   check "exactly 1 MiB is taken" "$(post "$T/exact.json" "")" 201
-  # Kade 08:39 — the "nothing written" 404s above mean something only if a written row reads 200
-  check "  and the taken row reads back by name" "$(row exact)" 200
+  # Kade 08:39 — "still free" above means something only if a written row is seen as taken
+  check "  and the taken row is there (its name answers 409)" "$(taken exact)" 409
 }
 
 BIN=$(build limit 1 0) || { echo "FAIL generate/build"; exit 1; }

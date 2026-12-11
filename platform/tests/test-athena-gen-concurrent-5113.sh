@@ -73,7 +73,9 @@ fast_beside_slow
 for i in 1 2; do (curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $ART" -H 'Content-Type: application/json' \
    -d '{"name":"same","note":"x"}' "$BASE/wine/bottles/bottles" > "$T/race.$i") & done; wait
 check "two creates of one name at once: one 201" "$(cat "$T/race.1" "$T/race.2" | grep -c '^201$')" 1
-check "  and one row" "$(curl -s -H "Authorization: Bearer $ART" "$BASE/wine/bottles/bottles" | python3 -I -c 'import json,sys;print(sum(1 for r in json.load(sys.stdin)["data"] if r["name"]=="same"))')" 1
+# the fixture's Bottle has no owner field, so reads never show it: the row is there if a third
+# create of the name answers 409
+check "  and the row is there (a third create answers 409)" "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $ART" -H 'Content-Type: application/json' -d '{"name":"same","note":"y"}' "$BASE/wine/bottles/bottles")" 409
 race20
 slow_beside_create
 down
