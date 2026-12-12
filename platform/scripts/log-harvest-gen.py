@@ -65,15 +65,15 @@ def job_for(label, jobs):
 
 def status_for(paths, now):
     if not paths: return "unobservable", None, None
-    best = None
+    best, denied = None, False
     for p in paths:
         try:
             st = os.stat(p); best = st if best is None or st.st_mtime > best.st_mtime else best
         except FileNotFoundError:
             continue
-        except PermissionError:  # #4085: another account's log we may not stat is unobservable, never a crash
-            return "unobservable", None, None
-    if best is None: return "missing", None, None
+        except PermissionError:  # #4085: another account's log we may not stat is skipped, never a crash
+            denied = True; continue
+    if best is None: return ("unobservable" if denied else "missing"), None, None
     age = now - best.st_mtime
     return ("active" if age < 86400 else "silent"), best.st_mtime, best.st_size
 

@@ -151,3 +151,13 @@ PY
   "$CASE" open deep-health a silas "a down"
   python3 -c 'import json,sys;r={x["name"]:x for x in json.load(open(sys.argv[1]))};assert r["a-00"]["caseCause"]=="duplicate of a-02",r["a-00"]' "$T/rows.json"
 }
+
+@test "a clear closes the newest as the condition fixed, the rest as its duplicates" {
+  dup_fixture 3
+  "$CASE" close deep-health a
+  python3 -c '
+import json,sys
+r={x["name"]:x for x in json.load(open(sys.argv[1]))}
+assert not r["a-02"].get("caseCause","").startswith("duplicate"), r["a-02"]
+assert r["a-00"]["caseCause"]=="duplicate of a-02", r["a-00"]' "$T/rows.json"
+}

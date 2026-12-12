@@ -94,15 +94,16 @@ case "$cmd" in
       # the kept case carries the condition's age: the oldest firstSeen among those read
       first=$(printf '%s\n' "$cases" | cut -f2 | grep . | sort | head -1)
       dups=$(printf '%s\n' "$cases" | tail -n +2 | cut -f1)
-      # a duplicate is closed as a duplicate, never as "measured fixed": its cause names the kept case
-      for d in $dups; do
-        write PATCH "$ROUTE/$d" "$(python3 -c 'import json,sys;print(json.dumps({"stillTrue":False,"caseClosedAt":sys.argv[1],"caseCause":"duplicate of "+sys.argv[2]}))' "$t" "$name")"
-      done
+      # the live case first: a duplicate the door refuses never leaves the condition's lastSeen behind
       write PATCH "$ROUTE/$name" "$(python3 -c '
 import json,sys
 b={"lastSeen":sys.argv[1],"stillTrue":True,"caseCause":sys.argv[2]}
 if sys.argv[3]: b["firstSeen"]=sys.argv[3]
 print(json.dumps(b))' "$t" "$cause" "$first")"
+      # a duplicate is closed as a duplicate, never as "measured fixed": its cause names the kept case
+      for d in $dups; do
+        write PATCH "$ROUTE/$d" "$(python3 -c 'import json,sys;print(json.dumps({"stillTrue":False,"caseClosedAt":sys.argv[1],"caseCause":"duplicate of "+sys.argv[2]}))' "$t" "$name")"
+      done
       n=$(printf '%s\n' "$dups" | grep -c . || true)
       more=""; [ "$n" -gt 0 ] && more="; closed $n duplicate(s)"
       echo "alert-case: $alert/$subject still open ($name), lastSeen $t$more"
@@ -122,8 +123,14 @@ print(json.dumps({"name":n,"label":a+": "+s,"caseOf":a,"caseSubject":s,"ownedBy"
     [ -n "$cases" ] || { echo "alert-case: $1/$2 has no open case"; exit 0; }
     t=$(now)
     # every open case read is the one condition, measured fixed (bounded by DRAIN+1 a call)
+    # the newest is the condition, measured fixed; the others are its duplicates, closed as such
+    kept=$(printf '%s\n' "$cases" | head -1 | cut -f1)
     for name in $(printf '%s\n' "$cases" | cut -f1); do
-      write PATCH "$ROUTE/$name" "$(python3 -c 'import json,sys;print(json.dumps({"stillTrue":False,"caseClosedAt":sys.argv[1],"lastSeen":sys.argv[1]}))' "$t")"
+      write PATCH "$ROUTE/$name" "$(python3 -c '
+import json,sys
+b={"stillTrue":False,"caseClosedAt":sys.argv[1],"lastSeen":sys.argv[1]}
+if sys.argv[2]!=sys.argv[3]: b["caseCause"]="duplicate of "+sys.argv[3]
+print(json.dumps(b))' "$t" "$name" "$kept")"
     done
     closed=$(printf '%s\n' "$cases" | grep -c .)
     rest=$(open_cases "$1" "$2") || die "closed $closed case(s), then the door did not answer the re-read at $ROUTE"

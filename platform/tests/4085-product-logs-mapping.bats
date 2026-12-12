@@ -115,3 +115,14 @@ for (const r of rows) console.log(r.launchdLabel, f(r)?"in":"out");' "$BATS_TEST
   run fold logs old
   echo "$output" | grep -qx 'com.chorus.api in'
 }
+
+@test "a unit with one readable and one unreadable log reports on the readable one" {
+  python3 - "$T" <<'PY'
+import plistlib,sys
+t=sys.argv[1]
+plistlib.dump({"Label":"com.wine-diary.api","StandardOutPath":"/var/root/nope/api.log","StandardErrorPath":f"{t}/logs/api.log"},open(f"{t}/daemons/com.wine-diary.api.plist","wb"))
+PY
+  run gen "$T/map.tsv"
+  test "$status" -eq 0
+  echo "$output" | grep -qF 'logStatus "active"'
+}

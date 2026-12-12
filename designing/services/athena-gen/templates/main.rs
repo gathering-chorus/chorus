@@ -767,7 +767,7 @@ fn serve_one(mut req: tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setti
     let status = resp.status_code().0;
     let resp = secured(resp, s).with_header(hdr("traceparent", &traceparent)).with_header(hdr("X-Request-Id", &request_id));
     // #4085 AC10 — the bytes this reply writes: its body, read off the built reply
-    let bytes = resp.data_length().unwrap_or(0) as u64;
+    let bytes = if method == "HEAD" { 0 } else { resp.data_length().unwrap_or(0) as u64 };
     reqlog::request(&method, &path, status, started.elapsed().as_millis(), bytes, &ip, principal.as_deref(), &traceparent, &request_id, reason.as_deref());
     let _ = req.respond(resp);
 }
