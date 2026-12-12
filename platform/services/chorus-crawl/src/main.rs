@@ -787,7 +787,12 @@ fn existing_case_rows(api: &str, token: &str) -> Result<Vec<CaseInGraph>, String
 /// #4199 — every log file this box writes: the StandardOut/ErrPath of every
 /// plist under platform/launchd (with the job's Label), plus every *.log / *.err
 /// in the directories launchd, the app and the spine write into.
-fn box_log_files(root: &str) -> Vec<LogFile> {
+///
+/// #5117 reopen AC3 (Wren 12-12 15:27) — plus a PRODUCT daemon's logs: a plist in
+/// /Library/LaunchDaemons whose Label a UnitDomainMapping row names (`mapped`)
+/// and is not Chorus's or Gathering's own. The Wine Diary API's one log was never
+/// seen, because its plist lives there, not under platform/launchd.
+fn box_log_files(root: &str, mapped: &[String]) -> Vec<LogFile> {
     let mut out: Vec<LogFile> = Vec::new();
     let mut push = |path: String, label: Option<String>| {
         let Ok(md) = std::fs::metadata(&path) else { return };
@@ -826,6 +831,25 @@ fn box_log_files(root: &str) -> Vec<LogFile> {
             }
         }
     }
+    // #5117 reopen AC3 — product daemons only, and only when a mapping row names them
+    let product = |l: &str| {
+        mapped.iter().any(|m| m == l) && !l.starts_with("com.chorus.") && !l.starts_with("com.gathering.")
+    };
+    if mapped.iter().any(|l| product(l.as_str())) {
+        if let Ok(rd) = std::fs::read_dir("/Library/LaunchDaemons") {
+            for e in rd.flatten() {
+                let path = e.path();
+                if path.extension().map(|x| x == "plist").unwrap_or(false) {
+                    if let Ok(text) = std::fs::read_to_string(&path) {
+                        let Some(label) = plist_label(&text).filter(|l| product(l.as_str())) else { continue };
+                        for l in log_paths_in_plist(&text) {
+                            push(l, Some(label.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
     if let Ok(home) = std::env::var("HOME") {
         for dir in [
             format!("{home}/Library/Logs/Chorus"),
@@ -849,9 +873,12 @@ fn box_log_files(root: &str) -> Vec<LogFile> {
 }
 
 /// #4199 — every LogSource row the door serves, whole, addressed by its name.
+/// #5117 reopen AC3 (Wren 12-12 15:27) — read with array fields: a log that serves
+/// five domains is served `"hasDomain": [...]`, which `row_fields` skips, so the
+/// row would read as domain-less and be restated on every pass.
 fn existing_log_rows(api: &str, token: &str) -> Result<Vec<LogInGraph>, String> {
     let mut out = Vec::new();
-    for fields in fetch_rows(api, token, "LogSource")? {
+    for fields in fetch_rows_with(api, Some(token), "LogSource", "", chorus_crawl::services::door_page_rows)? {
         let get = |k: &str| {
             fields
                 .iter()
@@ -866,6 +893,39 @@ fn existing_log_rows(api: &str, token: &str) -> Result<Vec<LogInGraph>, String> 
         out.push(LogInGraph { name, path, fields });
     }
     Ok(out)
+}
+
+/// #5117 reopen AC3 (Wren 12-12 15:27) — the authored UnitDomainMapping rows as
+/// (launchdLabel, its domains by local name), read once per pass with array
+/// fields (a row's hasDomain can be a list). A read that fails never breaks the
+/// pass: it is said, and the log leg falls back to the single-domain rule.
+fn unit_domain_mapping(api: &str, token: &str) -> Vec<(String, Vec<String>)> {
+    let tok = (!token.is_empty()).then_some(token);
+    match fetch_rows_with(api, tok, "UnitDomainMapping", "", chorus_crawl::services::door_page_rows) {
+        Ok(rows) => {
+            let mut out: Vec<(String, Vec<String>)> = Vec::new();
+            for fields in rows {
+                let Some(label) = fields.iter().find(|(k, _)| k == "launchdLabel").map(|(_, v)| v.clone()).filter(|l| !l.is_empty()) else {
+                    continue;
+                };
+                let doms: Vec<String> = fields
+                    .iter()
+                    .filter(|(k, _)| k == "hasDomain")
+                    .map(|(_, v)| chorus_crawl::domain_local_name(v).to_string())
+                    .filter(|d| !d.is_empty())
+                    .collect();
+                match out.iter_mut().find(|(l, _)| *l == label) {
+                    Some((_, ds)) => ds.extend(doms),
+                    None => out.push((label, doms)),
+                }
+            }
+            out
+        }
+        Err(e) => {
+            println!("chorus-crawl: UnitDomainMapping rows not read ({e}) — logs placed by the single-domain rule this pass");
+            Vec::new()
+        }
+    }
 }
 
 /// Every row of one served class, as flat field maps — paged by the door's own
@@ -3181,7 +3241,13 @@ fn main() {
 
     // #4199 — the log leg: every log file the box writes has a LogSource row.
     // A full pass refreshes the rows it owns; a delta adds and retires only.
-    let log_files = if foreign { Vec::new() } else { box_log_files(&root) };
+    // #5117 reopen AC3 (Wren 12-12 15:27) — the authored label → domains rows, once
+    // per pass: they name a product daemon's log to walk and give it every domain.
+    // Silas 08:01 — product units only: a Chorus log keeps its single-domain rule.
+    let unit_domain_rows: Vec<(String, Vec<String>)> =
+        if foreign { Vec::new() } else { chorus_crawl::product_unit_rows(unit_domain_mapping(&api, &token)) };
+    let mapped_labels: Vec<String> = unit_domain_rows.iter().map(|(l, _)| l.clone()).collect();
+    let log_files = if foreign { Vec::new() } else { box_log_files(&root, &mapped_labels) };
     let log_graph = if foreign { Ok(Vec::new()) } else { existing_log_rows(&api, &token) };
     let log_graph = match log_graph {
         Ok(r) => r,
@@ -3196,7 +3262,7 @@ fn main() {
     let log_observed = now_secs();
     let log_machine = std::env::var("CHORUS_MACHINE").unwrap_or_else(|_| "library".to_string());
     log_actions = chorus_crawl::settle_log_replaces(log_actions, &log_graph, &log_machine, log_observed, &|row| {
-        log_domain(&row.launchd_label, &row.path, &valid_domains, &log_file_rows)
+        log_domains(&row.launchd_label, &row.path, &valid_domains, &log_file_rows, &unit_domain_rows)
     });
     let log_deletes = log_actions
         .iter()
@@ -3805,7 +3871,8 @@ fn main() {
                     fields.extend(row.owned_fields(&machine, observed));
                     // #4222 — the domain the log belongs to, from the job that
                     // writes it and the file's own name. No tag when neither says.
-                    if let Some(d) = log_domain(&row.launchd_label, &row.path, &valid_domains, &log_file_rows) {
+                    // #5117 reopen AC3 (Wren 12-12 15:27) — every domain a mapped label serves
+                    for d in log_domains(&row.launchd_label, &row.path, &valid_domains, &log_file_rows, &unit_domain_rows) {
                         fields.push(("hasDomain".to_string(), d));
                     }
                     let body = fields_json(&fields);
@@ -3823,7 +3890,8 @@ fn main() {
                         .map(|g| g.fields.as_slice())
                         .unwrap_or(&[]);
                     let mut owned = row.owned_fields(&machine, observed);
-                    if let Some(d) = log_domain(&row.launchd_label, &row.path, &valid_domains, &log_file_rows) {
+                    // #5117 reopen AC3 — one hasDomain per domain; merge_row replaces every stored one
+                    for d in log_domains(&row.launchd_label, &row.path, &valid_domains, &log_file_rows, &unit_domain_rows) {
                         owned.push(("hasDomain".to_string(), d));
                     }
                     let mut fields = merge_row(existing, &owned);
@@ -4159,7 +4227,9 @@ fn print_graph_vs_project(
     println!("chorus-crawl: {}", case_drift.report());
 
     // logs: what the box writes vs what the logs domain holds (the same walk the log leg writes from)
-    let log_files: Vec<String> = box_log_files(root).into_iter().map(|f| f.path).collect();
+    // #5117 reopen AC3 — the same walk the log leg writes from, product daemons included
+    let mapped_labels: Vec<String> = chorus_crawl::product_unit_rows(unit_domain_mapping(api, token)).into_iter().map(|(l, _)| l).collect();
+    let log_files: Vec<String> = box_log_files(root, &mapped_labels).into_iter().map(|f| f.path).collect();
     let mut logs_measured = true;
     let log_rows: Vec<String> = match fetch_rows(api, token, "LogSource") {
         Ok(rows) => rows

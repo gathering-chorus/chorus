@@ -1620,8 +1620,22 @@ pub fn merge_row(
             out.push((k.clone(), v.clone()));
             continue;
         }
-        match out.iter_mut().find(|(ek, _)| ek == k) {
-            Some(slot) => slot.1 = v.clone(),
+        match out.iter().position(|(ek, _)| ek == k) {
+            Some(i) => {
+                out[i].1 = v.clone();
+                // #5117 reopen AC3 (Wren 12-12 15:27) — a served row can hold the key
+                // more than once (a log that served five domains); one owned value
+                // replaces them all, never leaves the stale rest beside it.
+                let mut seen = false;
+                out.retain(|(ek, _)| {
+                    if ek != k {
+                        return true;
+                    }
+                    let keep = !seen;
+                    seen = true;
+                    keep
+                });
+            }
             None => out.push((k.clone(), v.clone())),
         }
     }
@@ -2641,6 +2655,53 @@ pub fn log_domain(
     None
 }
 
+/// #5117 reopen AC3 (Wren 12-12 15:27) — a served domain value by its local name:
+/// the door may serve a bare name, a prefixed name (`chorus:x`) or an IRI.
+pub fn domain_local_name(v: &str) -> &str {
+    v.rsplit(|c: char| c == '#' || c == ':' || c == '/').next().unwrap_or(v)
+}
+
+/// #5117 reopen AC3 (Wren 12-12 15:27) — every domain a log belongs to. One log
+/// can serve several: the Wine Diary API's single log serves its five domains,
+/// and the authored UnitDomainMapping row for its launchd label says so.
+/// `unit_rows` is (launchdLabel, its hasDomain values). A label with a row takes
+/// the row's domains that are real (row order, once each); a mapped domain the
+/// model lacks is dropped, never invented. No row — or a row naming no real
+/// domain — falls back to `log_domain`'s single answer.
+pub fn log_domains(
+    label: &str,
+    path: &str,
+    domains: &[String],
+    authored: &[(String, String)],
+    unit_rows: &[(String, Vec<String>)],
+) -> Vec<String> {
+    if let Some((_, mapped)) = unit_rows.iter().find(|(l, _)| l == label) {
+        let mut out: Vec<String> = Vec::new();
+        for m in mapped {
+            let m = domain_local_name(m);
+            if let Some(d) = domains.iter().find(|d| d.as_str() == m) {
+                if !out.contains(d) {
+                    out.push(d.clone());
+                }
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    log_domain(label, path, domains, authored).into_iter().collect()
+}
+
+/// #5117 reopen AC3 (Silas 08:01) — the mapping rows `log_domains` may use:
+/// product units only. A Chorus or Gathering unit (`com.chorus.*`,
+/// `com.gathering.*`) keeps its single-domain rule, so Chorus's Logs folds
+/// cannot move because a mapping row exists.
+pub fn product_unit_rows(rows: Vec<(String, Vec<String>)>) -> Vec<(String, Vec<String>)> {
+    rows.into_iter()
+        .filter(|(l, _)| !l.starts_with("com.chorus.") && !l.starts_with("com.gathering."))
+        .collect()
+}
+
 /// A log file with no launchd job behind it: a script's or a service's own.
 pub const UNMANAGED: &str = "unmanaged";
 /// A log nobody wrote to for this long is silent, not active.
@@ -2767,12 +2828,18 @@ pub fn plan_logs(
 /// unchanged=0), each rewrite a delete of the whole row and an insert, because
 /// every row carried `lastObserved` = the crawl time. A Replace whose fields,
 /// less `lastObserved`, match the row in the graph becomes Unchanged.
+///
+/// #5117 reopen AC3 (Wren 12-12 15:27) — a log can carry several domains, so
+/// `domain_of` answers a list (one `hasDomain` each) and each key is compared as
+/// the SET of its values on both sides: a graph row holding four of five domains
+/// differs, the same five in any order does not. A graph hasDomain is read by its
+/// local name (the door may serve a prefixed name or an IRI).
 pub fn settle_log_replaces(
     actions: Vec<LogAction>,
     rows: &[LogInGraph],
     machine: &str,
     observed_secs: u64,
-    domain_of: &dyn Fn(&LogRow) -> Option<String>,
+    domain_of: &dyn Fn(&LogRow) -> Vec<String>,
 ) -> Vec<LogAction> {
     actions
         .into_iter()
@@ -2780,12 +2847,23 @@ pub fn settle_log_replaces(
             LogAction::Replace { name, row } => {
                 let graph = rows.iter().find(|r| r.name == name).map(|r| r.fields.as_slice()).unwrap_or(&[]);
                 let mut want = row.owned_fields(machine, observed_secs);
-                if let Some(d) = domain_of(&row) {
+                for d in domain_of(&row) {
                     want.push(("hasDomain".to_string(), d));
                 }
-                let differs = want.iter().filter(|(k, _)| k != "lastObserved").any(|(k, v)| {
-                    graph.iter().find(|(gk, _)| gk == k).map(|(_, gv)| gv.as_str()) != Some(v.as_str())
-                });
+                let values = |fields: &[(String, String)], k: &str| -> Vec<String> {
+                    let mut v: Vec<String> = fields
+                        .iter()
+                        .filter(|(fk, _)| fk == k)
+                        .map(|(_, fv)| if k == "hasDomain" { domain_local_name(fv).to_string() } else { fv.clone() })
+                        .collect();
+                    v.sort();
+                    v.dedup();
+                    v
+                };
+                let differs = want
+                    .iter()
+                    .filter(|(k, _)| k != "lastObserved")
+                    .any(|(k, _)| values(want.as_slice(), k.as_str()) != values(graph, k.as_str()));
                 if differs {
                     LogAction::Replace { name, row }
                 } else {
@@ -2904,7 +2982,7 @@ mod logs_4199 {
         let rows = [LogInGraph { name: "log-a".into(), path: "/l/a.log".into(), fields: stored }];
         let plan = vec![LogAction::Replace { name: "log-a".into(), row: lr.clone() }];
         // same file, same status, a later crawl → Unchanged
-        let dom = |_: &LogRow| Some("logs".to_string());
+        let dom = |_: &LogRow| vec!["logs".to_string()];
         let out = settle_log_replaces(plan.clone(), &rows, "library", 1_050, &dom);
         assert!(matches!(&out[0], LogAction::Unchanged { .. }), "{:?}", out);
         // NEGATIVE PROOF — a real change (the file grew) is still written
@@ -2913,7 +2991,7 @@ mod logs_4199 {
         let out = settle_log_replaces(vec![LogAction::Replace { name: "log-a".into(), row: grown }], &rows, "library", 1_050, &dom);
         assert!(matches!(&out[0], LogAction::Replace { .. }), "{:?}", out);
         // and a domain change alone is written too
-        let other = |_: &LogRow| Some("tests".to_string());
+        let other = |_: &LogRow| vec!["tests".to_string()];
         let out = settle_log_replaces(plan, &rows, "library", 1_050, &other);
         assert!(matches!(&out[0], LogAction::Replace { .. }), "{:?}", out);
     }
