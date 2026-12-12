@@ -50,7 +50,7 @@ base="$T/zero"; mkdir -p "$base/designing/ontology"; fixture 1 > "$base/designin
 python3 -I - "$base/api/src/main.rs" <<'PY' || { echo "FAIL patch (NP)"; exit 1; }
 import sys
 p = sys.argv[1]; s = open(p).read()
-old = "    let bytes = resp.data_length().unwrap_or(0) as u64;\n    reqlog::request(&method,"
+old = "    let bytes = if method == \"HEAD\" { 0 } else { resp.data_length().unwrap_or(0) as u64 };\n    reqlog::request(&method,"
 assert s.count(old) == 1, "the bytes read is not where the patch expects it"
 open(p, "w").write(s.replace(old, "    let bytes = 0u64;\n    reqlog::request(&method,"))
 PY
