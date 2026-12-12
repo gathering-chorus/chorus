@@ -1,0 +1,25 @@
+{
+ "id": "chorus:wine-diary-crash-alert",
+ "data": {
+  "label": "Wine Diary: the API panicked, or restarted more than once",
+  "measures": "Did the Wine Diary API panic, or start more than once, in the last 15 minutes?",
+  "monitorKind": "grafana",
+  "monitorSays": "Wine Diary: the API panicked, or restarted more than once in 15 minutes.",
+  "monitorLine": "1",
+  "monitorWhen": "above",
+  "monitorFor": "0m",
+  "monitorAction": "Read the API's last lines on Loki ({job=\"wine-diary-api\"}) around the starts, and fix what crashed it"
+ },
+ "links": {
+  "monitorOfSensor": "chorus:wine-diary-crash",
+  "ownedBy": "chorus:principal-kade",
+  "hasDomain": [
+   "chorus:wine-diary-access",
+   "chorus:wine-diary-bottles",
+   "chorus:wine-diary-purchases",
+   "chorus:wine-diary-tastings",
+   "chorus:wine-diary-wines"
+  ],
+  "type": "chorus:Monitor"
+ }
+}

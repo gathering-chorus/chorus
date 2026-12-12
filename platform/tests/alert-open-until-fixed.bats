@@ -34,7 +34,9 @@ if m=="GET":
 if m!="GET" and os.environ.get("FAKE_AUTH")!="1":
     print(json.dumps({"error":"authn-missing"}, indent=1)); print(401); sys.exit()
 b=json.loads(body)
-if m=="POST": rows.append(b)
+if m=="POST":
+    b["caseOf"]="alert-"+b["caseOf"]   # #4085: like the door, the edge reads back as the Alert row IRI
+    rows.append(b)
 else:
     name=u.urlparse(url).path.rsplit("/",1)[-1]
     for r in rows:
@@ -50,7 +52,7 @@ EOS
   CASE="$ROOT/platform/scripts/alert-case"; DIGEST="$ROOT/platform/scripts/alert-digest"
   # an open case first seen 25h ago, last seen 25h ago: nothing has re-fired since
   old=$(python3 -c 'import time;print(time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(time.time()-25*3600)))')
-  printf '[{"name":"bedroom-disk-old","caseOf":"bedroom-disk","caseSubject":"bedroom-external","ownedBy":"principal-silas","firstSeen":"%s","lastSeen":"%s","stillTrue":true,"caseCause":"Bedroom external disk at 98%%"}]' "$old" "$old" > "$T/rows.json"
+  printf '[{"name":"bedroom-disk-old","caseOf":"alert-bedroom-disk","caseSubject":"bedroom-external","ownedBy":"principal-silas","firstSeen":"%s","lastSeen":"%s","stillTrue":true,"caseCause":"Bedroom external disk at 98%%"}]' "$old" "$old" > "$T/rows.json"
 }
 
 open_cases() { python3 -c 'import json,sys;print(sum(1 for r in json.load(open(sys.argv[1])) if not r.get("caseClosedAt")))' "$T/rows.json"; }

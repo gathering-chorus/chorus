@@ -1,0 +1,19 @@
+{
+ "id": "chorus:wine-diary-bottles-errors-alert",
+ "data": {
+  "label": "Wine Diary bottles: an error on its routes",
+  "measures": "Did the Wine Diary API write any level=error line on a wine-diary-bottles route in the last 15 minutes?",
+  "monitorKind": "grafana",
+  "monitorSays": "Wine Diary bottles: the API wrote an error on a wine-diary-bottles route.",
+  "monitorLine": "0",
+  "monitorWhen": "above",
+  "monitorFor": "0m",
+  "monitorAction": "Read the error lines on Loki ({job=\"wine-diary-api\"} | json | level=\"error\") for /wine-diary/wine-diary-bottles/ and fix the cause"
+ },
+ "links": {
+  "monitorOfSensor": "chorus:wine-diary-bottles-errors",
+  "ownedBy": "chorus:principal-kade",
+  "hasDomain": "chorus:wine-diary-bottles",
+  "type": "chorus:Monitor"
+ }
+}

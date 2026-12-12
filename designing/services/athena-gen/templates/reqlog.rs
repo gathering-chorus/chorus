@@ -102,8 +102,10 @@ pub fn level_of(status: u16) -> &'static str {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn request(method: &str, route: &str, status: u16, ms: u128, ip: &str, principal: Option<&str>, traceparent: &str, request_id: &str, reason: Option<&str>) {
-    let mut v = json!({ "level": level_of(status), "event": "api.request", "method": method, "route": route, "status": status, "ms": ms as u64,
+/// #4085 AC10 — `bytes` is the reply body's length, what the response writes (every reply is
+/// built in memory, so its length is known before it is sent; a photo's bytes included).
+pub fn request(method: &str, route: &str, status: u16, ms: u128, bytes: u64, ip: &str, principal: Option<&str>, traceparent: &str, request_id: &str, reason: Option<&str>) {
+    let mut v = json!({ "level": level_of(status), "event": "api.request", "method": method, "route": route, "status": status, "ms": ms as u64, "bytes": bytes,
         "ip": ip, "principal": principal.unwrap_or("none"), "trace_id": trace_id(traceparent), "request_id": request_id });
     if let Some(r) = reason { v["reason"] = json!(r); }
     emit(v);

@@ -38,7 +38,9 @@ if m=="GET":
 if m!="GET" and os.environ.get("FAKE_AUTH")!="1":
     print(json.dumps({"error":"authn-missing"}, indent=1)); print(401); sys.exit()
 b=json.loads(body)
-if m=="POST": rows.append(b)
+if m=="POST":
+    b["caseOf"]="alert-"+b["caseOf"]   # #4085: like the door, the edge reads back as the Alert row IRI
+    rows.append(b)
 else:
     name=u.urlparse(url).path.rsplit("/",1)[-1]
     for r in rows:

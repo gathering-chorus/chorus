@@ -1,0 +1,15 @@
+{
+ "id": "chorus:wine-diary-access-errors",
+ "data": {
+  "label": "wine-diary-access-errors",
+  "sensorSource": "grafana",
+  "sensorDatasource": "loki",
+  "sensorReads": "the Wine Diary API's level=error lines on the wine-diary-access routes (/wine-diary/wine-diary-access/...), over 15 minutes",
+  "sensorQuery": "sum(count_over_time({job=\"wine-diary-api\"} | json | level=\"error\" | route=~\"/wine-diary/wine-diary-access(/.*)?\" [15m]))",
+  "sensorWindowMinutes": "15"
+ },
+ "links": {
+  "ownedBy": "chorus:principal-kade",
+  "type": "chorus:Sensor"
+ }
+}
