@@ -194,7 +194,13 @@ product_files_write() {
   out=$(mktemp -d)
   printf '%s' "$body" > "$out/products.json"
   # the endpoint plan maps a surface's class to its domain from the product's own ttl
-  [ -f "$root/designing/data/domain-instances.ttl" ] && "$RIOT" --output=ntriples "$root/designing/data/domain-instances.ttl" > "$out/all.nt" 2>/dev/null
+  # the same riot rule as the domain rows: a missing riot, or a ttl it refuses, is said by name and
+  # refuses the write, never an empty class map that silently drops every surface (Wren 12-12 15:26)
+  if [ -f "$root/designing/data/domain-instances.ttl" ]; then
+    [ -n "$RIOT" ] && [ -x "$RIOT" ] || { echo "crawl-products: $n — $what REFUSED: riot not found, the ttl was never read, nothing written" >&2; rm -rf "$out"; return 1; }
+    local err; err=$("$RIOT" --output=ntriples "$root/designing/data/domain-instances.ttl" 2>&1 > "$out/all.nt") \
+      || { echo "crawl-products: $n — $what REFUSED: riot cannot read the ttl: $(printf '%s' "$err" | head -1), nothing written" >&2; rm -rf "$out"; return 1; }
+  fi
   plan=$(python3 "$PLAN" "$mode" "$n" "$out" "$root"); rc=$?
   rm -rf "$out"
   [ "$rc" = 0 ] || { echo "crawl-products: $n — $what REFUSED: $plan, nothing written" >&2; return 1; }
