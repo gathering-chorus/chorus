@@ -48,7 +48,9 @@ field() { grep "^code/endpoints athena-add $1 " "$W/writes" | sed "s/^code\/endp
   [ "$(field wine-diary-ep-post-wd-bottles routePath)" = '"/wd/bottles"' ]
   # edges are local names: the door's create refuses a full IRI (#5119)
   [ "$(field wine-diary-ep-post-wd-bottles hasDomain)" = '"wine-diary-a"' ]
-  [ "$(field wine-diary-ep-post-wd-bottles inRepository)" = '"repository-wine-diary"' ]
+  # and the name the mint takes: it adds repository- and code-kind- itself (#5118)
+  [ "$(field wine-diary-ep-post-wd-bottles inRepository)" = '"wine-diary"' ]
+  [ "$(field wine-diary-ep-post-wd-bottles hasKind)" = '"code"' ]
 }
 
 @test "NP: reordering two paths changes no row" {

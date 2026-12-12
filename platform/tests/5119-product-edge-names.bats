@@ -74,8 +74,8 @@ added() { [ -f "$W/writes" ] || { echo 0; return; }; grep -c "^$1 athena-add " "
 @test "NP: a planner that sends full IRIs again is refused by name, and nothing is added" {
   P="$W/repos/chorus/platform/scripts/lib/product-domain-plan.py"
   # put back the old shape: inRepository as NS + repo, on all three kinds of row
-  [ "$(grep -c '"inRepository": repo' "$P")" -eq 3 ] || { echo "the inRepository lines moved: this proof proves nothing"; return 1; }
-  sed -i '' 's|"inRepository": repo|"inRepository": NS + repo|' "$P"
+  [ "$(grep -c '"inRepository": repo_edge(repo)' "$P")" -eq 3 ] || { echo "the inRepository lines moved: this proof proves nothing"; return 1; }
+  sed -i '' 's|"inRepository": repo_edge(repo)|"inRepository": NS + repo|' "$P"
   [ "$(grep -c '"inRepository": NS + repo' "$P")" -eq 3 ] || return 1
   run "$SCRIPT" --domains wine-diary --owner silas
   [ "$status" -ne 0 ]

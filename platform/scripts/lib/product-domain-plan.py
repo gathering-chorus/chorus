@@ -27,6 +27,11 @@ NS = "https://jeffbridwell.com/chorus#"
 # #5119: an edge on an ADR, Page or Endpoint row is sent as the target's local name, never NS + it.
 # The door's create refuses a full IRI ("invalid local name … for edge", 422); a stub that took
 # anything hid it until the first live pass after #5117 refused all 110 rows.
+# #5118: and the name is the one the door's mint takes (athena-model mint, ADR-040 Rule 0): a
+# Domain is a bare kind (chorus:<name>), so hasDomain is the domain's name; Repository and
+# CodeKind are prefixed kinds (chorus:<kind>-<name>), so the mint adds "repository-" and
+# "code-kind-" itself and refuses a value that already carries it ("double-prefix", 422).
+CODE_KIND = "code"  # chorus:code-kind-code
 RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 RDFS = "http://www.w3.org/2000/01/rdf-schema#"
 LINE = re.compile(r'^<([^>]+)> <([^>]+)> (<([^>]+)>|"((?:[^"\\]|\\.)*)"(?:\^\^<[^>]+>|@[a-zA-Z-]+)?) \.\s*$')
@@ -139,6 +144,15 @@ def product_facts(product, rows):
     return listed, owner, repo
 
 
+def repo_edge(repo):
+    """The inRepository value a create takes: the repository's name without the prefix the
+    door's mint adds (repository-wine-diary -> wine-diary). #5118. A name without that prefix is
+    refused by name, never chopped (Wren 17:08)."""
+    if not repo.startswith("repository-") or repo == "repository-":
+        raise ValueError("%r is not a repository-<name> row name, so its inRepository cannot be written" % repo)
+    return repo[len("repository-"):]
+
+
 def declared_domains(text, listed):
     """EVERY domain the first @domain line names ('@domain: a b' gives both): the product's
     own, and the rest (named by the caller, never written)."""
@@ -176,7 +190,7 @@ def page_rows(product, root, rows):
         m = re.search(r"<title>([^<]+)</title>", text)
         fields = {"label": m.group(1).strip() if m else f, "filePath": "web/" + f,
                   "route": "/" if f == "index.html" else "/" + f, "pageType": "page",
-                  "hasKind": "code-kind-code", "inRepository": repo,
+                  "hasKind": CODE_KIND, "inRepository": repo_edge(repo),
                   "hasDomain": (named if len(named) > 1 else named[0]) if named else None}
         out.append({"id": "%s-page-%s" % (product, f[:-5]), "fields": fields, "skipped": []})
     return owner, repo, out, refused
@@ -220,8 +234,8 @@ def endpoint_rows(product, root, rows, triples):
                 seen[eid] = "%s %s in api/surfaces/%s" % (m.upper(), path, f)
                 out.append({"id": eid, "skipped": [], "fields": {
                     "label": "%s %s" % (m.upper(), path), "filePath": "api/surfaces/" + f,
-                    "routePath": path, "httpMethod": m.upper(), "hasKind": "code-kind-code",
-                    "inRepository": repo, "hasDomain": dom}})
+                    "routePath": path, "httpMethod": m.upper(), "hasKind": CODE_KIND,
+                    "inRepository": repo_edge(repo), "hasDomain": dom}})
     return owner, repo, out, refused
 
 
@@ -240,7 +254,7 @@ def adr_rows(product, root, rows):
         title = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), f[:-3])
         named, outside = declared_domains(text, listed)
         skipped = ["hasDomain %s (not a domain of %s)" % (d, product) for d in outside]
-        fields = {"label": title, "filePath": "docs/adr/" + f, "inRepository": repo,
+        fields = {"label": title, "filePath": "docs/adr/" + f, "inRepository": repo_edge(repo),
                   "hasDomain": (named if len(named) > 1 else named[0]) if named else None}
         out.append({"id": "%s-%s" % (product, f[:-3]), "fields": fields, "skipped": sorted(set(skipped))})
     return owner, repo, out
