@@ -3,7 +3,7 @@
 # @domain: pipelines
 
 Applied on Jeff's go, never by hand (Silas 12-11 20:19). Writes one Skill row:
-  crawl-product-domains-silas   runs `crawl-products --domains {product} --owner silas`
+  chorus-crawl-product-domains-silas   runs `crawl-products --domains {product} --owner silas`
                                 as silas (runsAs owner-any-caller, owner fixed in the row)
 crawl-products' nightly calls it once per product whose Domain rows silas owns. The
 input is a product NAME (CrawlProductDomainsInput); the repo is the one --root resolves,
@@ -20,8 +20,11 @@ DOOR = os.environ.get("OWL_URL", "http://localhost:3360")
 RUNNER = os.environ.get("CHORUS_RUNNER", os.path.expanduser("~/.chorus/bin/chorus-runner"))
 OWNER = "principal-silas"
 
+# #5117 reopen AC2 (12-12 12:43): the task is named after a Product row (chorus-…). Its first name,
+# crawl-product-domains-silas, broke arch-verb-naming-and-atomic-core for every card (4 > 3, #4085 run 7)
+# and Silas deleted it; this land adds it back under the new name.
 SKILLS = [
-    {"name": "crawl-product-domains-silas", "label": "crawl-product-domains-silas",
+    {"name": "chorus-crawl-product-domains-silas", "label": "chorus-crawl-product-domains-silas",
      "comment": "Writes a product's Domain rows that silas owns, whole, from the product repo's designing/data/domain-instances.ttl (#5117).",
      "executor": "deterministic", "implementedBy": "crawl-products",
      "arguments": "--domains {product} --owner silas", "inputShape": "CrawlProductDomainsInput",
