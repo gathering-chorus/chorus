@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# @test-type: unit — the crawl-product-domains-silas row's store-write plan against a stub door and runner; no live service
+# @test-type: unit — the chorus-crawl-product-domains-silas row's store-write plan against a stub door and runner; no live service
 # @domain: pipelines
 # @card: #5117
 # #5117 AC1: land-5117-rows (applied on Jeff's go) writes the runner task that writes silas's
@@ -29,7 +29,7 @@ while time.time() < end: s.handle_request()
 @test "a dry run lists the row to add and writes nothing" {
   run "$PLAN"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"ADD    skills/skills/crawl-product-domains-silas"* ]] || return 1
+  [[ "$output" == *"ADD    skills/skills/chorus-crawl-product-domains-silas"* ]] || return 1
   [[ "$output" == *"nothing written (dry run)"* ]] || return 1
   [ ! -f "$BATS_TEST_TMPDIR/calls" ]
 }
@@ -44,14 +44,14 @@ while time.time() < end: s.handle_request()
 }
 
 @test "a row already right is SAME, and nothing is written" {
-  python3 - "$PLAN" "$D/skills/skills/crawl-product-domains-silas" <<'PY'
+  python3 - "$PLAN" "$D/skills/skills/chorus-crawl-product-domains-silas" <<'PY'
 import importlib.machinery, json, sys
 m = importlib.machinery.SourceFileLoader("plan", sys.argv[1]).load_module()
 json.dump({"data": m.SKILLS[0], "links": {}}, open(sys.argv[2], "w"))
 PY
   run "$PLAN" --apply
   [ "$status" -eq 0 ]
-  [[ "$output" == *"SAME   skills/skills/crawl-product-domains-silas"* ]] || return 1
+  [[ "$output" == *"SAME   skills/skills/chorus-crawl-product-domains-silas"* ]] || return 1
   [ ! -f "$BATS_TEST_TMPDIR/calls" ]
 }
 

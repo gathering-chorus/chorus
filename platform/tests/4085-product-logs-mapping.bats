@@ -1,71 +1,15 @@
 #!/usr/bin/env bats
-# @test-type: unit — runs log-harvest-gen.py on fixture plists, mapping and Loki jobs; no store, no Loki, no live LaunchDaemons
+# @test-type: unit — the diary's UnitDomainMapping row from land-4085-rows, and the Logs fold's filter run in node; no store, no live service
 # @domain: logs
 # @card: #4085
-# Checks platform/scripts/log-harvest-gen.py, platform/scripts/land-4085-rows and the Logs fold in platform/api/public/athena/facets.js.
+# Checks platform/scripts/land-4085-rows and the Logs fold in platform/api/public/athena/facets.js.
+# #5117 reopen AC3 (Wren 12-12 15:13): the log-harvest-gen.py tests are gone with #4085's edit to that
+# script, retired by #4199 (the crawler writes LogSource rows); the crawler's own proof is
+# platform/services/chorus-crawl/tests/product_logs_5117.rs.
 #
 # #4085 AC9 — the diary's API runs as its own account from /Library/LaunchDaemons
-# (com.wine-diary.api; Silas 12-12 08:01), outside the LaunchAgents the harvest read. A
-# UnitDomainMapping row naming it puts its log (Loki job wine-diary-api) on all five
-# Wine Diary domains, so each domain's Logs fold reads it. Option (b): only a daemon a
-# mapping row names is read; Chorus units there and unmapped ones never are.
-# NEGATIVE PROOF: with the mapping removed, no LogSource carries a diary domain, so the
-# fold reads 0 (the run counts 0 units).
-
-GEN="$BATS_TEST_DIRNAME/../scripts/log-harvest-gen.py"
-
-setup() {
-  T="$BATS_TEST_TMPDIR"
-  mkdir -p "$T/agents" "$T/daemons" "$T/logs"
-  : > "$T/logs/api.log"
-  python3 - "$T" <<'PY'
-import plistlib,sys
-t=sys.argv[1]
-for label in ("com.wine-diary.api", "com.chorus.jeff-signer", "com.other.thing"):
-    plistlib.dump({"Label":label,"StandardOutPath":f"{t}/logs/api.log","StandardErrorPath":f"{t}/logs/api.log"},
-                  open(f"{t}/daemons/{label}.plist","wb"))
-PY
-  for d in access bottles purchases tastings wines; do printf 'com.wine-diary.api\twine-diary-%s\n' "$d"; done > "$T/map.tsv"
-  printf 'com.chorus.jeff-signer\tidentity\n' >> "$T/map.tsv"
-  printf 'wine-diary-api\n' > "$T/jobs"
-}
-
-gen() { python3 "$GEN" --plists "$T/agents" --daemons "$T/daemons" --mapping "$1" --loki-jobs "$T/jobs"; }
-domains_of() { awk -v u="<urn:chorus:logsource-library-$1>" '$0==u{f=1;next} f&&/^$/{f=0} f&&/hasDomain/{print $2}' | sed 's/chorus://' | tr '\n' ' '; }
-
-@test "the mapped diary daemon is one LogSource on all five domains, with its Loki job" {
-  run gen "$T/map.tsv"
-  test "$status" -eq 0
-  test "$(echo "$output" | domains_of com.wine-diary.api)" = "wine-diary-access wine-diary-bottles wine-diary-purchases wine-diary-tastings wine-diary-wines "
-  echo "$output" | grep -qF 'chorus:lokiJob "wine-diary-api"'
-}
-
-@test "option (b): a Chorus unit in LaunchDaemons and an unmapped product unit are never read" {
-  run gen "$T/map.tsv"
-  ! echo "$output" | grep -qF 'logsource-library-com.chorus.jeff-signer' || return 1
-  ! echo "$output" | grep -qF 'logsource-library-com.other.thing' || return 1
-  run python3 "$GEN" --plists "$T/agents" --daemons "$T/daemons" --mapping "$T/map.tsv" --loki-jobs "$T/jobs" --check
-  test "$status" -eq 0                               # nothing read, so nothing unmapped
-}
-
-@test "NEGATIVE PROOF: with the mapping removed, no LogSource carries a diary domain (the fold reads 0)" {
-  grep -v wine-diary "$T/map.tsv" > "$T/nomap.tsv"
-  run gen "$T/nomap.tsv"
-  test "$status" -eq 0
-  test "$(echo "$output" | grep -c 'chorus:hasDomain chorus:wine-diary-')" -eq 0
-  echo "$output" | grep -qF '0 units'
-}
-
-@test "another account's log the harvest may not stat is unobservable, never a crash" {
-  python3 - "$T" <<'PY'
-import plistlib,sys
-t=sys.argv[1]
-plistlib.dump({"Label":"com.wine-diary.api","StandardOutPath":"/var/root/nope/api.log"},open(f"{t}/daemons/com.wine-diary.api.plist","wb"))
-PY
-  run gen "$T/map.tsv"
-  test "$status" -eq 0
-  echo "$output" | grep -qE 'logStatus "(unobservable|missing)"'
-}
+# (com.wine-diary.api); the UnitDomainMapping row land-4085-rows writes names its log on all five
+# Wine Diary domains, and each domain's Logs fold reads every domain edge of a row.
 
 @test "land-4085-rows writes the mapping row: the diary's label on the five domains" {
   run python3 -c '
@@ -116,21 +60,3 @@ for (const r of rows) console.log(r.launchdLabel, f(r)?"in":"out");' "$BATS_TEST
   echo "$output" | grep -qx 'com.chorus.api in'
 }
 
-@test "a unit with one readable and one unreadable log reports on the readable one" {
-  python3 - "$T" <<'PY'
-import plistlib,sys
-t=sys.argv[1]
-plistlib.dump({"Label":"com.wine-diary.api","StandardOutPath":"/var/root/nope/api.log","StandardErrorPath":f"{t}/logs/api.log"},open(f"{t}/daemons/com.wine-diary.api.plist","wb"))
-PY
-  run gen "$T/map.tsv"
-  test "$status" -eq 0
-  echo "$output" | grep -qF 'logStatus "active"'
-}
-
-@test "one label in two plists is one LogSource, and its Loki job comes from the com.<product>.api rule" {
-  cp "$T/daemons/com.wine-diary.api.plist" "$T/daemons/com.wine-diary.api.copy.plist"
-  run gen "$T/map.tsv"
-  test "$status" -eq 0
-  test "$(echo "$output" | grep -c '^<urn:chorus:logsource-library-com.wine-diary.api>$')" -eq 1
-  echo "$output" | grep -qF 'chorus:lokiJob "wine-diary-api"'
-}

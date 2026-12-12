@@ -89,3 +89,14 @@ field() { grep "^code/endpoints athena-add $1 " "$W/writes" | sed "s/^code\/endp
   run "$SCRIPT" --domains wine-diary --owner silas
   [ "$status" -eq 0 ]
 }
+
+@test "NP: with no riot the endpoint rows are refused by name, never written with an empty class map" {
+  CRAWL_PRODUCTS_RIOT=/nonexistent/riot run "$SCRIPT" --domains wine-diary --owner silas
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"endpoint rows REFUSED: riot not found"* ]] || return 1
+  ! grep -q '^code/endpoints athena-add' "$W/writes" 2>/dev/null || return 1
+  # and the proof can go red: with riot found, the same run writes the endpoint rows
+  run "$SCRIPT" --domains wine-diary --owner silas
+  [ "$status" -eq 0 ]
+  grep -q '^code/endpoints athena-add' "$W/writes"
+}

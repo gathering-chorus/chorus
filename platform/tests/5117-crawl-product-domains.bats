@@ -5,7 +5,7 @@
 # #5117 AC1: crawl-products loads a product's designing/data/domain-instances.ttl and is the
 # one writer of that product's Domain rows: each row is written whole through the door
 # (athena-set naming every served field, the ttl's value or null; athena-add for a new row)
-# by the runner task crawl-product-domains-<owner>, which runs as the row's owner
+# by the runner task chorus-crawl-product-domains-<owner>, which runs as the row's owner
 # (Silas 12-11 20:17-20:21).
 # NEGATIVE PROOFS: NP1 a gap removed from the ttl is nulled; NP2 a Domain the Product does
 # not list is refused, nothing written; NP3 an owner with no task is refused by name, never
@@ -34,7 +34,7 @@ case "\$1" in
 esac
 EOF
   chmod +x "$W/run" "$W/task" "$W/door"
-  echo crawl-product-domains-silas > "$W/tasks"
+  echo chorus-crawl-product-domains-silas > "$W/tasks"
   echo wine-diary-a > "$W/existing"
   export CHORUS_HOME="$W/repos/chorus" PRODUCT_REPOS_DIR="$W/repos" CRAWL_PRODUCTS_RUN="$W/run" \
     CRAWL_PRODUCTS_TASK="$W/task" CRAWL_PRODUCTS_TASKS="$W/tasks" CRAWL_PRODUCTS_DOOR="$W/door"
@@ -149,9 +149,9 @@ PY
   ttl wren wine-diary-a
   run "$SCRIPT"
   [ "$status" -ne 0 ]
-  [[ "$output" == *"no runner task to write as the owner: crawl-product-domains-wren (never written as kade)"* ]] || return 1
+  [[ "$output" == *"no runner task to write as the owner: chorus-crawl-product-domains-wren (never written as kade)"* ]] || return 1
   [ ! -f "$W/ran-as" ]; [ ! -f "$W/writes" ]
-  echo crawl-product-domains-wren >> "$W/tasks"
+  echo chorus-crawl-product-domains-wren >> "$W/tasks"
   run "$SCRIPT"
   [ "$status" -eq 0 ]
   [ "$(cat "$W/ran-as")" = wren ]
@@ -179,6 +179,24 @@ PY
   run "$SCRIPT"
   [ "$status" -ne 0 ]
   [[ "$output" == *"domain rows REFUSED: riot cannot read the ttl"* ]] || return 1
+  [ ! -f "$W/writes" ]
+}
+
+# #5117 reopen (12-12 15:30): the scheduled crawl runs with launchd's default PATH, which has no
+# Homebrew riot, and every pass said "riot cannot read the ttl" about a ttl riot reads fine
+@test "with launchd's default PATH (no riot on it), riot is found by its path and the rows are written" {
+  ttl silas wine-diary-a wine-diary-b
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"wine-diary — domain rows: 2 written"* ]] || return 1
+}
+
+@test "NP: a riot that cannot be found is said so by name, never as 'riot cannot read the ttl'" {
+  ttl silas wine-diary-a
+  CRAWL_PRODUCTS_RIOT=/nonexistent/riot run "$SCRIPT"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"riot not found"* ]] || return 1
+  [[ "$output" != *"riot cannot read"* ]] || return 1
   [ ! -f "$W/writes" ]
 }
 

@@ -35,7 +35,7 @@ if [ "${1:-}" = "--root" ]; then
   ONE="${2:-}"; LIST=1
   [[ "$ONE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "crawl-products: '$ONE' is not a product name" >&2; exit 3; }
 fi
-# #5117 — `--domains <product> --owner <owner>`: the runner task crawl-product-domains-<owner>
+# #5117 — `--domains <product> --owner <owner>`: the runner task chorus-crawl-product-domains-<owner>
 # (owner fixed in its row). It takes a product NAME, never a path (NP4): the repo is the one
 # --root resolves, so no caller can hand it a file to write as the owner.
 if [ "${1:-}" = "--domains" ]; then
@@ -80,7 +80,7 @@ run() {
 # #5117 AC1 — a product's Domain rows come from its own designing/data/domain-instances.ttl,
 # and this is their one writer. Each row is written whole through the door (athena-set, a
 # PATCH naming every served field: the ttl's value or null; athena-add for a new row) by a
-# runner task that runs as the row's owner, crawl-product-domains-<owner> (runsAs
+# runner task that runs as the row's owner, chorus-crawl-product-domains-<owner> (runsAs
 # owner-any-caller, owner fixed in its row): ownership says who answers for a domain, so it
 # never moves to suit the writer, and nothing is ever written as kade (Silas 12-11 20:17).
 # Never athena-model seed: seed is for the owl, not rows (Jeff 10-06).
@@ -92,11 +92,19 @@ run() {
 # the door (gets verb, id, fields JSON; `served` prints the served field names as JSON).
 PLAN="$HOME_DIR/platform/scripts/lib/product-domain-plan.py"
 
+# #5117 reopen (12-12 15:30) — riot by its own path: the scheduled crawl (com.chorus.crawl-nightly)
+# runs with launchd's default PATH, where Homebrew's riot is absent, and every pass said "riot cannot
+# read the ttl" about a file riot reads fine. A riot that cannot be found is said so, by name, and a
+# ttl riot refuses carries riot's own reason. CRAWL_PRODUCTS_RIOT names it (tests, other boxes).
+RIOT="${CRAWL_PRODUCTS_RIOT:-$(command -v riot 2>/dev/null)}"
+for _r in /opt/homebrew/bin/riot /usr/local/bin/riot; do [ -n "$RIOT" ] || { [ -x "$_r" ] && RIOT="$_r"; }; done
+
 # domains_ttl <product> <root> <dir> — the ttl as n-triples and the Product list, into <dir>
 domains_ttl() {
   local ttl="$2/designing/data/domain-instances.ttl"
   [ -f "$ttl" ] || return 5
-  riot --output=ntriples "$ttl" > "$3/all.nt" 2>/dev/null || { echo "riot cannot read $ttl"; return 1; }
+  [ -n "$RIOT" ] && [ -x "$RIOT" ] || { echo "riot not found (PATH=$PATH; set CRAWL_PRODUCTS_RIOT)"; return 6; }
+  local err; err=$("$RIOT" --output=ntriples "$ttl" 2>&1 > "$3/all.nt") || { echo "riot cannot read $ttl: $(printf '%s' "$err" | head -1)"; return 1; }
   printf '%s' "$body" > "$3/products.json"
 }
 
@@ -105,13 +113,14 @@ domains_load() {
   out=$(mktemp -d)
   domains_ttl "$n" "$2" "$out"; rc=$?
   if [ "$rc" = 5 ]; then echo "crawl-products: $n — no designing/data/domain-instances.ttl, no domain rows"; rm -rf "$out"; return 0; fi
+  if [ "$rc" = 6 ]; then echo "crawl-products: $n — domain rows REFUSED: riot not found, the ttl was never read"; rm -rf "$out"; return 1; fi
   if [ "$rc" != 0 ]; then echo "crawl-products: $n — domain rows REFUSED: riot cannot read the ttl"; rm -rf "$out"; return 1; fi
   plan=$(python3 "$PLAN" check "$n" "$out"); rc=$?
   rm -rf "$out"
   if [ "$rc" != 0 ]; then echo "crawl-products: $n — domain rows REFUSED: ${plan:-the ttl or the Product list is unreadable}"; return 1; fi
   while IFS=$'\t' read -r owner count; do
     [ -n "$owner" ] || continue
-    task_exists "crawl-product-domains-$owner" || missing="$missing crawl-product-domains-$owner"
+    task_exists "chorus-crawl-product-domains-$owner" || missing="$missing chorus-crawl-product-domains-$owner"
   done <<<"$plan"
   if [ -n "$missing" ]; then
     echo "crawl-products: $n — domain rows REFUSED: no runner task to write as the owner:$missing (never written as kade)"
@@ -158,6 +167,7 @@ domain_rows_write() {
   out=$(mktemp -d)
   domains_ttl "$n" "$2" "$out"; rc=$?
   if [ "$rc" = 5 ]; then echo "crawl-products: $n — no designing/data/domain-instances.ttl, no domain rows"; rm -rf "$out"; return 0; fi
+  [ "$rc" = 6 ] && { echo "crawl-products: $n — REFUSED: riot not found, the ttl was never read, nothing written" >&2; rm -rf "$out"; return 1; }
   [ "$rc" = 0 ] || { echo "crawl-products: $n — REFUSED: riot cannot read the ttl, nothing written" >&2; rm -rf "$out"; return 1; }
   door served > "$out/served.json" || { echo "crawl-products: $n — REFUSED: the door's Domain fields are unreadable, nothing written" >&2; rm -rf "$out"; return 1; }
   rows=$(python3 "$PLAN" rows "$n" "$out" "$owner" "$out/served.json"); rc=$?
@@ -184,7 +194,13 @@ product_files_write() {
   out=$(mktemp -d)
   printf '%s' "$body" > "$out/products.json"
   # the endpoint plan maps a surface's class to its domain from the product's own ttl
-  [ -f "$root/designing/data/domain-instances.ttl" ] && riot --output=ntriples "$root/designing/data/domain-instances.ttl" > "$out/all.nt" 2>/dev/null
+  # the same riot rule as the domain rows: a missing riot, or a ttl it refuses, is said by name and
+  # refuses the write, never an empty class map that silently drops every surface (Wren 12-12 15:26)
+  if [ -f "$root/designing/data/domain-instances.ttl" ]; then
+    [ -n "$RIOT" ] && [ -x "$RIOT" ] || { echo "crawl-products: $n — $what REFUSED: riot not found, the ttl was never read, nothing written" >&2; rm -rf "$out"; return 1; }
+    local err; err=$("$RIOT" --output=ntriples "$root/designing/data/domain-instances.ttl" 2>&1 > "$out/all.nt") \
+      || { echo "crawl-products: $n — $what REFUSED: riot cannot read the ttl: $(printf '%s' "$err" | head -1), nothing written" >&2; rm -rf "$out"; return 1; }
+  fi
   plan=$(python3 "$PLAN" "$mode" "$n" "$out" "$root"); rc=$?
   rm -rf "$out"
   [ "$rc" = 0 ] || { echo "crawl-products: $n — $what REFUSED: $plan, nothing written" >&2; return 1; }
@@ -218,7 +234,7 @@ task_exists() {
 
 task_as() {
   if [ -n "${CRAWL_PRODUCTS_TASK:-}" ]; then "$CRAWL_PRODUCTS_TASK" "$1" "$2"; return; fi
-  "$HOME_DIR/platform/scripts/chorus-mcp-call.sh" kade "crawl-product-domains-$1" \
+  "$HOME_DIR/platform/scripts/chorus-mcp-call.sh" kade "chorus-crawl-product-domains-$1" \
     "$(python3 -c 'import json,sys;print(json.dumps({"product":sys.argv[1]}))' "$2")"
 }
 
