@@ -16,6 +16,8 @@ use chorus_crawl::*;
 use std::collections::HashMap;
 use std::process::Command;
 
+mod product_scope; // #5117 — a product's file takes only its product's domains
+
 fn sh(cmd: &str, args: &[&str], cwd: &str) -> Result<String, String> {
     let out = Command::new(cmd)
         .args(args)
@@ -3040,6 +3042,24 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // #5117 (Wren 12-11 20:42) — on a product's crawl the rules choose only from the product's
+    // own domains, never Chorus's (wine-diary's index.html was tagged `search`). Unreadable
+    // Product rows refuse the run, never fall back to the whole list.
+    let valid_domains: Vec<String> = match product_scope::crawl_domains(
+        &valid_domains,
+        foreign,
+        if foreign {
+            curl(&api, "GET", "/products?limit=1000", None, None).map(|b| cases::product_domains(&b, &home_repo))
+        } else {
+            Ok(Vec::new())
+        },
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("chorus-crawl: {e} — refusing to tag a product's files against Chorus's domain list");
+            std::process::exit(2);
+        }
+    };
     // rule 5: a card's labels name a real Domain. Today the board carries
     // sequence/subproduct labels (athena, werk, borg), not Domain rows, so this
     // answers None for every card; the rule is wired and inert until a label does.
@@ -3287,6 +3307,7 @@ fn main() {
             &parsed.no_case_buckets,
             &parsed.no_case,
             &parsed.tags,
+            if foreign { Some(home_repo.as_str()) } else { None },
         );
         std::process::exit(if clean { 0 } else { 1 });
     }
@@ -3968,6 +3989,7 @@ fn main() {
                     &parsed.no_case_buckets,
                     &parsed.no_case,
                     &parsed.tags,
+                    if foreign { Some(home_repo.as_str()) } else { None },
                 );
             }
             (Err(e), _) | (_, Err(e)) => println!(
@@ -4129,6 +4151,7 @@ fn print_graph_vs_project(
     no_case_buckets: &[&str],
     no_case: &[String],
     tags: &domain::TagCounts,
+    product_repo: Option<&str>,
 ) -> bool {
     let drift = reconcile(disk, graph);
     println!("chorus-crawl: {}", drift.report());
@@ -4166,6 +4189,17 @@ fn print_graph_vs_project(
                 .filter(|v| !v.is_empty())
                 .collect()
         });
+        // #5117 — a product's test must name one of its product's own domains, never Chorus's:
+        // on a product crawl the list it is checked against is the product's (same rule as the files pass).
+        let valid: Option<Vec<String>> = match (valid, product_repo) {
+            (Some(all), Some(repo)) => product_scope::crawl_domains(
+                &all,
+                true,
+                curl(api, "GET", "/products?limit=1000", None, None).map(|b| cases::product_domains(&b, repo)),
+            )
+            .ok(),
+            (v, _) => v,
+        };
         let (n, all_missing, unknown) = domain::undeclared_tests(test_files, &read, valid.as_deref().unwrap_or(&[]));
         // #4538 — a test with no runner is not a missing header: it is named,
         // one line per file, UNMEASURED until #4537 gives it a runner

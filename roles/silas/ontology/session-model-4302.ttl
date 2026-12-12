@@ -749,11 +749,31 @@ chorus:ADR a owl:Class ;
 chorus:ADRShape a sh:NodeShape ;
     sh:targetClass chorus:ADR ; sh:node chorus:CoreShape ;
     chorus:instancesGraph "urn:chorus:domains:decisions" ;
-    sh:property chorus:ADRShape-label , chorus:ADRShape-comment , chorus:ADRShape-ownedBy , chorus:ADRShape-filePath .
+    sh:property chorus:ADRShape-label , chorus:ADRShape-comment , chorus:ADRShape-ownedBy , chorus:ADRShape-filePath ,
+                chorus:ADRShape-hasDomain , chorus:ADRShape-inRepository ;
+    sh:sparql chorus:ProductAdrNamesItsRepo .
 chorus:ADRShape-label a sh:PropertyShape ; sh:path rdfs:label ; sh:minCount 1 .
+# #5117 — the domains a decision shapes, from its file's @domain line (every one it names).
+# The Decisions fold already joins ADR rows on hasDomain; the shape never served it, so no
+# ADR reached any domain's page (measured 12-11 20:31: 0 of 8 carried one).
+chorus:ADRShape-hasDomain a sh:PropertyShape ;
+    sh:path chorus:hasDomain ; sh:minCount 0 ; sh:class chorus:Domain .
+# #5117 (Silas 12-11 20:35) — a docs/adr path does not say which repo; the row does. A product's
+# ADR names its Repository; Chorus's own (roles/<role>/adr) carry none.
+chorus:ADRShape-inRepository a sh:PropertyShape ;
+    sh:path chorus:inRepository ; sh:maxCount 1 ; sh:class chorus:Repository .
+chorus:ProductAdrNamesItsRepo a sh:SPARQLConstraint ;
+    sh:message "an ADR filed under docs/adr is a product repo's: it names that repo (chorus:inRepository). #5117" ;
+    sh:select """
+        SELECT $this WHERE {
+          $this <https://jeffbridwell.com/chorus#filePath> ?p .
+          FILTER (STRSTARTS(STR(?p), "docs/adr/"))
+          FILTER NOT EXISTS { $this <https://jeffbridwell.com/chorus#inRepository> ?r }
+        }""" .
 chorus:ADRShape-comment a sh:PropertyShape ; sh:path chorus:comment ; sh:maxCount 1 ; sh:datatype xsd:string .
 chorus:ADRShape-ownedBy a sh:PropertyShape ;
     sh:path chorus:ownedBy ; sh:minCount 1 ; sh:maxCount 1 ; sh:class chorus:Principal .
 chorus:ADRShape-filePath a sh:PropertyShape ;
     sh:path chorus:filePath ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
-    sh:pattern "^roles/[a-z]+/adr/ADR-[0-9]{3}.*[.]md$" .
+    # #5117 — or a product repo's own record, docs/adr/NNNN-*.md (the wine diary's 13)
+    sh:pattern "^(roles/[a-z]+/adr/ADR-[0-9]{3}.*|docs/adr/[0-9]{4}-[a-z0-9-]+)[.]md$" .
