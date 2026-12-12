@@ -51,7 +51,7 @@ field() { write_of "$1" | python3 -c 'import json,sys;print(json.dumps(json.load
   [ "$(field wine-diary-0001-one-diary label)" = '"ADR-0001: a decision"' ]
   [ "$(field wine-diary-0001-one-diary filePath)" = '"docs/adr/0001-one-diary.md"' ]
   # edges are local names: the door's create refuses a full IRI (#5119)
-  [ "$(field wine-diary-0001-one-diary inRepository)" = '"repository-wine-diary"' ]
+  [ "$(field wine-diary-0001-one-diary inRepository)" = '"wine-diary"' ]   # the mint adds repository- (#5118)
   [ "$(field wine-diary-0001-one-diary hasDomain)" = '"wine-diary-a"' ]
 }
 

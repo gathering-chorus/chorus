@@ -46,8 +46,8 @@ field() { grep "^code/pages athena-add $1 " "$W/writes" | sed "s/^code\/pages at
   [ "$(field wine-diary-page-index route)" = '"/"' ]
   [ "$(field wine-diary-page-index label)" = '"Wine Diary"' ]
   [ "$(field wine-diary-page-index filePath)" = '"web/index.html"' ]
-  [ "$(field wine-diary-page-index inRepository)" = '"repository-wine-diary"' ]   # local name (#5119)
-  [ "$(field wine-diary-page-index hasKind)" = '"code-kind-code"' ]
+  [ "$(field wine-diary-page-index inRepository)" = '"wine-diary"' ]   # local name (#5119), mint adds repository- (#5118)
+  [ "$(field wine-diary-page-index hasKind)" = '"code"' ]              # mint adds code-kind- (#5118)
   [ "$(field wine-diary-page-index hasDomain)" = null ]   # no line: no domain (null), never guessed
 }
 
