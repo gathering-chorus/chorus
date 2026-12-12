@@ -133,6 +133,7 @@ domains_write() {
   domain_rows_write "$@" || rc=1
   adrs_write "$@" || rc=1
   pages_write "$@" || rc=1
+  endpoints_write "$@" || rc=1
   return "$rc"
 }
 
@@ -174,6 +175,7 @@ domain_rows_write() {
 # rows are never touched.
 adrs_write() { product_files_write adrs "ADR rows" decisions/adrs docs/adr/ "$@"; }
 pages_write() { product_files_write pages "page rows" code/pages web/ "$@"; }
+endpoints_write() { product_files_write endpoints "endpoint rows" code/endpoints api/surfaces/ "$@"; }
 
 # product_files_write <plan mode> <what> <domain/class> <path prefix> <product> <root> <owner>
 product_files_write() {
@@ -181,6 +183,8 @@ product_files_write() {
   export DOOR_CLASS="$cls"
   out=$(mktemp -d)
   printf '%s' "$body" > "$out/products.json"
+  # the endpoint plan maps a surface's class to its domain from the product's own ttl
+  [ -f "$root/designing/data/domain-instances.ttl" ] && riot --output=ntriples "$root/designing/data/domain-instances.ttl" > "$out/all.nt" 2>/dev/null
   plan=$(python3 "$PLAN" "$mode" "$n" "$out" "$root"); rc=$?
   rm -rf "$out"
   [ "$rc" = 0 ] || { echo "crawl-products: $n — $what REFUSED: $plan, nothing written" >&2; return 1; }

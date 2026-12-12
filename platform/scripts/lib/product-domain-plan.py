@@ -179,6 +179,49 @@ def page_rows(product, root, rows):
     return owner, repo, out, refused
 
 
+SLUG = re.compile(r"[^a-z0-9]+")
+METHODS = ("get", "put", "post", "delete", "patch", "head", "options")
+
+
+def endpoint_rows(product, root, rows, triples):
+    """#5117 AC3 (API Contract) — one Endpoint row per path x method in <root>/api/surfaces/
+    <Class>.openapi.json, hasDomain the product domain whose ttl definesVocabulary names that
+    class (the graph does not hold it yet: the door card). The id is <product>-ep-<method>-<path
+    slug>, stable when the file is reordered (Silas 12-11 21:28). A surface whose class no product
+    domain defines is REFUSED by name, nothing written for it."""
+    listed, owner, repo = product_facts(product, rows)
+    by_class = {}
+    for s, p, o in triples:
+        if p == NS + "definesVocabulary" and o[0] == "iri" and s.startswith(NS):
+            d = s[len(NS):]
+            if d in listed:
+                by_class.setdefault(re.sub(r"^.*[#/]", "", o[1]), d)
+    surfaces = os.path.join(root, "api", "surfaces")
+    out, refused, seen = [], [], {}
+    for f in sorted(os.listdir(surfaces)) if os.path.isdir(surfaces) else []:
+        if not f.endswith(".openapi.json"):
+            continue
+        cls = f[: -len(".openapi.json")]
+        dom = by_class.get(cls)
+        if not dom:
+            refused.append("api/surfaces/%s: class %s is in no %s domain" % (f, cls, product))
+            continue
+        doc = json.load(open(os.path.join(surfaces, f), encoding="utf-8"))
+        for path, ops in sorted((doc.get("paths") or {}).items()):
+            for m in sorted(k for k in (ops or {}) if k in METHODS):
+                eid = "%s-ep-%s-%s" % (product, m, SLUG.sub("-", path.lower()).strip("-"))
+                if eid in seen:
+                    # two paths that slug alike, in one surface or two: name both, never guess
+                    refused.append("%s %s (api/surfaces/%s): its id %s is taken by %s" % (m.upper(), path, f, eid, seen[eid]))
+                    continue
+                seen[eid] = "%s %s in api/surfaces/%s" % (m.upper(), path, f)
+                out.append({"id": eid, "skipped": [], "fields": {
+                    "label": "%s %s" % (m.upper(), path), "filePath": "api/surfaces/" + f,
+                    "routePath": path, "httpMethod": m.upper(), "hasKind": NS + "code-kind-code",
+                    "inRepository": NS + repo, "hasDomain": NS + dom}})
+    return owner, repo, out, refused
+
+
 def adr_rows(product, root, rows):
     """#5117 AC2 — one ADR row per <root>/docs/adr/NNNN-*.md, id <product>-<stem> (never
     colliding with Chorus's adr-NNN), label its first heading, hasDomain EVERY domain its
@@ -203,10 +246,18 @@ def adr_rows(product, root, rows):
 
 def main():
     mode, product, out = sys.argv[1], sys.argv[2], sys.argv[3]
-    if mode == "pages":
-        # pages <product> <dir> <root>: owner and repo, then one JSON line per page; a refusal exits 4
+    if mode in ("endpoints", "pages"):
+        # <mode> <product> <dir> <root>: <dir>/products.json (and all.nt for endpoints); the owner and
+        # repo, then one JSON line per row; any refusal exits 4 and nothing is written
+        root = sys.argv[4]
         try:
-            owner, repo, pages, refused = page_rows(product, sys.argv[4], json.load(open(os.path.join(out, "products.json")))["data"])
+            rows = json.load(open(os.path.join(out, "products.json")))["data"]
+            if mode == "pages":
+                owner, repo, found, refused = page_rows(product, root, rows)
+            else:
+                # no surfaces: nothing to map, and a product with no ttl is not refused for it
+                has = os.path.isdir(os.path.join(root, "api", "surfaces"))
+                owner, repo, found, refused = endpoint_rows(product, root, rows, load(product, out)[0] if has else [])
         except Exception as e:
             print("unreadable: %s" % e)
             return 2
@@ -214,7 +265,7 @@ def main():
             print("; ".join(refused))
             return 4
         print("%s\t%s" % (owner, repo))
-        for a in pages:
+        for a in found:
             print(json.dumps(a, sort_keys=True))
         return 0
     if mode == "adrs":

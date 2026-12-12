@@ -43,6 +43,21 @@ async function renderFacetTables(el, fid, opts) {
     if (!r.ok) return { _failed: 'HTTP ' + r.status };
     const disc = await r.json();
     const mine = (disc.primitives || []).filter(p => p.openapi && String(p.collection || '').split('/')[2] === dname);
+    // #5117 — a product's domain has no collection on the Chorus door: its API Contract is the
+    // Endpoint rows the product crawl wrote from its own api/surfaces/<Class>.openapi.json, one
+    // group per surface file, read from the graph like UI Pages and Code (never the door's list)
+    if (!mine.length) {
+      const e = await fetch(OWL + '/code/endpoints' + forDomain).then(x => x.ok ? x.json() : null).catch(() => null);
+      const rows = ((e && (e.data || e.items)) || []).filter(onDomain);
+      if (rows.length) {
+        const byFile = {};
+        for (const r of rows) {
+          const doc = (byFile[r.filePath] = byFile[r.filePath] || { paths: {} });
+          (doc.paths[r.routePath] = doc.paths[r.routePath] || {})[String(r.httpMethod || '').toLowerCase()] = {};
+        }
+        return { _api: Object.entries(byFile).map(([file, doc]) => ({ href: null, docHref: null, at: file, doc })) };
+      }
+    }
     const docs = await Promise.all(mine.map(p => fetch(OWL + p.openapi)
       .then(d => d.ok ? d.json() : { _failed: 'HTTP ' + d.status }).catch(e => ({ _failed: e && e.message || 'no answer' }))
       // #5042 (Jeff 16:26: "giving me a link to json is crap") — the link opens the document drawn as a
@@ -77,7 +92,10 @@ async function renderFacetTables(el, fid, opts) {
     // like clearing v2 does"); cardHref knows where Clearing v2 is from here. The link is HERE
     // only: Releases names the same cards, and one piece of data has one link on this page
     // (his rule of 10:40, held by the links suite). Releases shows the number as "#5033", unlinked.
-    { t: 'Cards', u: DOM + dname + '/cards', k: 'cards', cols: ['id', 'title', 'owner', 'status', 'priority'], link: { id: v => cardHref(v) } },
+    // #5117 — a product's domain also lists the product's cards that name none of its domains; the
+    // row says so, so a bottles count is never read as bottles-only (Wren 12-11 20:55)
+    { t: 'Cards', u: DOM + dname + '/cards', k: 'cards', cols: ['id', 'title', 'owner', 'status', 'priority'], link: { id: v => cardHref(v) },
+      prep: r => r.productWide ? { ...r, title: 'product-wide · ' + r.title } : r },
     // #5044 — each row counts what the fold beside it lists; `dname`, like Cards: any domain's name is asked
     // (its step names are one short word each: one line; and the table is `fit`: it takes the fold's
     // width and the summary wraps inside it. Wider than the fold, the summary ran off the right
@@ -155,7 +173,7 @@ async function renderFacetTables(el, fid, opts) {
       for (const d of docs) for (const [route, ops] of Object.entries((d.doc && d.doc.paths) || {}))
         for (const m of Object.keys(ops || {})) rows.push({ httpMethod: m.toUpperCase(), routePath: route });
       count = rows.length;
-      const links = docs.map(d => `<div style="margin-bottom:6px"><span class="lbl">OpenAPI</span> <a class="edge" data-openapi="${esc(d.docHref)}" href="${esc(d.href)}">${esc(d.at)}</a>${d.doc && d.doc._failed ? ` <span class="bad">could not read: ${esc(d.doc._failed)}</span>` : ''}</div>`).join('');
+      const links = docs.map(d => `<div style="margin-bottom:6px"><span class="lbl">OpenAPI</span> ${d.href ? `<a class="edge" data-openapi="${esc(d.docHref)}" href="${esc(d.href)}">${esc(d.at)}</a>` : `<span class="chip">${esc(d.at)}</span>`}${d.doc && d.doc._failed ? ` <span class="bad">could not read: ${esc(d.doc._failed)}</span>` : ''}</div>`).join('');
       inner = docs.length ? links + (count ? table(rows, f.cols) : '<div class="empty">the document names no routes</div>')
         : '<div class="empty">no OpenAPI document for this domain</div>';
     } else if (f.k === '_deps') {

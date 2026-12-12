@@ -1472,9 +1472,12 @@ const domainFacetDeps = () => ({
 });
 
 // #5021 — the Cards fold: the board's cards labelled domain:<name>, for any domain
-import { fetchDomainCards } from './handlers/domain-cards';
-app.get('/api/chorus/domain/:name/cards', (req: Request, res: Response) => {
-  const r = fetchDomainCards(getBoardCards, req.params.name);
+// #5117 — a product's domain also gets the product's cards that name none of its domains; the
+// product comes from the door's Product rows (read once a minute); an unreadable door leaves the #5021 answer
+import { fetchDomainCards, productOfDomain, productRows } from './handlers/domain-cards';
+app.get('/api/chorus/domain/:name/cards', async (req: Request, res: Response) => {
+  const products = await productRows(() => owlDoorRead('/v1/products/products?limit=200'));
+  const r = fetchDomainCards(getBoardCards, req.params.name, productOfDomain(products, req.params.name));
   res.status(r.status).json(r.body);
 });
 
