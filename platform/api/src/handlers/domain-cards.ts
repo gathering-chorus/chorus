@@ -65,15 +65,21 @@ export function fetchDomainCards(
  * other than Chorus's own. Chorus's sub-products (athena, werk...) name no repository, so their
  * domains get null and keep the #5021 shape.
  */
+const localName = (x: unknown) => String(x).replace(/^.*[#/:]/, '');
+
+/** A Product row as a DomainProduct, or null for one on Chorus's own repo (or none). */
+function foreignProduct(r: Record<string, unknown>): DomainProduct | null {
+  const repo = r.inRepository ? localName(r.inRepository) : '';
+  if (!repo || repo === 'repository-chorus') return null;
+  const hd = r.hasDomain;
+  return { name: String(r.name), domains: (Array.isArray(hd) ? hd : hd ? [hd] : []).map(localName) };
+}
+
 export function productOfDomain(rows: unknown, name: string): DomainProduct | null {
   const data = (rows as { data?: unknown } | null)?.data;
-  const local = (x: unknown) => String(x).replace(/^.*[#/:]/, '');
   for (const r of Array.isArray(data) ? (data as Array<Record<string, unknown>>) : []) {
-    const repo = r.inRepository ? local(r.inRepository) : '';
-    if (!repo || repo === 'repository-chorus') continue;
-    const hd = r.hasDomain;
-    const domains = (Array.isArray(hd) ? hd : hd ? [hd] : []).map(local);
-    if (domains.includes(name)) return { name: String(r.name), domains };
+    const p = foreignProduct(r);
+    if (p && p.domains.includes(name)) return p;
   }
   return null;
 }

@@ -173,7 +173,7 @@ async function renderFacetTables(el, fid, opts) {
       for (const d of docs) for (const [route, ops] of Object.entries((d.doc && d.doc.paths) || {}))
         for (const m of Object.keys(ops || {})) rows.push({ httpMethod: m.toUpperCase(), routePath: route });
       count = rows.length;
-      const links = docs.map(d => `<div style="margin-bottom:6px"><span class="lbl">OpenAPI</span> ${d.href ? `<a class="edge" data-openapi="${esc(d.docHref)}" href="${esc(d.href)}">${esc(d.at)}</a>` : `<span class="chip">${esc(d.at)}</span>`}${d.doc && d.doc._failed ? ` <span class="bad">could not read: ${esc(d.doc._failed)}</span>` : ''}</div>`).join('');
+      const links = docs.map(d => `<div style="margin-bottom:6px"><span class="lbl">OpenAPI</span> ${d.href ? `<a class="edge" data-openapi="${esc(d.docHref)}" href="${esc(d.href)}">` : '<span class="chip">'}${esc(d.at)}${d.href ? '</a>' : '</span>'}${d.doc && d.doc._failed ? ` <span class="bad">could not read: ${esc(d.doc._failed)}</span>` : ''}</div>`).join('');
       inner = docs.length ? links + (count ? table(rows, f.cols) : '<div class="empty">the document names no routes</div>')
         : '<div class="empty">no OpenAPI document for this domain</div>';
     } else if (f.k === '_deps') {
