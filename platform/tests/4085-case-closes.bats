@@ -2,6 +2,7 @@
 # @test-type: integration — drives platform/scripts/alert-case against a fake door; never reaches a live door.
 # @domain: alerts
 # @card: #4085
+# Shared setup, named so a change to it runs this suite: platform/tests/4085-alert-fake-door.bash
 #
 # #4085 AC6 — a case closes when its rule clears. The real door keeps caseOf as an edge
 # to the Alert row and reads it back as alert-<alert> (measured 12-12 07:48: 54,303 open,

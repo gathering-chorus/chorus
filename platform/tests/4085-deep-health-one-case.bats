@@ -3,6 +3,7 @@
 # its cases through the real alert-case against a fake door; no live host, no live door.
 # @domain: alerts
 # @card: #4085
+# Shared setup, named so a change to it runs this suite: platform/tests/4085-alert-fake-door.bash
 #
 # #4085 AC7 — deep-health opens a case only when its rule has none open. Measured 12-12
 # 07:48: 54,303 open cases, about one a second, because alert-case looked a case up by the
