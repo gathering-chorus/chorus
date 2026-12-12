@@ -2583,6 +2583,22 @@ pub struct LogFile {
     pub size: u64,
     /// mtime, seconds since the epoch
     pub written_secs: u64,
+    /// #5117 reopen AC3 — true when the crawler could stat the file. A product's
+    /// log owned by another account can refuse the stat (PermissionDenied): it is
+    /// present, so it keeps its row, but its size and last write are unknown.
+    pub observable: bool,
+}
+
+/// #5117 reopen AC3 (Wren 12-12 15:34) — is a row's log on this box, from the
+/// stat of its path. A file is present; a stat the OS refused (PermissionDenied)
+/// is present too — the file is there, the crawler just cannot read it, and a
+/// row must never be deleted for that. Any other failure (NotFound, …) is gone.
+pub fn log_on_box(stat: Result<bool, std::io::ErrorKind>) -> bool {
+    match stat {
+        Ok(is_file) => is_file,
+        Err(std::io::ErrorKind::PermissionDenied) => true,
+        Err(_) => false,
+    }
 }
 
 /// #4222 — the domain a log belongs to, read from the job that writes it and
@@ -2714,6 +2730,8 @@ pub struct LogRow {
     pub launchd_label: String,
     pub size: u64,
     pub written_secs: u64,
+    /// #5117 reopen AC3 — copied from `LogFile::observable`.
+    pub observable: bool,
 }
 
 impl LogRow {
@@ -2723,9 +2741,15 @@ impl LogRow {
             launchd_label: f.launchd_label.clone().unwrap_or_else(|| UNMANAGED.to_string()),
             size: f.size,
             written_secs: f.written_secs,
+            observable: f.observable,
         }
     }
+    /// #5117 reopen AC3 — a log the crawler could not stat is "unobservable"
+    /// (the LogSource shape allows it), never judged silent by a write time of 0.
     pub fn status_at(&self, observed_secs: u64) -> &'static str {
+        if !self.observable {
+            return "unobservable";
+        }
         if observed_secs.saturating_sub(self.written_secs) > SILENT_AFTER_SECS {
             "silent"
         } else {
@@ -2734,18 +2758,23 @@ impl LogRow {
     }
     /// The fields the crawler asserts. `machine` is the bare onMachine value;
     /// the door's own prefix is learned on the first refusal (PrefixMemory).
+    /// #5117 reopen AC3 — an unobservable log asserts no lastWrittenAt and no
+    /// sizeBytes (both optional in the shape): the crawler does not know them.
     pub fn owned_fields(&self, machine: &str, observed_secs: u64) -> Vec<(String, String)> {
         let base = self.path.rsplit('/').next().unwrap_or(&self.path);
-        vec![
+        let mut out = vec![
             ("label".to_string(), format!("{base} ({machine})")),
             ("logPath".to_string(), self.path.clone()),
             ("launchdLabel".to_string(), self.launchd_label.clone()),
             ("logStatus".to_string(), self.status_at(observed_secs).to_string()),
             ("lastObserved".to_string(), iso_from_secs(observed_secs)),
-            ("lastWrittenAt".to_string(), iso_from_secs(self.written_secs)),
-            ("sizeBytes".to_string(), self.size.to_string()),
-            ("onMachine".to_string(), machine.to_string()),
-        ]
+        ];
+        if self.observable {
+            out.push(("lastWrittenAt".to_string(), iso_from_secs(self.written_secs)));
+            out.push(("sizeBytes".to_string(), self.size.to_string()));
+        }
+        out.push(("onMachine".to_string(), machine.to_string()));
+        out
     }
 }
 
@@ -2929,6 +2958,7 @@ mod logs_4199 {
             launchd_label: label.map(|s| s.to_string()),
             size: 10,
             written_secs: written,
+            observable: true, // #5117 reopen AC3
         }
     }
     fn row(name: &str, path: &str) -> LogInGraph {

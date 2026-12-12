@@ -795,7 +795,23 @@ fn existing_case_rows(api: &str, token: &str) -> Result<Vec<CaseInGraph>, String
 fn box_log_files(root: &str, mapped: &[String]) -> Vec<LogFile> {
     let mut out: Vec<LogFile> = Vec::new();
     let mut push = |path: String, label: Option<String>| {
-        let Ok(md) = std::fs::metadata(&path) else { return };
+        // #5117 reopen AC3 (Wren 12-12 15:34) — a log the OS will not let the
+        // crawler stat (a product daemon's, owned by another account) is still a
+        // log the box writes: it is walked as unobservable, never silently skipped.
+        let md = match std::fs::metadata(&path) {
+            Ok(md) => md,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                if let Some(f) = out.iter_mut().find(|f| f.path == path) {
+                    if f.launchd_label.is_none() {
+                        f.launchd_label = label;
+                    }
+                    return;
+                }
+                out.push(LogFile { path, launchd_label: label, size: 0, written_secs: 0, observable: false });
+                return;
+            }
+            Err(_) => return,
+        };
         if !md.is_file() {
             return;
         }
@@ -816,6 +832,7 @@ fn box_log_files(root: &str, mapped: &[String]) -> Vec<LogFile> {
             launchd_label: label,
             size: md.len(),
             written_secs: written,
+            observable: true, // #5117 reopen AC3
         });
     };
     if let Ok(rd) = std::fs::read_dir(format!("{root}/platform/launchd")) {
@@ -3256,7 +3273,8 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let on_box = |p: &str| std::path::Path::new(p).is_file();
+    // #5117 reopen AC3 — a log the OS refused to stat is present, never deleted
+    let on_box = |p: &str| log_on_box(std::fs::metadata(p).map(|m| m.is_file()).map_err(|e| e.kind()));
     let mut log_actions = plan_logs(&log_files, &log_graph, scope_was_full_walk(&scope), &on_box);
     // #4185 — a row whose only change is the crawl's clock is left alone.
     let log_observed = now_secs();

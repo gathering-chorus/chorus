@@ -9,7 +9,8 @@
 //! (a dropped domain is a change, never "unchanged"); a mapped domain the model
 //! lacks is dropped, never invented.
 
-use chorus_crawl::{log_domains, product_unit_rows, settle_log_replaces, LogAction, LogFile, LogInGraph, LogRow};
+use chorus_crawl::{log_domains, log_on_box, plan_logs, product_unit_rows, settle_log_replaces, LogAction, LogFile, LogInGraph, LogRow};
+use std::io::ErrorKind;
 
 const LABEL: &str = "com.wine-diary.api";
 const LOG: &str = "/Users/wine-diary/logs/api.log";
@@ -40,7 +41,7 @@ fn a_mapped_label_gives_the_log_all_five_domains_5117() {
 
 #[test]
 fn negative_proof_a_graph_row_missing_one_domain_is_rewritten_and_all_five_is_unchanged_5117() {
-    let row = LogRow::from_file(&LogFile { path: LOG.into(), launchd_label: Some(LABEL.into()), size: 10, written_secs: 100 });
+    let row = LogRow::from_file(&LogFile { path: LOG.into(), launchd_label: Some(LABEL.into()), size: 10, written_secs: 100, observable: true });
     let doms = domains();
     let map = mapping();
     let domain_of = |r: &LogRow| log_domains(&r.launchd_label, &r.path, &doms, &[], &map);
@@ -94,4 +95,52 @@ fn negative_proof_a_chorus_unit_row_is_dropped_and_its_log_keeps_its_domain_5117
     assert_eq!(kept, vec![(LABEL.to_string(), five())]);
     assert_eq!(log_domains("com.chorus.werk-sweep", "/x/werk-sweep.log", &domains(), &[], &kept), s(&["cicd"]));
     assert_eq!(log_domains(LABEL, LOG, &domains(), &[], &kept), five());
+}
+
+// ── #5117 reopen AC3 (Wren 12-12 15:34) — the Wine Diary log is owned by another
+// macOS account; the crawler may be refused its stat. Refused is not gone.
+
+fn diary_row() -> Vec<LogInGraph> {
+    vec![LogInGraph { name: "log-wd".into(), path: LOG.into(), fields: vec![] }]
+}
+
+fn deletes(plan: &[LogAction]) -> usize {
+    plan.iter().filter(|a| matches!(a, LogAction::Delete { path, .. } if path == LOG)).count()
+}
+
+#[test]
+fn an_unreadable_product_log_is_unobservable_with_no_size_or_write_time_5117() {
+    let row = LogRow::from_file(&LogFile { path: LOG.into(), launchd_label: Some(LABEL.into()), size: 0, written_secs: 0, observable: false });
+    assert_eq!(row.status_at(1_000_000_000), "unobservable");
+    let f = row.owned_fields("library", 1_000_000_000);
+    assert!(!f.iter().any(|(k, _)| k == "lastWrittenAt" || k == "sizeBytes"), "{f:?}");
+    for k in ["label", "logPath", "launchdLabel", "logStatus", "lastObserved", "onMachine"] {
+        assert!(f.iter().any(|(fk, _)| fk == k), "{k} missing: {f:?}");
+    }
+    assert!(f.contains(&("logStatus".to_string(), "unobservable".to_string())));
+    // control: the same file, observable, carries both and is judged by its write time
+    let seen = LogRow::from_file(&LogFile { path: LOG.into(), launchd_label: Some(LABEL.into()), size: 10, written_secs: 100, observable: true });
+    assert_eq!(seen.status_at(1_000_000_000), "silent");
+    let f = seen.owned_fields("library", 1_000_000_000);
+    assert!(f.iter().any(|(k, _)| k == "lastWrittenAt") && f.iter().any(|(k, _)| k == "sizeBytes"), "{f:?}");
+}
+
+#[test]
+fn negative_proof_a_permission_denied_log_is_never_deleted_5117() {
+    let denied = |_: &str| log_on_box(Err(ErrorKind::PermissionDenied));
+    let plan = plan_logs(&[], &diary_row(), true, &denied);
+    assert_eq!(deletes(&plan), 0, "a log the OS refused to stat must not be deleted: {plan:?}");
+    // the proof can go red: the same row, its file truly gone, IS deleted
+    let gone = |_: &str| log_on_box(Err(ErrorKind::NotFound));
+    let plan = plan_logs(&[], &diary_row(), true, &gone);
+    assert_eq!(deletes(&plan), 1, "control: a missing file's row is deleted: {plan:?}");
+}
+
+#[test]
+fn negative_proof_with_the_mapping_unread_the_diary_row_is_kept_not_deleted_5117() {
+    // the mapping read failed, so the product daemon was not walked: no files
+    let present = |_: &str| log_on_box(Ok(true));
+    let plan = plan_logs(&[], &diary_row(), true, &present);
+    assert_eq!(deletes(&plan), 0, "{plan:?}");
+    assert!(!plan.iter().any(|a| matches!(a, LogAction::Replace { name, .. } if name == "log-wd")), "{plan:?}");
 }
