@@ -1,3 +1,4 @@
+# @test-type: helper — sourced by the #4085 alert-case tests (4085-case-closes.bats, 4085-deep-health-one-case.bats)
 # @domain: alerts
 # @card: #4085
 # A fake model door for alert-case: like the real one, it keeps caseOf as an edge and
