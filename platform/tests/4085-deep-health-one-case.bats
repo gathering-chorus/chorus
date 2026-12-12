@@ -159,3 +159,41 @@ r={x["name"]:x for x in json.load(open(sys.argv[1]))}
 assert not r["a-02"].get("caseCause","").startswith("duplicate"), r["a-02"]
 assert r["a-00"]["caseCause"]=="duplicate of a-02", r["a-00"]' "$T/rows.json"
 }
+
+# the shipped healthy-path block (no failures this run), read from deep-health.sh and run alone
+# under its own set -euo pipefail, then a marker: the block must end 0 (code review, #4085 run 8)
+healthy_block() { python3 - "$1" <<'PY'
+import sys
+t=open(sys.argv[1]).read()
+s=t.index('if [ ${#FAILURES[@]} -eq 0 ]; then'); e=t.index('if [ "$STATUS" = "healthy" ]; then', s)
+print(t[s:e])
+PY
+}
+run_healthy() {  # $1 = the script to read the block from; the open list is empty
+  { echo 'set -euo pipefail'; echo 'FAILURES=()'; healthy_block "$1"; echo 'echo REACHED'; } > "$W/block.sh"
+  printf '#!/bin/sh\nexit 0\n' > "$W/ac-empty"; chmod +x "$W/ac-empty"
+  : > "$W/state.txt"
+  HEALTH_ALERT_CASE="$W/ac-empty" HEALTH_STATE_FILE="$W/state.txt" CHORUS_ROOT="$CHORUS_ROOT" bash "$W/block.sh"
+}
+
+@test "a healthy run with no open cases and an empty state file ends 0 (the summary is reached)" {
+  run run_healthy "$DEEP_HEALTH"
+  test "$status" -eq 0
+  test "$output" = "REACHED"
+}
+
+@test "NEGATIVE PROOF: the && form of the loop and the state-file clear kills that healthy run" {
+  python3 - "$DEEP_HEALTH" "$W/dh-and.sh" <<'PY'
+import sys
+t=open(sys.argv[1]).read()
+new='      if [ -n "$gone" ]; then "$_ac" close deep-health "$gone" >/dev/null || echo "deep-health: could not close the case for: $gone" >&2; fi'
+assert t.count(new)==1, "the healthy loop moved: this proof proves nothing"
+t=t.replace(new,'      [ -n "$gone" ] && { "$_ac" close deep-health "$gone" >/dev/null || echo "deep-health: could not close the case for: $gone" >&2; }')
+new2='    if [ -s "$_sf" ]; then : > "$_sf"; fi'
+assert t.count(new2)==1, "the state-file clear moved"
+open(sys.argv[2],"w").write(t.replace(new2,'    [ -s "$_sf" ] && : > "$_sf"'))
+PY
+  run run_healthy "$W/dh-and.sh"
+  test "$status" -ne 0
+  test "$output" != "REACHED"
+}

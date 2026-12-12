@@ -57,22 +57,24 @@ def bare(v):
 
 
 def rows():
-    out, rules = [], []
-    for m, s in PAIRS:
+    """land-4977-rows' own rows() (build the Alert, drop ownedBy, emit sensor/monitor/alert), with
+    one override: each monitor and Alert row takes the monitor's own hasDomain (code review, run 8)."""
+    out, rules = l4977.rows([(m, s, "on", True) for m, s in PAIRS])
+    domains = {}
+    for m, _ in PAIRS:
         monitor = json.load(open(os.path.join(MON, m + ".json")))
-        sensor = json.load(open(os.path.join(MON, s + ".json")))
-        alert = monitor_alert.build(monitor, sensor)
-        alert.pop("ownedBy", None)
-        alert["hasDomain"] = bare(monitor["links"]["hasDomain"])
-        name = alert.pop("name")
-        mfields = l4970.fields({**monitor, "links": {k: v for k, v in monitor["links"].items() if k != "hasDomain"}})
-        mfields["hasDomain"] = bare(monitor["links"]["hasDomain"])
-        out += [("sensors", monitor_alert.name_of(sensor), l4970.fields(sensor)),
-                ("monitors", monitor_alert.name_of(monitor), mfields),
-                ("alerts", name, alert)]
-        rules.append(name)
-    out.append(("unitdomainmappings", MAPPING[0], dict(MAPPING[1])))
-    return out, rules
+        domains[monitor_alert.name_of(monitor)] = bare(monitor["links"]["hasDomain"])
+    fixed = []
+    for kind, name, fields in out:
+        if kind == "monitors":
+            fields = {**fields, "hasDomain": domains[name]}
+        elif kind == "alerts":
+            # the Alert is made from the monitor of the same pair, in order
+            fields = {**fields, "hasDomain": domains[fixed[-1][1]]}
+            fields.pop("notify", None)
+        fixed.append((kind, name, fields))
+    fixed.append(("unitdomainmappings", MAPPING[0], dict(MAPPING[1])))
+    return fixed, rules
 
 
 land.plan = lambda _live: rows()[0]

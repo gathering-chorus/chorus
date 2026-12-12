@@ -126,3 +126,11 @@ PY
   test "$status" -eq 0
   echo "$output" | grep -qF 'logStatus "active"'
 }
+
+@test "one label in two plists is one LogSource, and its Loki job comes from the com.<product>.api rule" {
+  cp "$T/daemons/com.wine-diary.api.plist" "$T/daemons/com.wine-diary.api.copy.plist"
+  run gen "$T/map.tsv"
+  test "$status" -eq 0
+  test "$(echo "$output" | grep -c '^<urn:chorus:logsource-library-com.wine-diary.api>$')" -eq 1
+  echo "$output" | grep -qF 'chorus:lokiJob "wine-diary-api"'
+}

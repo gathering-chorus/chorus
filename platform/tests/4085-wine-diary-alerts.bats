@@ -72,34 +72,40 @@ crash() { q wine-diary-crash "$1" wine-diary-crash; }
 @test "NEGATIVE PROOF: a quiet log (info on every domain, one start) fires none of the six" {
   for d in access bottles purchases tastings wines; do
     run errors "$d" $(( T0 - 2900 ))
-    test "$status" -eq 0
+    test "$status" -eq 0                 # the query answered (an empty answer proves only then)
     test -z "$output"
   done
   run crash $(( T0 - 2900 ))
+  test "$status" -eq 0                 # the query answered (an empty answer proves only then)
   test -z "$output"
 }
 
 @test "a real level=error line on a bottles route fires bottles' rule, and only bottles'" {
   run errors bottles $(( T0 + 60 ))
-  test "$status" -eq 0
+  test "$status" -eq 0                 # the query answered (an empty answer proves only then)
   test "$output" = "1"
   for d in access purchases tastings wines; do
     run errors "$d" $(( T0 + 60 ))
+    test "$status" -eq 0                 # the query answered (an empty answer proves only then)
     test -z "$output"
   done
 }
 
 @test "the error clears 15 minutes on" {
   run errors bottles $(( T0 + 16 * 60 ))
+  test "$status" -eq 0                 # the query answered (an empty answer proves only then)
   test -z "$output"
 }
 
 @test "crash: two starts in 15 minutes fire; a panic fires; quiet after" {
   run crash $(( T0 + 3960 ))
+  test "$status" -eq 0                 # the query answered (an empty answer proves only then)
   test "$output" = "2"
   run crash $(( T0 + 7260 ))
+  test "$status" -eq 0                 # the query answered (an empty answer proves only then)
   test "$output" = "2"
   run crash $(( T0 + 9000 ))
+  test "$status" -eq 0                 # the query answered (an empty answer proves only then)
   test -z "$output"
 }
 

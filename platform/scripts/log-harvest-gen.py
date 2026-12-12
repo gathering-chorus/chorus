@@ -55,12 +55,14 @@ def loki_jobs():
 # a unit's Loki job is the launchd label's last segment (com.chorus.alert-runner -> alert-runner),
 # with the two renames promtail actually uses today
 JOB_ALIAS = {"com.chorus.api": "chorus-api", "com.chorus.clearing": "chorus-bridge", "com.chorus.hooks": "chorus-hooks",
-             "com.chorus.ops": "chorus-ops", "com.gathering.app": "gathering-app",
-             "com.wine-diary.api": "wine-diary-api"}
+             "com.chorus.ops": "chorus-ops", "com.gathering.app": "gathering-app"}
+# #4085: a product's API daemon com.<product>.api ships as Loki job <product>-api (promtail's own rule)
+PRODUCT_API = re.compile(r"^com\.([a-z0-9-]+)\.api$")
 
 def job_for(label, jobs):
     if jobs is None: return None
-    cand = JOB_ALIAS.get(label, label.split(".")[-1])
+    m = PRODUCT_API.match(label)
+    cand = JOB_ALIAS.get(label) or (f"{m.group(1)}-api" if m and not label.startswith(("com.chorus.", "com.gathering.")) else label.split(".")[-1])
     return cand if cand in jobs else None
 
 def status_for(paths, now):
@@ -88,27 +90,27 @@ def main():
     mapping = mapping_from_tsv(a.mapping) if a.mapping else mapping_from_store()
     jobs = set(l.strip() for l in open(a.loki_jobs) if l.strip()) if a.loki_jobs else loki_jobs()
     now = time.time(); observed = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    units = []
-    for f in sorted(glob.glob(os.path.join(a.plists, "com.chorus.*.plist")) + glob.glob(os.path.join(a.plists, "com.gathering.*.plist"))):
+    units, seen = [], set()
+    def read_unit(f):
+        """(label, log paths) of one plist, or None when it cannot be read."""
         try:
             with open(f, "rb") as fh: pl = plistlib.load(fh)
         except Exception as e:
-            print(f"log-harvest-gen: cannot read {f}: {e}", file=sys.stderr); continue
-        label = pl.get("Label") or os.path.basename(f)[:-6]
-        paths = sorted({p for p in (pl.get("StandardOutPath"), pl.get("StandardErrorPath")) if p})
-        units.append((label, paths))
+            print(f"log-harvest-gen: cannot read {f}: {e}", file=sys.stderr); return None
+        return (pl.get("Label") or os.path.basename(f)[:-6],
+                sorted({p for p in (pl.get("StandardOutPath"), pl.get("StandardErrorPath")) if p}))
+    for f in sorted(glob.glob(os.path.join(a.plists, "com.chorus.*.plist")) + glob.glob(os.path.join(a.plists, "com.gathering.*.plist"))):
+        u = read_unit(f)
+        if u and u[0] not in seen:
+            seen.add(u[0]); units.append(u)
     # #4085 (Silas 12-12 08:01, option b): a product's daemon (the diary's com.wine-diary.api runs
     # as its own account from /Library/LaunchDaemons) is read only when a mapping row names it, so
     # no Chorus unit there is picked up unreviewed and nothing unmapped is ever added
     for f in sorted(glob.glob(os.path.join(a.daemons, "*.plist"))):
-        try:
-            with open(f, "rb") as fh: pl = plistlib.load(fh)
-        except Exception as e:
-            print(f"log-harvest-gen: cannot read {f}: {e}", file=sys.stderr); continue
-        label = pl.get("Label") or os.path.basename(f)[:-6]
-        if label.startswith(("com.chorus.", "com.gathering.")) or label not in mapping:
+        u = read_unit(f)
+        if not u or u[0] in seen or u[0].startswith(("com.chorus.", "com.gathering.")) or u[0] not in mapping:
             continue
-        units.append((label, sorted({p for p in (pl.get("StandardOutPath"), pl.get("StandardErrorPath")) if p})))
+        seen.add(u[0]); units.append(u)
     # A werk variant (com.chorus.api.werk.kade) is the base unit run for one role's card; it inherits the
     # base unit's domain. Rule, not a guess: env-up mints these per card and nobody authors rows for them.
     WERK = re.compile(r"^(.*)\.werk\.(silas|wren|kade)$")

@@ -844,10 +844,12 @@ if [ ${#FAILURES[@]} -eq 0 ]; then
     # #4085: every open subject, not only the last run's: a clear closes at most DRAIN+1 cases a
     # call, so a subject left with backlog is closed a little more on each healthy run until none is open
     _open=$("$_ac" subjects deep-health) || echo "deep-health: could not read the open cases" >&2
+    # under set -euo pipefail every statement here ends 0: an `x && y` whose x is false would
+    # end the loop (and the pipeline) 1 and kill a healthy run (code review, run 8)
     printf '%s\n' "$_open" | sort -u | while IFS= read -r gone; do
-      [ -n "$gone" ] && { "$_ac" close deep-health "$gone" >/dev/null || echo "deep-health: could not close the case for: $gone" >&2; }
+      if [ -n "$gone" ]; then "$_ac" close deep-health "$gone" >/dev/null || echo "deep-health: could not close the case for: $gone" >&2; fi
     done
-    [ -s "$_sf" ] && : > "$_sf"
+    if [ -s "$_sf" ]; then : > "$_sf"; fi
   fi
 fi
 

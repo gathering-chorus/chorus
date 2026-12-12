@@ -719,7 +719,8 @@ fn busy(req: tiny_http::Request, s: &settings::Settings) {
     let ip = reqlog::client_ip(req.remote_addr().copied(), header("CF-Connecting-IP").as_deref(), header("X-Forwarded-For").as_deref());
     let resp = problem_reply(503, "busy", "every worker is busy; try again in a moment", &path).with_header(hdr("Retry-After", "1"));
     let resp = secured(resp, s).with_header(hdr("traceparent", &traceparent)).with_header(hdr("X-Request-Id", &request_id));
-    let bytes = resp.data_length().unwrap_or(0) as u64;
+    // a HEAD reply writes no body, here as on every other reply (code review, run 8)
+    let bytes = if req.method().as_str() == "HEAD" { 0 } else { resp.data_length().unwrap_or(0) as u64 };
     reqlog::request(req.method().as_str(), &path, 503, 0, bytes, &ip, None, &traceparent, &request_id, Some("/errors/busy"));
     let _ = req.respond(resp);
 }

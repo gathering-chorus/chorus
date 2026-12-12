@@ -154,6 +154,10 @@ print("firing" if [r for r in rows if not r.get("caseClosedAt")] else "quiet")' 
 import json,sys
 try: rows=json.JSONDecoder().raw_decode(sys.stdin.read().lstrip())[0]["data"]
 except Exception: sys.exit("alert-case: the case listing was not a listing")
-for r in rows: print(r.get("caseSubject",""))' <<<"$out" ;;
+seen=set()
+for r in rows:
+    s=r.get("caseSubject","")
+    if r.get("caseClosedAt") or s in seen: continue
+    seen.add(s); print(s)' <<<"$out" ;;
   *) die "usage: alert-case open <alert> <subject> <owner-role> <cause> | close <alert> <subject> | firing <alert> | subjects <alert>" ;;
 esac

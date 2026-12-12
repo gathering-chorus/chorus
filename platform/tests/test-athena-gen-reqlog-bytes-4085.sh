@@ -5,7 +5,7 @@
 # #4085 AC10 — every api.request line carries the bytes its reply writes (the reply body; every
 #   reply is built in memory, so its length is known before it is sent). Checked on a real photo
 #   route (the fixture's byte op, /wine/bottles/photos/<sha>): the line for a photo GET says the
-#   photo's own size, and a JSON GET says what curl downloaded.
+#   photo's own size, a JSON GET says what curl downloaded, and a HEAD says 0.
 # NEGATIVE PROOF: the generated main.rs patched to log 0 bytes on the request line: the photo
 #   check goes red.
 set -uo pipefail
@@ -30,11 +30,14 @@ run_checks() {
   check "  and read back whole" "$got" "$PHOTO_SIZE"
   json=$(curl -s -o /dev/null -w '%{size_download}' -H "Authorization: Bearer $ART" "$BASE/wine/bottles/bottles")
   nope=$(curl -s -o /dev/null -w '%{size_download}' "$BASE/wine/bottles/nope")
+  curl -s -o /dev/null -I -H "Authorization: Bearer $ART" "$BASE/wine/bottles/photos/$sha"
   sleep 0.3
   PHOTO_BYTES=$(bytes_of "/wine/bottles/photos/$sha" GET)
   check "a photo GET's line carries the photo's bytes" "$PHOTO_BYTES" "$PHOTO_SIZE"
   check "a JSON GET's line carries what was downloaded" "$(bytes_of /wine/bottles/bottles GET)" "$json"
   check "a refusal's line carries its problem body's bytes" "$(bytes_of /wine/bottles/nope GET)" "$nope"
+  # code review, run 8: a HEAD reply writes no body, so its line says 0 (the inverted rule would say 3000)
+  check "a HEAD photo request's line says 0 bytes" "$(bytes_of "/wine/bottles/photos/$sha" HEAD)" 0
 }
 
 export MAX_BYTES=$PHOTO_SIZE
