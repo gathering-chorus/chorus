@@ -714,7 +714,8 @@ fn busy(req: tiny_http::Request, s: &settings::Settings) {
     let ip = reqlog::client_ip(req.remote_addr().copied(), header("CF-Connecting-IP").as_deref(), header("X-Forwarded-For").as_deref());
     let resp = problem_reply(503, "busy", "every worker is busy; try again in a moment", &path).with_header(hdr("Retry-After", "1"));
     let resp = secured(resp, s).with_header(hdr("traceparent", &traceparent)).with_header(hdr("X-Request-Id", &request_id));
-    reqlog::request(req.method().as_str(), &path, 503, 0, &ip, None, &traceparent, &request_id, Some("/errors/busy"));
+    let bytes = resp.data_length().unwrap_or(0) as u64;
+    reqlog::request(req.method().as_str(), &path, 503, 0, bytes, &ip, None, &traceparent, &request_id, Some("/errors/busy"));
     let _ = req.respond(resp);
 }
 
@@ -760,7 +761,9 @@ fn serve_one(mut req: tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setti
     });
     let status = resp.status_code().0;
     let resp = secured(resp, s).with_header(hdr("traceparent", &traceparent)).with_header(hdr("X-Request-Id", &request_id));
-    reqlog::request(&method, &path, status, started.elapsed().as_millis(), &ip, principal.as_deref(), &traceparent, &request_id, reason.as_deref());
+    // #4085 AC10 — the bytes this reply writes: its body, read off the built reply
+    let bytes = if method == "HEAD" { 0 } else { resp.data_length().unwrap_or(0) as u64 };
+    reqlog::request(&method, &path, status, started.elapsed().as_millis(), bytes, &ip, principal.as_deref(), &traceparent, &request_id, reason.as_deref());
     let _ = req.respond(resp);
 }
 
