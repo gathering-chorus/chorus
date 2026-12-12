@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""#5117 AC1 — the store write that gives Silas's Domain rows their writer, DRY RUN unless --apply.
+# @domain: pipelines
+
+Applied on Jeff's go, never by hand (Silas 12-11 20:19). Writes one Skill row:
+  crawl-product-domains-silas   runs `crawl-products --domains {product} --owner silas`
+                                as silas (runsAs owner-any-caller, owner fixed in the row)
+crawl-products' nightly calls it once per product whose Domain rows silas owns. The
+input is a product NAME (CrawlProductDomainsInput); the repo is the one --root resolves,
+so no caller can hand it a file to write as silas (NP4).
+"""
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+DOOR = os.environ.get("OWL_URL", "http://localhost:3360")
+RUNNER = os.environ.get("CHORUS_RUNNER", os.path.expanduser("~/.chorus/bin/chorus-runner"))
+OWNER = "principal-silas"
+
+SKILLS = [
+    {"name": "crawl-product-domains-silas", "label": "crawl-product-domains-silas",
+     "comment": "Writes a product's Domain rows that silas owns, whole, from the product repo's designing/data/domain-instances.ttl (#5117).",
+     "executor": "deterministic", "implementedBy": "crawl-products",
+     "arguments": "--domains {product} --owner silas", "inputShape": "CrawlProductDomainsInput",
+     "runsAs": "owner-any-caller", "hasDomain": "heralds", "timeoutSeconds": "300",
+     "ownedBy": OWNER},
+]
+PLAN = [("skills", "skills", SKILLS)]
+
+
+def bare(v):
+    """The door serves a reference with its minted prefix; the plan sends it bare."""
+    v = str(v).removeprefix("chorus:")
+    for p in ("skill-", "principal-", "domain-"):
+        v = " ".join(x.removeprefix(p) for x in str(v).split())
+    return str(v)
+
+
+def row(dom, cls, name):
+    try:
+        with urllib.request.urlopen(f"{DOOR}/{dom}/{cls}/{name}", timeout=15) as r:
+            got = json.load(r)
+        return {"name": name, **(got.get("links") or {}), **(got.get("data") or {})}
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
+def write(verb, dom, cls, w):
+    args = [RUNNER, "call", verb, f"domain={dom}", f"class={cls}"]
+    if verb == "athena-set":
+        args.append(f"id={w['name']}")
+        w = {k: v for k, v in w.items() if k not in ("name", "ownedBy")}
+    try:
+        r = subprocess.run(args + [f"fields={json.dumps(w)}"], capture_output=True, text=True)
+    except OSError as e:
+        return False, [f"the runner did not run: {e}"]
+    ok = " → 201" if verb == "athena-add" else " → 200"
+    return r.returncode == 0 and ok in r.stdout + r.stderr, (r.stdout + r.stderr).strip().splitlines()[-1:]
+
+
+def main():
+    apply = "--apply" in sys.argv[1:]
+    counts, refused = {"ADD": 0, "CHANGE": 0, "SAME": 0}, 0
+    for dom, cls, rows in PLAN:
+        for w in rows:
+            try:
+                have = row(dom, cls, w["name"])
+            except Exception as e:
+                print(f"door unreadable at {DOOR}: {e} — no plan")
+                return 2
+            if have is None:
+                kind, detail, verb = "ADD", json.dumps(w, sort_keys=True), "athena-add"
+            else:
+                diff = {k: f"{have.get(k, '')!r} -> {v!r}" for k, v in w.items() if bare(have.get(k, "")) != bare(v)}
+                kind, detail, verb = ("SAME", "", None) if not diff else ("CHANGE", json.dumps(diff), "athena-set")
+            counts[kind] += 1
+            print(f"{kind:<6} {dom}/{cls}/{w['name']}  {detail}")
+            if apply and verb:
+                ok, why = write(verb, dom, cls, w)
+                if not ok:
+                    refused += 1
+                    print(f"  REFUSED {dom}/{cls}/{w['name']}: {why}")
+    verb = (f"REFUSED {refused} of {counts['ADD'] + counts['CHANGE']}" if refused
+            else "applied" if apply else "nothing written (dry run)")
+    print(f"plan: door writes {counts['ADD']} add, {counts['CHANGE']} change; {counts['SAME']} same — {verb}")
+    return 1 if refused else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

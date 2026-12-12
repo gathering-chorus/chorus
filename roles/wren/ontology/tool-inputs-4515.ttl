@@ -87,3 +87,12 @@ chorus:CardsViewInput a sh:NodeShape , chorus:ToolInput ;
 chorus:CardsDoneInput a sh:NodeShape , chorus:ToolInput ;
     rdfs:label "clearing-sweep input" ;
     sh:property [ sh:path chorus:toolCardId ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 1 ; sh:order 1 ; sh:name "id" ; sh:description "Card id." ] .
+
+# #5117 (Kade, Silas 12-11 20:27) — crawl-product-domains-<owner>: "--domains {product} --owner <owner>",
+# implementedBy crawl-products, runsAs owner-any-caller. A product NAME only, never a path: the repo
+# is the one `crawl-products --root` resolves, so no caller hands the owner's task a file (NP4).
+chorus:toolProduct   a owl:DatatypeProperty ; rdfs:label "product" ;   rdfs:comment "A Product row's name, as the products door lists it (#5117)." .
+chorus:CrawlProductDomainsInput a sh:NodeShape , chorus:ToolInput ;
+    rdfs:label "crawl-product-domains input" ;
+    sh:property [ sh:path chorus:toolProduct ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:order 1 ; sh:pattern "^[a-z0-9][a-z0-9-]*$" ;
+                  sh:name "product" ; sh:description "The Product row's name, e.g. wine-diary. Never a path." ] .
