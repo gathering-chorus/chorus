@@ -263,6 +263,20 @@
     ],
     "type": "object"
   },
+  "CrawlProductDomainsInput": {
+    "additionalProperties": false,
+    "properties": {
+      "product": {
+        "description": "The Product row's name, e.g. wine-diary. Never a path.",
+        "pattern": "^[a-z0-9][a-z0-9-]*$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "product"
+    ],
+    "type": "object"
+  },
   "FlowReportInput": {
     "additionalProperties": false,
     "properties": {

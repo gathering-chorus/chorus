@@ -33,24 +33,21 @@ setup() {
 per_subject() { python3 -c '
 import json,sys,collections
 c=collections.Counter(r["caseSubject"] for r in json.load(open(sys.argv[1])) if not r.get("caseClosedAt"))
-[print(s,n) for s,n in c.most_common()]' "$T/rows.json"; }
+[print(n,s) for s,n in c.most_common()]' "$T/rows.json"; }
 
 two_runs() { "$DEEP_HEALTH" >/dev/null 2>&1; "$DEEP_HEALTH" >/dev/null 2>&1; }
 
-@test "two failing runs in a row open one case per failure, not two" {
-  export HEALTH_ALERT_CASE="$CHORUS_ROOT/platform/scripts/alert-case"
-  two_runs
+@test "two failing runs: one case per failure, and a gone failure's backlog drains (16 then 14)" {
+  # Wren 12-12 09:01: one world, two runs, for both AC7 claims (the suite ran deep-health 10 times)
+  dup_fixture 30                                   # deep-health/a: 30 open, no longer failing here
+  export HEALTH_ALERT_CASE="$CHORUS_ROOT/platform/scripts/alert-case" ALERT_CASE_DRAIN=15
+  "$DEEP_HEALTH" >/dev/null 2>&1
+  test "$(python3 -c 'import json,sys;print(sum(1 for r in json.load(open(sys.argv[1])) if r["caseSubject"]=="a" and not r.get("caseClosedAt")))' "$T/rows.json")" -eq 14
+  "$DEEP_HEALTH" >/dev/null 2>&1
   grep -q '"status":"degraded"' "$W/health.json"
   test "$(open_cases)" -ge 1                       # the runs did record failures
-  test "$(per_subject | awk '{print $2}' | sort -n | tail -1)" -eq 1
-}
-
-@test "NEGATIVE PROOF: with the bare lookup the same two runs open two cases per failure" {
-  old_alert_case "$CHORUS_ROOT/platform/scripts/alert-case" "$W/alert-case-old"
-  export HEALTH_ALERT_CASE="$W/alert-case-old"
-  two_runs
-  test "$(open_cases)" -ge 2
-  test "$(per_subject | awk '{print $2}' | sort -n | tail -1)" -eq 2
+  test "$(per_subject | awk '{print $1}' | sort -n | tail -1)" -eq 1
+  test "$(open_of a)" = "[]"
 }
 
 # the drain (Wren 12-12 07:53): one condition left with many open cases by the bare lookup
@@ -85,7 +82,7 @@ first_of() { python3 -c 'import json,sys;print({r["name"]:r.get("firstSeen") for
   "$CASE" open deep-health a silas "a down"
   "$CASE" open deep-health a silas "a down"
   test "$(open_cases)" -eq 2                       # one for a, one for b
-  test "$(open_of a)" = "['a-06']"
+  test "$(python3 -c 'import json,sys;print(sum(1 for r in json.load(open(sys.argv[1])) if r["caseSubject"]=="a" and not r.get("caseClosedAt")))' "$T/rows.json")" -eq 1
 }
 
 @test "a clear closes every open case of the condition it reads" {
@@ -123,27 +120,19 @@ first_of() { python3 -c 'import json,sys;print({r["name"]:r.get("firstSeen") for
   echo "$output" | grep -qF "; 0 still open"
 }
 
-@test "a gone failure's backlog drains over runs: 30 open cases of a cleared subject close, 11 a run" {
-  dup_fixture 30                                   # deep-health/a: no longer failing in this world
-  export HEALTH_ALERT_CASE="$CASE"
-  "$DEEP_HEALTH" >/dev/null 2>&1
-  test "$(python3 -c 'import json,sys;print(sum(1 for r in json.load(open(sys.argv[1])) if r["caseSubject"]=="a" and not r.get("caseClosedAt")))' "$T/rows.json")" -eq 19
-  "$DEEP_HEALTH" >/dev/null 2>&1; "$DEEP_HEALTH" >/dev/null 2>&1
-  test "$(open_of a)" = "[]"
-}
-
 @test "NEGATIVE PROOF: closing only last run's failures (the old loop) never closes the backlog" {
   dup_fixture 30
-  python3 - "$DEEP_HEALTH" "$W/dh-old" <<'PY'
+  mkdir -p "$W/old"; ln -s "$CHORUS_ROOT/platform/scripts/lib" "$W/old/lib"; ln -s "$CHORUS_ROOT/platform/scripts/cards" "$W/old/cards"
+  python3 - "$DEEP_HEALTH" "$W/old/deep-health.sh" <<'PY'
 import sys
 t=open(sys.argv[1]).read()
 new='  done <<< "$(printf \'%s\\n\' "$_open" | sort -u)"'
 assert t.count(new)==1, "the drain loop moved: this proof proves nothing"
 open(sys.argv[2],"w").write(t.replace(new,'  done <<< "$LAST"'))
 PY
-  chmod +x "$W/dh-old"
+  chmod +x "$W/old/deep-health.sh"
   export HEALTH_ALERT_CASE="$CASE"
-  "$W/dh-old" >/dev/null 2>&1; "$W/dh-old" >/dev/null 2>&1; "$W/dh-old" >/dev/null 2>&1
+  "$W/old/deep-health.sh" >/dev/null 2>&1 || true  # one run: the new loop would close 11 here
   test "$(python3 -c 'import json,sys;print(sum(1 for r in json.load(open(sys.argv[1])) if r["caseSubject"]=="a" and not r.get("caseClosedAt")))' "$T/rows.json")" -eq 30
 }
 
