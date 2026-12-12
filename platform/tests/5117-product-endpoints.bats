@@ -46,8 +46,9 @@ field() { grep "^code/endpoints athena-add $1 " "$W/writes" | sed "s/^code\/endp
   [ "$(eps | tr '\n' ' ')" = "wine-diary-ep-get-wd-bottles wine-diary-ep-get-wd-bottles-name wine-diary-ep-post-wd-bottles " ]
   [ "$(field wine-diary-ep-post-wd-bottles httpMethod)" = '"POST"' ]
   [ "$(field wine-diary-ep-post-wd-bottles routePath)" = '"/wd/bottles"' ]
-  [ "$(field wine-diary-ep-post-wd-bottles hasDomain)" = "\"${C}wine-diary-a\"" ]
-  [ "$(field wine-diary-ep-post-wd-bottles inRepository)" = "\"${C}repository-wine-diary\"" ]
+  # edges are local names: the door's create refuses a full IRI (#5119)
+  [ "$(field wine-diary-ep-post-wd-bottles hasDomain)" = '"wine-diary-a"' ]
+  [ "$(field wine-diary-ep-post-wd-bottles inRepository)" = '"repository-wine-diary"' ]
 }
 
 @test "NP: reordering two paths changes no row" {

@@ -46,7 +46,8 @@ field() { grep "^code/pages athena-add $1 " "$W/writes" | sed "s/^code\/pages at
   [ "$(field wine-diary-page-index route)" = '"/"' ]
   [ "$(field wine-diary-page-index label)" = '"Wine Diary"' ]
   [ "$(field wine-diary-page-index filePath)" = '"web/index.html"' ]
-  [ "$(field wine-diary-page-index inRepository)" = "\"${C}repository-wine-diary\"" ]
+  [ "$(field wine-diary-page-index inRepository)" = '"repository-wine-diary"' ]   # local name (#5119)
+  [ "$(field wine-diary-page-index hasKind)" = '"code-kind-code"' ]
   [ "$(field wine-diary-page-index hasDomain)" = null ]   # no line: no domain (null), never guessed
 }
 
@@ -54,7 +55,7 @@ field() { grep "^code/pages athena-add $1 " "$W/writes" | sed "s/^code\/pages at
   page index "wine-diary-a wine-diary-b"
   run "$SCRIPT" --domains wine-diary --owner silas
   [ "$status" -eq 0 ]
-  [ "$(field wine-diary-page-index hasDomain)" = "[\"${C}wine-diary-a\", \"${C}wine-diary-b\"]" ]
+  [ "$(field wine-diary-page-index hasDomain)" = '["wine-diary-a", "wine-diary-b"]' ]
 }
 
 @test "NP: a page naming a domain outside the product is refused, nothing written for pages" {
