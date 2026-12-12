@@ -50,14 +50,15 @@ field() { write_of "$1" | python3 -c 'import json,sys;print(json.dumps(json.load
   [ "$status" -eq 0 ]
   [ "$(field wine-diary-0001-one-diary label)" = '"ADR-0001: a decision"' ]
   [ "$(field wine-diary-0001-one-diary filePath)" = '"docs/adr/0001-one-diary.md"' ]
-  [ "$(field wine-diary-0001-one-diary inRepository)" = "\"${C}repository-wine-diary\"" ]
-  [ "$(field wine-diary-0001-one-diary hasDomain)" = "\"${C}wine-diary-a\"" ]
+  # edges are local names: the door's create refuses a full IRI (#5119)
+  [ "$(field wine-diary-0001-one-diary inRepository)" = '"repository-wine-diary"' ]
+  [ "$(field wine-diary-0001-one-diary hasDomain)" = '"wine-diary-a"' ]
 }
 
 @test "NP: '@domain: a b' gives both domains, not the first word only" {
   adr 0002-shared "wine-diary-a wine-diary-b"
   run "$SCRIPT" --domains wine-diary --owner silas
-  [ "$(field wine-diary-0002-shared hasDomain)" = "[\"${C}wine-diary-a\", \"${C}wine-diary-b\"]" ]
+  [ "$(field wine-diary-0002-shared hasDomain)" = '["wine-diary-a", "wine-diary-b"]' ]
   # and the proof can go red: the first-word reader (declared_domain's rule) would give one
   first=$(sed -n 's/^# @domain: \([a-z0-9-]*\).*/\1/p' "$W/repos/wine-diary/docs/adr/0002-shared.md")
   [ "$first" = wine-diary-a ]
@@ -100,7 +101,7 @@ field() { write_of "$1" | python3 -c 'import json,sys;print(json.dumps(json.load
   run "$SCRIPT" --domains wine-diary --owner silas
   [ "$status" -eq 0 ]
   [[ "$output" == *"wine-diary-0003-stray skipped: hasDomain chorus-pulse (not a domain of wine-diary)"* ]] || return 1
-  [ "$(field wine-diary-0003-stray hasDomain)" = "\"${C}wine-diary-a\"" ]
+  [ "$(field wine-diary-0003-stray hasDomain)" = '"wine-diary-a"' ]
 }
 
 @test "a file that is not NNNN-name.md is not an ADR" {
