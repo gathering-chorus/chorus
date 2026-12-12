@@ -1,0 +1,15 @@
+{
+ "id": "chorus:wine-diary-crash",
+ "data": {
+  "label": "wine-diary-crash",
+  "sensorSource": "grafana",
+  "sensorDatasource": "loki",
+  "sensorReads": "the Wine Diary API's panics (event api.panic, the panic hook's one JSON line before exit 70; counted twice) plus its starts (event api.started), over 15 minutes: one start is a normal restart, two or a panic is a crash",
+  "sensorQuery": "(2 * sum(count_over_time({job=\"wine-diary-api\", event=\"api.panic\"} [15m])) or vector(0)) + (sum(count_over_time({job=\"wine-diary-api\", event=\"api.started\"} [15m])) or vector(0))",
+  "sensorWindowMinutes": "15"
+ },
+ "links": {
+  "ownedBy": "chorus:principal-kade",
+  "type": "chorus:Sensor"
+ }
+}

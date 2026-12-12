@@ -85,7 +85,8 @@ async function renderFacetTables(el, fid, opts) {
     // #4084 — the FIRST fold read from the graph, not a v1 registry: chorus:LogSource rows (harvested hourly by
     // log-harvest.sh) carrying hasDomain from the authored UnitDomainMapping rows. Filtered client-side on the
     // domain edge; the query is shown in the fold so a zero is 'no rows for this domain', never a lookup miss.
-    { t: 'Logs', u: OWL + '/logs/sources' + forDomain, k: 'items', graph: true, filter: r => tail(r.hasDomain || (r.links && r.links.hasDomain) || '') === dname,
+    // #4085 AC9 — one log may sit on several domains (the diary's API on its five): onDomain reads every edge
+    { t: 'Logs', u: OWL + '/logs/sources' + forDomain, k: 'items', graph: true, filter: onDomain,
       cols: ['launchdLabel', 'logStatus', 'lokiJob', 'lastWrittenAt', 'logPath'], src: 'chorus:LogSource · hasDomain = ' + dname },
     // #5021 — its own route: the board's domain:<name> cards as a list (the old read answered 25 v1 names only)
     // #5044 — a card number is a link to the card (Jeff, 2026-11-25 15:50: "cant link to cards

@@ -39,7 +39,9 @@ if m=="GET":
 if m!="GET" and os.environ.get("FAKE_AUTH")!="1":
     print(json.dumps({"error":"authn-missing"}, indent=1)); print(401); sys.exit()
 b=json.loads(body)
-if m=="POST": rows.append(b)
+if m=="POST":
+    b["caseOf"]="alert-"+b["caseOf"]   # #4085: like the door, the edge reads back as the Alert row IRI
+    rows.append(b)
 else:
     name=u.urlparse(url).path.rsplit("/",1)[-1]
     for r in rows:
@@ -61,7 +63,7 @@ field() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[int(sys
   run "$SCRIPT" open bedroom-disk bedroom-external silas "Bedroom external disk at 98%"
   test "$status" -eq 0
   test "$(rows)" -eq 1
-  test "$(field 0 caseOf)" = bedroom-disk
+  test "$(field 0 caseOf)" = alert-bedroom-disk
   test "$(field 0 caseSubject)" = bedroom-external
   test "$(field 0 ownedBy)" = principal-silas
   test "$(field 0 stillTrue)" = True

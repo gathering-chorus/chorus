@@ -9,13 +9,16 @@
 #       same row, never a second row
 #   alert-case close <alert> <subject>
 #       the source measured the cause fixed: stillTrue false, caseClosedAt now
+#   alert-case firing <alert>
+#       #4085 AC6 (Silas 12-12 07:56): "firing" while the alert has an open case, else
+#       "quiet". A read, never a stored flag; the #5090 Operations sheet calls it.
 #
 # A door that does not answer is a non-zero exit with the reason, never a guess
 # (a guess would open a second row for one condition).
 #
 # Env: ALERT_DOOR (the model door, default http://localhost:3360), ALERT_CURL (curl),
 # ALERT_PRINCIPAL (default alerts) and ALERT_TOKEN_BIN (default chorus-identity-token).
-# Every call carries the alerts service principal's token: the door refuses any write
+# Every write (open, close) carries the alerts service principal's token: the door refuses any write
 # without a verified service credential (#4957 land, 11-11 14:22). No token is a
 # non-zero exit with the reason, never an unauthenticated try.
 set -uo pipefail
@@ -29,24 +32,43 @@ TOKEN_BIN="${ALERT_TOKEN_BIN:-$(dirname "$0")/chorus-identity-token}"
 HDR=$(mktemp); chmod 600 "$HDR"; trap 'rm -f "$HDR"' EXIT
 # stdout is the token, stderr is the minter's own talk: never mix them, and an empty
 # token is no token (gate-code 11-11: 2>&1 would put a warning inside the bearer)
-TOKERR=$(mktemp); tok=$("$TOKEN_BIN" "${ALERT_PRINCIPAL:-alerts}" 2>"$TOKERR"); rc=$?
-if [ $rc -ne 0 ] || [ -z "$tok" ]; then echo "alert-case: no token for ${ALERT_PRINCIPAL:-alerts}: $(cat "$TOKERR")" >&2; rm -f "$TOKERR"; exit 1; fi
-rm -f "$TOKERR"
-printf 'Authorization: Bearer %s\n' "$tok" > "$HDR"; unset tok
-auth() { printf '%s\n' -H "@$HDR"; }
+# #4085 (Silas 12-12 07:57): only open and close write, so only they mint the token; a
+# read (firing, subjects) answers any caller, the roles and the Operations sheet included.
+mint() {
+  local tok rc TOKERR
+  TOKERR=$(mktemp); tok=$("$TOKEN_BIN" "${ALERT_PRINCIPAL:-alerts}" 2>"$TOKERR"); rc=$?
+  if [ $rc -ne 0 ] || [ -z "$tok" ]; then echo "alert-case: no token for ${ALERT_PRINCIPAL:-alerts}: $(cat "$TOKERR")" >&2; rm -f "$TOKERR"; exit 1; fi
+  rm -f "$TOKERR"
+  printf 'Authorization: Bearer %s\n' "$tok" > "$HDR"; unset tok
+}
+auth() { [ -s "$HDR" ] && printf '%s\n' -H "@$HDR"; }
 enc()  { python3 -c 'import sys,urllib.parse as u;print(u.quote(sys.argv[1],safe=""))' "$1"; }
 
-# the open case for (alert, subject): prints its name, or nothing; exit 1 when the door did not answer
-open_case() {
+# #4085 AC6 (Silas 12-12 07:48) — caseOf is an edge to the Alert row: the door keeps the
+# IRI and reads it back as alert-<alert>, so a filter on the bare name matched nothing.
+# Every firing then POSTed a new case and every close found none (12-12 07:48: 54,303
+# open, 0 ever closed). Look a case up by the form the door answers.
+case_of() { printf 'alert-%s' "$1"; }
+
+# #4085 AC7 (Wren 12-12 07:53) — the bare lookup left many open cases per (alert, subject).
+# Each call drains them, bounded: it reads up to DRAIN+1 open cases and keeps the newest.
+# 10 (Silas 07:55): deep-health fires about once a second against a strained Fuseki.
+DRAIN="${ALERT_CASE_DRAIN:-10}"
+
+# the open cases for (alert, subject), one per line as "name<TAB>firstSeen", newest
+# (by lastSeen) first; nothing when none is open; exit 1 when the door did not answer
+open_cases() {
   local out
-  out=$("$CURL" -s --max-time 10 $(auth) "$ROUTE?caseOf=$(enc "$1")&caseSubject=$(enc "$2")&caseClosedAt.absent=true&limit=10" 2>&1) \
+  out=$("$CURL" -s --max-time 10 $(auth) "$ROUTE?caseOf=$(enc "$(case_of "$1")")&caseSubject=$(enc "$2")&caseClosedAt.absent=true&limit=$((DRAIN + 1))" 2>&1) \
     || { echo "$out" >&2; return 1; }
   python3 -c '
 import json,sys
 txt=sys.stdin.read().lstrip()
 try: rows=json.JSONDecoder().raw_decode(txt)[0]["data"]
 except Exception: sys.exit(1)
-print(rows[0]["name"] if rows else "")' <<<"$out"
+rows=[r for r in rows if not r.get("caseClosedAt")]
+rows.sort(key=lambda r:(r.get("lastSeen",""),r["name"]), reverse=True)
+for r in rows: print(r["name"]+"\t"+r.get("firstSeen",""))' <<<"$out"
 }
 
 # write <METHOD> <url> <json>
@@ -64,11 +86,26 @@ cmd="${1:-}"; shift || true
 case "$cmd" in
   open)
     [ $# -eq 4 ] || die "usage: alert-case open <alert> <subject> <owner-role> <cause>"
+    mint
     alert="$1"; subject="$2"; owner="$3"; cause="$4"; t=$(now)
-    name=$(open_case "$alert" "$subject") || die "the door did not answer the case lookup at $ROUTE"
-    if [ -n "$name" ]; then
-      write PATCH "$ROUTE/$name" "$(python3 -c 'import json,sys;print(json.dumps({"lastSeen":sys.argv[1],"stillTrue":True,"caseCause":sys.argv[2]}))' "$t" "$cause")"
-      echo "alert-case: $alert/$subject still open ($name), lastSeen $t"
+    cases=$(open_cases "$alert" "$subject") || die "the door did not answer the case lookup at $ROUTE"
+    if [ -n "$cases" ]; then
+      name=$(printf '%s\n' "$cases" | head -1 | cut -f1)
+      # the kept case carries the condition's age: the oldest firstSeen among those read
+      first=$(printf '%s\n' "$cases" | cut -f2 | grep . | sort | head -1)
+      dups=$(printf '%s\n' "$cases" | tail -n +2 | cut -f1)
+      # a duplicate is closed as a duplicate, never as "measured fixed": its cause names the kept case
+      for d in $dups; do
+        write PATCH "$ROUTE/$d" "$(python3 -c 'import json,sys;print(json.dumps({"stillTrue":False,"caseClosedAt":sys.argv[1],"caseCause":"duplicate of "+sys.argv[2]}))' "$t" "$name")"
+      done
+      write PATCH "$ROUTE/$name" "$(python3 -c '
+import json,sys
+b={"lastSeen":sys.argv[1],"stillTrue":True,"caseCause":sys.argv[2]}
+if sys.argv[3]: b["firstSeen"]=sys.argv[3]
+print(json.dumps(b))' "$t" "$cause" "$first")"
+      n=$(printf '%s\n' "$dups" | grep -c . || true)
+      more=""; [ "$n" -gt 0 ] && more="; closed $n duplicate(s)"
+      echo "alert-case: $alert/$subject still open ($name), lastSeen $t$more"
     else
       name="$alert-$(printf '%s' "$subject" | tr -c 'A-Za-z0-9-' '-')-$(date -u +%Y%m%d%H%M%S)"
       write POST "$ROUTE" "$(python3 -c '
@@ -80,20 +117,36 @@ print(json.dumps({"name":n,"label":a+": "+s,"caseOf":a,"caseSubject":s,"ownedBy"
     fi ;;
   close)
     [ $# -eq 2 ] || die "usage: alert-case close <alert> <subject>"
-    name=$(open_case "$1" "$2") || die "the door did not answer the case lookup at $ROUTE"
-    [ -n "$name" ] || { echo "alert-case: $1/$2 has no open case"; exit 0; }
+    mint
+    cases=$(open_cases "$1" "$2") || die "the door did not answer the case lookup at $ROUTE"
+    [ -n "$cases" ] || { echo "alert-case: $1/$2 has no open case"; exit 0; }
     t=$(now)
-    write PATCH "$ROUTE/$name" "$(python3 -c 'import json,sys;print(json.dumps({"stillTrue":False,"caseClosedAt":sys.argv[1],"lastSeen":sys.argv[1]}))' "$t")"
-    echo "alert-case: $1/$2 closed ($name) — the source measured it fixed" ;;
+    # every open case read is the one condition, measured fixed (bounded by DRAIN+1 a call)
+    for name in $(printf '%s\n' "$cases" | cut -f1); do
+      write PATCH "$ROUTE/$name" "$(python3 -c 'import json,sys;print(json.dumps({"stillTrue":False,"caseClosedAt":sys.argv[1],"lastSeen":sys.argv[1]}))' "$t")"
+    done
+    closed=$(printf '%s\n' "$cases" | grep -c .)
+    rest=$(open_cases "$1" "$2") || die "closed $closed case(s), then the door did not answer the re-read at $ROUTE"
+    left=$(printf '%s\n' "$rest" | grep -c . || true)
+    more=""; [ "$left" -gt "$DRAIN" ] && more="at least "
+    echo "alert-case: $1/$2 closed $closed case(s) — the source measured it fixed; ${more}$left still open" ;;
+  firing)
+    [ $# -eq 1 ] || die "usage: alert-case firing <alert>"
+    out=$("$CURL" -s --max-time 10 $(auth) "$ROUTE?caseOf=$(enc "$(case_of "$1")")&caseClosedAt.absent=true&limit=$((DRAIN + 1))" 2>&1) || die "the door did not answer the case lookup at $ROUTE: $out"
+    python3 -c '
+import json,sys
+try: rows=json.JSONDecoder().raw_decode(sys.stdin.read().lstrip())[0]["data"]
+except Exception: sys.exit("alert-case: the case lookup was not a listing")
+print("firing" if [r for r in rows if not r.get("caseClosedAt")] else "quiet")' <<<"$out" ;;
   subjects)
     # the subjects of <alert>'s open cases, one per line: a source that measures many
     # subjects (the nightly's suites) closes only the ones it opened
     [ $# -eq 1 ] || die "usage: alert-case subjects <alert>"
-    out=$("$CURL" -s --max-time 10 $(auth) "$ROUTE?caseOf=$(enc "$1")&caseClosedAt.absent=true&limit=5000" 2>&1) || die "the door did not answer the case listing at $ROUTE: $out"
+    out=$("$CURL" -s --max-time 10 $(auth) "$ROUTE?caseOf=$(enc "$(case_of "$1")")&caseClosedAt.absent=true&limit=5000" 2>&1) || die "the door did not answer the case listing at $ROUTE: $out"
     python3 -c '
 import json,sys
 try: rows=json.JSONDecoder().raw_decode(sys.stdin.read().lstrip())[0]["data"]
 except Exception: sys.exit("alert-case: the case listing was not a listing")
 for r in rows: print(r.get("caseSubject",""))' <<<"$out" ;;
-  *) die "usage: alert-case open <alert> <subject> <owner-role> <cause> | close <alert> <subject> | subjects <alert>" ;;
+  *) die "usage: alert-case open <alert> <subject> <owner-role> <cause> | close <alert> <subject> | firing <alert> | subjects <alert>" ;;
 esac

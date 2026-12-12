@@ -840,11 +840,14 @@ fi
 if [ ${#FAILURES[@]} -eq 0 ]; then
   _sf="${HEALTH_STATE_FILE:-/tmp/deep-health-last-failures.txt}"
   _ac="${HEALTH_ALERT_CASE:-${CHORUS_ROOT}/platform/scripts/alert-case}"
-  if [ -x "$_ac" ] && [ -s "$_sf" ]; then
-    while IFS= read -r gone; do
+  if [ -x "$_ac" ]; then
+    # #4085: every open subject, not only the last run's: a clear closes at most DRAIN+1 cases a
+    # call, so a subject left with backlog is closed a little more on each healthy run until none is open
+    _open=$("$_ac" subjects deep-health) || echo "deep-health: could not read the open cases" >&2
+    printf '%s\n' "$_open" | sort -u | while IFS= read -r gone; do
       [ -n "$gone" ] && { "$_ac" close deep-health "$gone" >/dev/null || echo "deep-health: could not close the case for: $gone" >&2; }
-    done < "$_sf"
-    : > "$_sf"
+    done
+    [ -s "$_sf" ] && : > "$_sf"
   fi
 fi
 
@@ -893,10 +896,12 @@ if [ -x "$ALERT_CASE" ]; then
   for f in "${FAILURES[@]}"; do
     "$ALERT_CASE" open deep-health "${f%% — *}" "$ALERT_ROLE" "$f" >/dev/null || echo "deep-health: could not record the case for: ${f%% — *}" >&2
   done
+  # #4085: the open subjects, not LAST: a gone failure's backlog drains over runs (DRAIN+1 a call)
+  _open=$("$ALERT_CASE" subjects deep-health) || echo "deep-health: could not read the open cases" >&2
   while IFS= read -r gone; do
     [ -n "$gone" ] || continue
     printf '%s\n' "$CURRENT" | grep -qxF -- "$gone" || "$ALERT_CASE" close deep-health "$gone" >/dev/null || echo "deep-health: could not close the case for: $gone" >&2
-  done <<< "$LAST"
+  done <<< "$(printf '%s\n' "$_open" | sort -u)"
 fi
 
 if [ "$CURRENT" = "$LAST" ]; then
