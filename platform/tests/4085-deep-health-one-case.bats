@@ -50,6 +50,14 @@ two_runs() { "$DEEP_HEALTH" >/dev/null 2>&1; "$DEEP_HEALTH" >/dev/null 2>&1; }
   test "$(open_of a)" = "[]"
 }
 
+@test "NEGATIVE PROOF: with the bare lookup the same two runs open two cases per failure" {
+  old_alert_case "$CHORUS_ROOT/platform/scripts/alert-case" "$W/alert-case-old"
+  export HEALTH_ALERT_CASE="$W/alert-case-old"
+  two_runs
+  test "$(open_cases)" -ge 2
+  test "$(per_subject | awk '{print $1}' | sort -n | tail -1)" -eq 2
+}
+
 # the drain (Wren 12-12 07:53): one condition left with many open cases by the bare lookup
 dup_fixture() {   # $1 open duplicates of deep-health/a, oldest firstSeen on the oldest
   python3 -c '
