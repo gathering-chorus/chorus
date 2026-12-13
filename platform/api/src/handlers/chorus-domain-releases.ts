@@ -1,135 +1,133 @@
 /**
- * GET /api/chorus/domain/:name/releases — ACP commits touching this domain (#2188).
+ * GET /api/chorus/domain/:name/releases — a domain's Deployment rows, newest first (#5102).
  *
- * Dependencies injected:
- *   gitLog   — () => string (git log --format="%H|%aI|%s", one commit per line)
- *   getCards — () => Array<BoardCard-ish with id + tags string>
+ * #5102 — rewritten off git log. A release is a Deployment row (/v1/cicd/deployments), and a row
+ * belongs to a domain THROUGH its unit's UnitDomainMapping (unitdomain-<deployedUnit>, hasDomain),
+ * never through git log or card tags. So the fold lists exactly the deploys of the units mapped to
+ * this domain, with their card and commit, newest first.
+ *
+ * Dependencies injected (server wires domainFacetDeps: { owl, envelope, sparql }):
+ *   owl      — (path) => Promise<{ data: Row[] }>, one read through the model door (athena-make)
  *   envelope — (queryName, data, duration, extra) => wrapped body
  *   now      — () => number
  *
  * Behavior:
- *   - Domain name stripped of -domain/-service/-analytics suffix
- *   - ACP pattern: role: acp #<cardId> ... — <title>
- *   - Cross-ref each ACP to cards' domain:/sequence: tags — exact match → gates "passed"
- *   - Cards without tag match but title contains domain name → gates "unknown"
- *   - Any throw → empty envelope, original domain name preserved
+ *   - Resolve the domain name (primary + aliases) via the shared resolver.
+ *   - Read UnitDomainMapping rows; a unit belongs to this domain iff its hasDomain (string OR
+ *     array) intersects the resolved terms. Units are derived ONLY from these mappings.
+ *   - For each mapped unit, read its Deployment rows (?deployedUnit=<unit>); merge, newest first.
+ *   - A Deployment row whose unit has no UnitDomainMapping, or a mapping without this domain, never
+ *     appears (the NEGATIVE PROOF): unmapped units are never queried, wrong-domain units excluded.
+ *   - Any throw → empty envelope, original domain name preserved.
  */
 import type { FetchResult } from './codebase-topology';
 import { resolveDomainIdentity } from './domain-identity';
 
-export interface ReleasesBoardCard {
-  id: string;
-  tags: string;
-  title?: string;
-}
-
-type GitLogFn = () => string;
-type GetCards = () => ReleasesBoardCard[];
 type Envelope = (queryName: string, data: unknown, durationMs: number, extra?: Record<string, unknown>) => unknown;
+type OwlRead = (path: string) => Promise<unknown>;
 
 export interface ChorusDomainReleasesDeps {
-  gitLog: GitLogFn;
-  getCards: GetCards;
+  owl: OwlRead;
   envelope: Envelope;
   now?: () => number;
 }
 
-const ACP_PATTERN = /^([a-f0-9]+)\|(.+?)\|(\w+): acp #(\d+)(?:.*?)— (.+)$/;
-// #5021 — a land since #4707 is the go step's squash merge, "#<card> (<role>) (#<PR>)"; the
-// old acp subject alone read none of them, so every domain's Releases fold stayed empty
-const LAND_PATTERN = /^([a-f0-9]+)\|(.+?)\|#(\d+) \(([\w-]+)\) \(#\d+\)$/;
+interface UnitDomainRow {
+  name?: string;
+  hasDomain?: string | string[];
+}
 
-interface AcpEntry {
-  commit: string;
-  timestamp: string;
-  role: string;
+interface DeploymentRow {
+  name?: string;
+  deployedUnit?: string;
+  cardId?: string;
+  deployedCommit?: string;
+  deployedAt?: string;
+}
+
+export interface ReleaseEntry {
+  name: string;
   cardId: string;
-  title: string;
+  commit: string;
+  deployedUnit: string;
+  deployedAt: string;
 }
 
-interface ReleaseEntry extends AcpEntry {
-  gates: 'passed' | 'unknown';
+/** Read the `data` array from a model-door envelope; [] when the shape is anything else. */
+function rows<T>(body: unknown): T[] {
+  if (body && typeof body === 'object') {
+    const data = (body as { data?: unknown }).data;
+    if (Array.isArray(data)) return data as T[];
+  }
+  return [];
 }
 
-// #2627: extracted parsing + indexing + matching into helpers; orchestrator
-// becomes a linear pipeline.
+/** hasDomain is a single string or a list; normalise to a list. */
+function domainsOf(row: UnitDomainRow): string[] {
+  const h = row.hasDomain;
+  if (Array.isArray(h)) return h.filter((d): d is string => typeof d === 'string');
+  if (typeof h === 'string' && h) return [h];
+  return [];
+}
 
-function parseAcpLog(gitLog: string): AcpEntry[] {
-  const out: AcpEntry[] = [];
-  for (const line of gitLog.split('\n')) {
-    const l = line.match(LAND_PATTERN);
-    if (l) {
-      out.push({ commit: l[1].slice(0, 8), timestamp: l[2], role: l[4], cardId: l[3], title: '' });
-      continue;
-    }
-    const m = line.match(ACP_PATTERN);
-    if (m) {
-      out.push({
-        commit: m[1].slice(0, 8),
-        timestamp: m[2],
-        role: m[3],
-        cardId: m[4],
-        title: m[5].trim(),
-      });
+/** unit name from a mapping row named `unitdomain-<unit>` (or the bare name as a fallback). */
+function unitOf(row: UnitDomainRow): string {
+  const n = row.name ?? '';
+  return n.startsWith('unitdomain-') ? n.slice('unitdomain-'.length) : n;
+}
+
+/** The units mapped to any of `searchTerms` (pure, so the join is unit-testable). */
+export function unitsForDomain(mappings: UnitDomainRow[], searchTerms: string[]): string[] {
+  const out: string[] = [];
+  for (const m of mappings) {
+    const unit = unitOf(m);
+    if (!unit) continue;
+    if (domainsOf(m).some((d) => searchTerms.includes(d)) && !out.includes(unit)) {
+      out.push(unit);
     }
   }
   return out;
 }
 
-function indexCardsByDomain(cards: Array<{ id: string; tags: string }>): Map<string, string[]> {
-  const idx = new Map<string, string[]>();
-  for (const c of cards) {
-    const domains: string[] = [];
-    for (const dm of c.tags.matchAll(/domain:(\w[\w-]*)/g)) domains.push(dm[1]);
-    for (const sm of c.tags.matchAll(/sequence:(\w[\w-]*)/g)) domains.push(sm[1]);
-    if (domains.length > 0) idx.set(c.id, domains);
-  }
-  return idx;
-}
-
-function matchAcpToDomain(
-  acp: AcpEntry,
-  cardDomains: string[] | undefined,
-  searchTerms: string[],
-): ReleaseEntry | null {
-  if (cardDomains?.some((d) => searchTerms.includes(d))) {
-    return { ...acp, gates: 'passed' };
-  }
-  if (!cardDomains && searchTerms.some((t) => acp.title.toLowerCase().includes(t))) {
-    return { ...acp, gates: 'unknown' };
-  }
-  return null;
-}
-
-export function fetchChorusDomainReleases(
+export async function fetchChorusDomainReleases(
   deps: ChorusDomainReleasesDeps,
   name: string,
-): FetchResult {
+): Promise<FetchResult> {
   const now = deps.now ?? Date.now;
   const start = now();
-  // #2430: shared resolver. Pre-refactor this had the same -analytics/-service
-  // strip bug cards.ts had AND no alias support — loom-principles releases
-  // always returned 0 because commits are tagged sequence:loom, not
-  // sequence:loom-principles, and the handler only did exact includes().
   const identity = resolveDomainIdentity(name);
   const searchTerms = [identity.primary, ...identity.aliases];
 
   try {
-    const allAcps = parseAcpLog(deps.gitLog());
-    const cardsDomainIndex = indexCardsByDomain(deps.getCards());
-    const titles = new Map(deps.getCards().map((c) => [c.id, c.title ?? '']));
+    const mappings = rows<UnitDomainRow>(await deps.owl('/v1/infrastructure/unitdomainmappings?limit=500'));
+    const units = unitsForDomain(mappings, searchTerms);
+
     const releases: ReleaseEntry[] = [];
-    for (const acp of allAcps) {
-      const r = matchAcpToDomain(acp, cardsDomainIndex.get(acp.cardId), searchTerms);
-      if (r) releases.push(r.title ? r : { ...r, title: titles.get(r.cardId) || `#${r.cardId}` });
+    for (const unit of units) {
+      const unitRows = rows<DeploymentRow>(
+        await deps.owl(`/v1/cicd/deployments?deployedUnit=${encodeURIComponent(unit)}`),
+      );
+      for (const d of unitRows) {
+        // the row's own unit is authoritative; skip a row the filter returned that is not this unit
+        if ((d.deployedUnit ?? unit) !== unit) continue;
+        releases.push({
+          name: d.name ?? '',
+          cardId: String(d.cardId ?? ''),
+          commit: String(d.deployedCommit ?? '').slice(0, 8),
+          deployedUnit: unit,
+          deployedAt: d.deployedAt ?? '',
+        });
+      }
     }
+    releases.sort((a, b) => (a.deployedAt < b.deployedAt ? 1 : a.deployedAt > b.deployedAt ? -1 : 0));
+
     return {
       status: 200,
       body: deps.envelope(
         'domain-releases',
         { domain: name, releases },
         now() - start,
-        { count: releases.length, total_acps: allAcps.length },
+        { count: releases.length, units: units.length },
       ),
     };
   } catch {
@@ -139,7 +137,7 @@ export function fetchChorusDomainReleases(
         'domain-releases',
         { domain: name, releases: [] },
         now() - start,
-        { count: 0 },
+        { count: 0, units: 0 },
       ),
     };
   }

@@ -2838,7 +2838,12 @@ pub fn deployment_name_names_unit(name: &str, unit: &str) -> bool {
 
 /// #4773 AC3 / AC6 — look up latest Deployment row for this binary
 pub fn latest_deployment_for_binary(door_url: &str, bin: &str) -> Option<String> {
-    let url = format!("{}/v1/cicd/deployments", door_url.trim_end_matches('/'));
+    // #5102 — filter server-side by unit. The unfiltered list is paged (100/page, >200 rows live,
+    // not date-ordered — Kade 06:12), so a page-1 scan misses the row; the door really filters
+    // (athena-make 10, wine-diary-api 32, bogus unit 0, no next link), returning the unit's whole
+    // small history in one page. A unit exceeding one page would need next-follow (not a live
+    // concern). The client-side filter below is kept as a defensive catch for a name-encoded unit.
+    let url = format!("{}/v1/cicd/deployments?deployedUnit={}", door_url.trim_end_matches('/'), bin);
     let out = Command::new("curl")
         .args(["-s", "-S", "-m", "5", &url])
         .output()
@@ -2867,70 +2872,85 @@ pub fn latest_deployment_for_binary(door_url: &str, bin: &str) -> Option<String>
     matching.last().and_then(|row| row.get("name")?.as_str().map(|s| s.to_string()))
 }
 
-/// #4773 AC3 — post verifiable deployment manifest to the door (/v1/cicd/deployments)
-pub fn post_deployment_manifest(
-    door_url: &str,
-    token: Option<&str>,
-    card: u64,
-    commit: &str,
-    bin_name: &str,
-    cdhash: &str,
-    sha256: &str,
-    role: &str,
-    target_machine: &str,
-    previous: Option<&str>,
-    rollback_of: Option<&str>,
-) -> R<String> {
-    let url = format!("{}/v1/cicd/deployments", door_url.trim_end_matches('/'));
-    let now = iso8601_now();
-    let epoch = now_epoch();
-    let dep_id = format!("dep-{}-{}-{}", card, bin_name, epoch);
-    let landed_for = if role.is_empty() || role == "system" {
+/// #5102 — a deployment manifest's fields, minted name included. The caller mints the name ONCE
+/// (mint_dep_id) and reuses it across every retry attempt, so a 502-after-commit answered by the
+/// door cannot become a second row (Kade's dupe hazard, 2026-12-13).
+pub struct Manifest<'a> {
+    pub name: &'a str,
+    pub card: u64,
+    pub commit: &'a str,
+    pub bin: &'a str,
+    pub cdhash: &'a str,
+    pub sha256: &'a str,
+    pub role: &'a str,
+    pub machine: &'a str,
+    pub previous: Option<&'a str>,
+    pub rollback_of: Option<&'a str>,
+}
+
+/// #5102 — the classified result of ONE POST attempt. Transient = the door is still starting (no
+/// HTTP response, or 502/503/504) -> retry. Permanent = a real reject (any other non-2xx) -> fail
+/// now, never retried, so a rejected payload is never mistaken for a cold door. Conflict = 409.
+#[derive(Debug)]
+pub enum PostAttempt {
+    Landed,
+    Conflict,
+    Transient(String),
+    Permanent(String),
+}
+
+/// #5102 — mint a Deployment row name once (dep-<card>-<bin>-<epoch>); the caller reuses it across
+/// retries so the door can dedup on it.
+pub fn mint_dep_id(card: u64, bin: &str) -> String {
+    format!("dep-{}-{}-{}", card, bin, now_epoch())
+}
+
+fn manifest_body(m: &Manifest) -> String {
+    let landed_for = if m.role.is_empty() || m.role == "system" {
         None
-    } else if let Some(stripped) = role.strip_prefix("role-") {
+    } else if let Some(stripped) = m.role.strip_prefix("role-") {
         Some(stripped.to_string())
     } else {
-        Some(role.to_string())
+        Some(m.role.to_string())
     };
-    let machine = if target_machine.is_empty() { "library" } else { target_machine };
+    let machine = if m.machine.is_empty() { "library" } else { m.machine };
 
     let mut obj = serde_json::Map::new();
-    obj.insert("name".into(), serde_json::Value::String(dep_id.clone()));
-    obj.insert("cardId".into(), serde_json::Value::String(card.to_string()));
-    obj.insert("deployedCommit".into(), serde_json::Value::String(commit.to_string()));
-    obj.insert("deployedUnit".into(), serde_json::Value::String(bin_name.to_string()));
-    obj.insert("cdhash".into(), serde_json::Value::String(cdhash.to_string()));
-    obj.insert("sha256".into(), serde_json::Value::String(sha256.to_string()));
-    obj.insert("deployedAt".into(), serde_json::Value::String(now));
+    obj.insert("name".into(), serde_json::Value::String(m.name.to_string()));
+    obj.insert("cardId".into(), serde_json::Value::String(m.card.to_string()));
+    obj.insert("deployedCommit".into(), serde_json::Value::String(m.commit.to_string()));
+    obj.insert("deployedUnit".into(), serde_json::Value::String(m.bin.to_string()));
+    obj.insert("cdhash".into(), serde_json::Value::String(m.cdhash.to_string()));
+    obj.insert("sha256".into(), serde_json::Value::String(m.sha256.to_string()));
+    obj.insert("deployedAt".into(), serde_json::Value::String(iso8601_now()));
     obj.insert("deployedBy".into(), serde_json::Value::String("deployer".to_string()));
     if let Some(lf) = landed_for {
         obj.insert("landedFor".into(), serde_json::Value::String(lf));
     }
     obj.insert("targetMachine".into(), serde_json::Value::String(machine.to_string()));
-    if let Some(prev) = previous {
+    if let Some(prev) = m.previous {
         if !prev.is_empty() {
             obj.insert("previous".into(), serde_json::Value::String(prev.to_string()));
         }
     }
-    if let Some(rb) = rollback_of {
+    if let Some(rb) = m.rollback_of {
         if !rb.is_empty() {
             obj.insert("rollbackOf".into(), serde_json::Value::String(rb.to_string()));
         }
     }
-    let body = serde_json::Value::Object(obj).to_string();
+    serde_json::Value::Object(obj).to_string()
+}
+
+/// #5102 — POST the manifest once and classify. A connection failure (curl exit 7/28 -> no HTTP
+/// response, code 0) and a 502/503/504 are both "door still starting" = Transient. 409 is Conflict.
+/// 2xx is Landed. Anything else is a Permanent reject.
+pub fn post_manifest_once(door_url: &str, token: Option<&str>, m: &Manifest) -> PostAttempt {
+    let url = format!("{}/v1/cicd/deployments", door_url.trim_end_matches('/'));
+    let body = manifest_body(m);
 
     let mut cmd = Command::new("curl");
     cmd.args([
-        "-s",
-        "-S",
-        "-m",
-        "5",
-        "-X",
-        "POST",
-        "-H",
-        "Content-Type: application/json",
-        "-w",
-        "\n%{http_code}",
+        "-s", "-S", "-m", "5", "-X", "POST", "-H", "Content-Type: application/json", "-w", "\n%{http_code}",
     ]);
     let stdin_payload = match token {
         Some(tok) if !tok.is_empty() => {
@@ -2945,24 +2965,159 @@ pub fn post_deployment_manifest(
         cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("curl spawn failed: {}", e))?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return PostAttempt::Transient(format!("curl spawn failed: {}", e)),
+        };
         if let Some(mut si) = child.stdin.take() {
             use std::io::Write;
             let _ = si.write_all(cfg.as_bytes());
         }
-        child.wait_with_output().map_err(|e| format!("curl wait failed: {}", e))?
+        match child.wait_with_output() {
+            Ok(o) => o,
+            Err(e) => return PostAttempt::Transient(format!("curl wait failed: {}", e)),
+        }
     } else {
-        cmd.output().map_err(|e| format!("curl output failed: {}", e))?
+        match cmd.output() {
+            Ok(o) => o,
+            Err(e) => return PostAttempt::Transient(format!("curl output failed: {}", e)),
+        }
     };
 
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let lines: Vec<&str> = text.trim().rsplitn(2, '\n').collect();
     let code = lines.first().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
     let resp_body = if lines.len() > 1 { lines[1] } else { "" };
-    if code != 200 && code != 201 {
-        return Err(format!("POST {} returned {}: {}", url, code, resp_body));
+    match code {
+        200 | 201 => PostAttempt::Landed,
+        409 => PostAttempt::Conflict,
+        0 | 502 | 503 | 504 => PostAttempt::Transient(format!("door not ready (code {}): {}", code, resp_body)),
+        other => PostAttempt::Permanent(format!("POST {} returned {}: {}", url, other, resp_body)),
     }
-    Ok(dep_id)
+}
+
+/// #5102 — POST retry backoff (sleep BETWEEN attempts): 1,2,4,8,16s -> 6 attempts, each already
+/// bounded by curl -m5. Covers a cold Rust door start plus fuseki warmup (the 502 source).
+const POST_BACKOFF: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
+
+/// #5102 — door-ready probe backoff: its OWN small bound (1,2,4s -> 4 probes) so it can never add
+/// a second ~31s window to a deploy.
+const DOOR_PROBE_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+/// #5102 — POST with bounded retry while the door (athena-make :3360) is still starting. `backoff`
+/// is the sleep BETWEEN attempts; attempts = backoff.len()+1. Tests pass zero-duration delays so
+/// the suite never sleeps. The name in `m` is minted once by the caller and reused every attempt,
+/// so a 409 after an earlier transient is our own landed row (confirmed by GET-by-name), not a
+/// duplicate. A 409 with no prior transient is a real conflict -> Err. A door that never answers
+/// fails loudly -> Err, never a silent drop.
+pub fn post_manifest_retrying(door_url: &str, token: Option<&str>, m: &Manifest, backoff: &[Duration]) -> R<String> {
+    let max = backoff.len() + 1;
+    let mut had_transient = false;
+    for i in 0..max {
+        match post_manifest_once(door_url, token, m) {
+            PostAttempt::Landed => return Ok(m.name.to_string()),
+            PostAttempt::Conflict => {
+                if had_transient && door_has_deployment_named(door_url, m.name) {
+                    return Ok(m.name.to_string());
+                }
+                return Err(format!("deployment name conflict for {} (not our landed row)", m.name));
+            }
+            PostAttempt::Transient(e) => {
+                had_transient = true;
+                if i + 1 < max {
+                    sleep(backoff[i]);
+                    continue;
+                }
+                return Err(format!("door not ready after {} attempts: {}", max, e));
+            }
+            PostAttempt::Permanent(e) => return Err(e),
+        }
+    }
+    Err("post_manifest_retrying: no attempts".to_string())
+}
+
+/// #5102 — does the door hold a Deployment row with this exact name? GET /v1/cicd/deployments/<name>
+/// (200 = yes, 404 = no), confirmed live. The LIST endpoint is paged (100/page, >200 rows live, not
+/// date-ordered — Kade 06:12), so scanning page 1 misses a just-landed row; the by-name lookup is
+/// O(1) and exact, which is what makes the 409-after-transient "landed" check trustworthy.
+pub fn door_has_deployment_named(door_url: &str, name: &str) -> bool {
+    let url = format!("{}/v1/cicd/deployments/{}", door_url.trim_end_matches('/'), name);
+    match Command::new("curl")
+        .args(["-s", "-S", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", &url])
+        .output()
+    {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).trim() == "200",
+        Err(_) => false,
+    }
+}
+
+/// #5102 — poll the door until a GET /v1/cicd/deployments answers 2xx, so the pre-POST GET for the
+/// `previous` link isn't silently lost to a cold door. Its OWN bound (separate from the POST
+/// backoff) so it can never add a second long window. Returns false if the door never answers.
+pub fn wait_for_door_ready(door_url: &str, probe_backoff: &[Duration]) -> bool {
+    let url = format!("{}/v1/cicd/deployments", door_url.trim_end_matches('/'));
+    let max = probe_backoff.len() + 1;
+    for i in 0..max {
+        if let Ok(o) = Command::new("curl")
+            .args(["-s", "-S", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", &url])
+            .output()
+        {
+            let code = String::from_utf8_lossy(&o.stdout).trim().parse::<u16>().unwrap_or(0);
+            if (200..300).contains(&code) {
+                return true;
+            }
+        }
+        if i + 1 < max {
+            sleep(probe_backoff[i]);
+        }
+    }
+    false
+}
+
+/// #4773 AC3 — post verifiable deployment manifest to the door (/v1/cicd/deployments). Single
+/// attempt; mints the row name. The land path (record_deployment) uses post_manifest_retrying,
+/// which mints once and retries while the door starts (#5102).
+pub fn post_deployment_manifest(
+    door_url: &str,
+    token: Option<&str>,
+    card: u64,
+    commit: &str,
+    bin_name: &str,
+    cdhash: &str,
+    sha256: &str,
+    role: &str,
+    target_machine: &str,
+    previous: Option<&str>,
+    rollback_of: Option<&str>,
+) -> R<String> {
+    let name = mint_dep_id(card, bin_name);
+    let m = Manifest {
+        name: &name,
+        card,
+        commit,
+        bin: bin_name,
+        cdhash,
+        sha256,
+        role,
+        machine: target_machine,
+        previous,
+        rollback_of,
+    };
+    match post_manifest_once(door_url, token, &m) {
+        PostAttempt::Landed => Ok(name),
+        PostAttempt::Conflict => Err(format!("deployment name conflict for {}", name)),
+        PostAttempt::Transient(e) | PostAttempt::Permanent(e) => Err(e),
+    }
 }
 
 /// #4773 — resolve binary target path for codesign cdhash: prefers `<bin_path>-bin` if that file exists,
@@ -2995,26 +3150,41 @@ pub fn record_deployment(
     let door = env::var("CHORUS_DOOR").unwrap_or_else(|_| "http://127.0.0.1:3360".to_string());
     let token = resolve_deployer_token(home);
 
-    let latest = latest_deployment_for_binary(&door, bin);
+    // #5102 — mint the row name ONCE; every retry attempt reuses it so a 502-after-commit
+    // cannot become a second row.
+    let name = mint_dep_id(card, bin);
+    // #5102 — wait (its own bound) for the door to answer before the GET, so `previous` is not
+    // lost to a cold :3360. The 11-18/12-08 loss was a single POST against a door still starting.
+    let door_ready = wait_for_door_ready(&door, &DOOR_PROBE_BACKOFF);
+    if !door_ready {
+        // #5102 — the door never answered within its own bound, so the previous-link GET is skipped
+        // and the row ships with previous=None (previous was always best-effort). Warn on stderr so
+        // it is never silent; the POST below still retries on its own backoff, which is the real
+        // guarantee the row lands. No event string here — a registered spine/jsonl event for this
+        // rare deploy-internal degradation is not worth the readers it would need to describe it.
+        eprintln!("werk-deploy: warning: door {} not ready before the previous-link GET for {}; previous=None (the POST still retries)", door, crate_name);
+    }
+    let latest = if door_ready { latest_deployment_for_binary(&door, bin) } else { None };
     let (previous, rollback_of) = if rollback {
         (None, latest.as_deref())
     } else {
         (latest.as_deref(), None)
     };
-
-    match post_deployment_manifest(
-        &door,
-        token.as_deref(),
+    let manifest = Manifest {
+        name: &name,
         card,
         commit,
         bin,
-        &cdhash,
-        &sha256,
+        cdhash: &cdhash,
+        sha256: &sha256,
         role,
-        target_machine,
+        machine: target_machine,
         previous,
         rollback_of,
-    ) {
+    };
+
+    // #5102 — POST with bounded retry while the door starts; mint-once makes it exactly one row.
+    match post_manifest_retrying(&door, token.as_deref(), &manifest, &POST_BACKOFF) {
         Ok(dep_id) => {
             emit_spine(
                 home,
