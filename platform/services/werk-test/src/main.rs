@@ -2182,6 +2182,7 @@ fn unit_name(u: &TestUnit) -> &str {
 /// #3974 — bats with per-case capture: same suite-world as run_bats, but the
 /// TAP output becomes per-case results for the wire-back.
 fn run_bats_cases(werk: &str, suite: &str) -> (bool, Vec<(String, String)>, String) {
+    seed_suite_once(werk);
     let tmp = std::env::temp_dir().join(format!("werk-test-bats-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
     // #3974 — one script-suite variant, two runners: .bats via bats, .sh via
@@ -2523,7 +2524,26 @@ fn assert_only_in_card(werk: &str, suite: &str) -> bool {
     werk_test::assert_only_change(&diff)
 }
 
+/// #5091 (Wren 12-12 21:01) — seed the suite target once per run, before any shell
+/// suite's cargo runs, so an ephemeral werk's -suite is not cold (seed_suite_target:
+/// the account cache minus release/, #4555). cfg!(test) skips it so the suite-runner
+/// unit tests do no filesystem I/O. Best-effort; a failed or absent seed just builds cold.
+fn seed_suite_once(werk: &str) {
+    if cfg!(test) { return; }
+    static SEEDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SEEDED.get_or_init(|| {
+        let canonical = std::env::var("CHORUS_HOME").unwrap_or_default();
+        if canonical.is_empty() {
+            return "suite-seed-skipped: no CHORUS_HOME".to_string();
+        }
+        let note = werk_test::seed_suite_target(werk, &canonical, &werk_test::current_account());
+        println!("suite-cache: {}", note);
+        note
+    });
+}
+
 fn run_bats(werk: &str, suite: &str) -> (BatsOutcome, Vec<CaseResult>) {
+    seed_suite_once(werk);
     let tmp = std::env::temp_dir().join(format!("werk-test-bats-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
     // #4004 — a .sh suite is EXECUTED by bash, never handed to bats. run_bats_cases
@@ -5152,22 +5172,7 @@ mod suite_target_isolation_5091 {
         assert_eq!(target_of(&cmd).as_deref(), Some(suite_dir.as_str()),
             "a suite's cargo must be pinned to the -suite target, not the signed account dir");
     }
-
-    /// werk-test's OWN nextest lane reasserts the account dir after apply_suite_world,
-    /// so it keeps the seeded build cache (#4494/#4555). Mirrors run_cargo_sel's command
-    /// construction order; if the reassert were dropped, the own build would go cold in
-    /// the -suite dir.
-    #[test]
-    fn werk_tests_own_cargo_reasserts_the_account_target_after_suite_world() {
-        let werk = "/tmp/werk-5091b";
-        let acct = werk_test::current_account();
-        let account_dir = werk_test::account_target_dir(werk, &acct);
-        let mut cmd = Command::new("cargo");
-        cmd.env("CHORUS_CONTEXT", "");
-        cmd.args(["nextest", "run"]).current_dir(werk);
-        apply_suite_world(&mut cmd, werk);
-        cmd.env("CARGO_TARGET_DIR", &account_dir);
-        assert_eq!(target_of(&cmd).as_deref(), Some(account_dir.as_str()),
-            "werk-test's own nextest must build in the account's seeded target, not the -suite one");
-    }
+    // (werk-test's own nextest reasserts the account dir after apply_suite_world — see
+    // run_cargo_sel; a mirror test here could not go red if that reassert were dropped,
+    // so the comment there carries the intent, per Kade's #5091 slice-1 review.)
 }

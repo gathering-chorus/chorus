@@ -77,6 +77,20 @@ pub fn suite_target_dir(dir: &str, account: &str) -> String {
     format!("{}/target/{}-suite", dir, account)
 }
 
+/// #5091 (Wren 12-12 21:01) — warm the suite target like the account dir (#4555 cp -c
+/// clone), then drop its `release/`: a suite's `cargo test` (debug profile) reuses the
+/// seeded dep cache instead of rebuilding every dep in a cold ephemeral werk (the 16-min
+/// rocksdb, #4465), and no signed release binary is ever seeded into the suite-writable
+/// area. Best-effort, same contract as seed_account_target; a failed seed just builds
+/// cold. Returns seed_account_target's note.
+#[allow(dead_code)]
+pub fn seed_suite_target(werk: &str, canonical: &str, account: &str) -> String {
+    let dst = suite_target_dir(werk, account);
+    let note = seed_account_target(&dst, canonical, account, "suite");
+    let _ = std::fs::remove_dir_all(format!("{}/release", dst));
+    note
+}
+
 /// #4555 — where `account`'s release build of binary `bin` lands in `checkout`.
 pub fn built_binary(checkout: &str, account: &str, bin: &str) -> String {
     format!("{}/release/{}", account_target_dir(checkout, account), bin)
