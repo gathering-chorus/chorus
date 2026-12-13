@@ -24,6 +24,10 @@ trap stop_box EXIT
 "$HERE/aws-wine-diary-preflight.sh" || { echo "FAIL preflight"; exit 1; }
 "$HERE/aws-wine-diary-provision.sh" || { echo "FAIL provision"; exit 1; }
 
+# 0b. upload the box's inputs (source + vendored chorus-oidc + newest nightly backup pair) to the
+#     NOW-provisioned bucket, before box-deploy fetches them (provision must run first).
+"$HERE/aws-wine-diary-upload-inputs.sh" || { echo "FAIL upload-inputs"; exit 1; }
+
 # 1. start the tagged box, wait for it + SSM
 iid=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test \
   Name=instance-state-name,Values=stopped,running \

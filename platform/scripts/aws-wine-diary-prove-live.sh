@@ -20,7 +20,8 @@ export AWS_REGION="${AWS_REGION:-us-east-1}"
 export AWS_SHARED_CREDENTIALS_FILE="${AWS_SHARED_CREDENTIALS_FILE:-/Users/jeffbridwell/.aws/credentials}"
 export RUN_LIVE_AWS=1
 
-bash "$here/aws-wine-diary-upload-inputs.sh" || { echo "prove-live: FAIL upload-inputs"; exit 1; }
+# oncall provisions the bucket first, then uploads the inputs (aws-wine-diary-upload-inputs.sh), then
+# starts the box and fetches them — so prove-live just hands oncall the input keys and the creds.
 WD_SRC_KEY="${WD_SRC_KEY:-src/wine-diary-src.tgz}" \
 WD_DUMP_KEY="${WD_DUMP_KEY:-data/latest.trig}" \
 WD_PHOTOS_KEY="${WD_PHOTOS_KEY:-data/photos.tgz}" \
