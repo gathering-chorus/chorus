@@ -15,6 +15,13 @@ if [ "${1:-}" != "--live" ] && [ "${RUN_LIVE_AWS:-}" != "1" ]; then
   echo "prove-live: SKIP (pass --live to run the real EC2 proof — no EC2 spun)"
   exit 0
 fi
+# Tee the whole live chain to a world-readable log so the real error is readable off-box: the chorus
+# test-event logger redacts the bats output ("no reason captured"), and the inner oncall/provision
+# output lives only in the bats capture, so without this a failure is invisible from another account.
+LOG="${WD_PROVE_LOG:-/tmp/5115-prove-live.log}"
+{ : > "$LOG"; } 2>/dev/null && chmod a+r "$LOG" 2>/dev/null || true
+exec > >(tee -a "$LOG") 2>&1
+echo "prove-live: live proof start $(date -u +%FT%TZ 2>/dev/null)"
 export AWS_PROFILE="${AWS_PROFILE:-wine-diary-test}"
 export AWS_REGION="${AWS_REGION:-us-east-1}"
 export AWS_SHARED_CREDENTIALS_FILE="${AWS_SHARED_CREDENTIALS_FILE:-/Users/jeffbridwell/.aws/credentials}"
