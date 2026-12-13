@@ -2,6 +2,7 @@
   "_comment": "#3870 — authored label→Service mapping. The generator emits deploys edges from this; every graph row stays machine-written. A label here with no observed instance becomes a LOUD MappingStaleness finding; an unknown Service IRI refuses at generate. Add entries as Services are authored — this file is the ONLY hand-edited surface, and both drift directions guard it.",
   "com.security.css": "service-identity",
   "com.security.css.wine-diary": "service-identity",
+  "com.wine-diary.api": "service-wine-diary-api",
   "com.chorus.clearing": "service-clearing",
   "com.chorus.clearing-v2": "service-clearing",
   "com.chorus.go": "service-werk",
