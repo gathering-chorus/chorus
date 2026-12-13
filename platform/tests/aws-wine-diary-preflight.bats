@@ -30,22 +30,23 @@ setup() { ROOT="${BATS_TEST_DIRNAME}/../.."; PF="$ROOT/platform/scripts/aws-wine
   grep -q 'dry-run' "$PF"
 }
 
-@test "NEGATIVE PROOF: a denied action fails the preflight, by name (stubbed aws)" {
+@test "a simulate not-allowed is ADVISORY — preflight still OK (provision is the real gate)" {
+  # simulate-principal-policy gives false not-allowed for a region/tag/resource-scoped policy when no
+  # context is passed, so it must not gate; the hard gates are the principal (sts) and the dry-run.
   bin="$BATS_TEST_TMPDIR/bin"; mkdir -p "$bin"
   cat > "$bin/aws" <<'STUB'
 #!/usr/bin/env bash
-args="$*"
-case "$args" in
-  *"sts get-caller-identity"*)      echo "arn:aws:iam::111122223333:user/wine-diary-test-bot"; exit 0 ;;
-  *"simulate-principal-policy"*)    echo "s3:PutBucketPolicy"; exit 0 ;;   # one DENIED action
-  *)                                exit 0 ;;
+case "$*" in
+  *"sts get-caller-identity"*)   echo "arn:aws:iam::111122223333:user/wine-diary-test-bot"; exit 0 ;;
+  *"simulate-principal-policy"*) echo "s3:PutBucketPolicy"; exit 0 ;;   # a not-allowed without context
+  *)                             exit 0 ;;
 esac
 STUB
   chmod +x "$bin/aws"
   PATH="$bin:$PATH" run bash "$PF"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"s3:PutBucketPolicy"* ]] || return 1
-  [[ "$output" == *"DENIED"* ]] || return 1
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"advisory"* ]] || return 1
+  [[ "$output" == *"PREFLIGHT OK"* ]] || return 1
 }
 
 @test "NEGATIVE PROOF: a wrong principal fails the preflight (stubbed aws)" {

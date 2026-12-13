@@ -28,9 +28,14 @@ denied=$(aws iam simulate-principal-policy --policy-source-arn "$arn" --action-n
   --query 'EvaluationResults[?EvalDecision!=`allowed`].EvalActionName' --output text 2>&1) \
   || { echo "FAIL simulate-principal-policy: $denied"; exit 1; }
 if [ -n "$denied" ]; then
-  echo "FAIL preflight — these actions are DENIED by the scoped policy:"; printf '  %s\n' $denied; fail=1
+  # simulate-principal-policy here passes NO resource ARNs and NO condition context, so a region/tag/
+  # resource-scoped policy evaluates these as not-allowed even when correctly granted (iam:Simulate-
+  # PrincipalPolicy itself lands in this list though the call just succeeded). Advisory only — the real
+  # gate is provision's live operations (and the optional dry-run), which fail loud if a grant is missing.
+  note "simulate reports these not-allowed WITHOUT request context — expected for a scoped policy, advisory only (provision is the real gate):"
+  printf '  (advisory) %s\n' $denied
 else
-  note "all $(printf '%s\n' $ACTIONS | wc -w | tr -d ' ') actions allowed"
+  note "simulate: all $(printf '%s\n' $ACTIONS | wc -w | tr -d ' ') actions allowed even without context"
 fi
 
 # 3. optional run-instances dry-run — catches resource/condition gaps simulate can miss. Needs a real
