@@ -31,14 +31,14 @@ ssm_run "ensure build toolchain" 'command -v cargo >/dev/null || (sudo dnf -y in
 
 # 3. source + build (cache the binary on S3 by the source tarball's hash; a cached binary skips cargo)
 : "${WD_SRC_KEY:?set WD_SRC_KEY to the s3 key of the uploaded source tarball (pipeline builds it)}"
-ssm_run "fetch source" "set -e; aws s3 cp s3://$BUCKET/$WD_SRC_KEY /tmp/src.tgz --region $AWS_REGION; rm -rf /opt/wine-diary; sudo mkdir -p /opt/wine-diary; sudo chown ec2-user /opt/wine-diary; tar xzf /tmp/src.tgz -C /opt/wine-diary; ls /opt/wine-diary" || exit 1
+ssm_run "fetch source" "set -e; aws s3 cp s3://$BUCKET/$WD_SRC_KEY /tmp/src.tgz --region $AWS_REGION; rm -rf /opt/wine-diary; sudo mkdir -p /opt/wine-diary; sudo chown ec2-user /opt/wine-diary; tar xzf /tmp/src.tgz -C /opt/wine-diary; sed -i 's#\.\./\.\./\.\./chorus/platform/services/chorus-oidc#/opt/wine-diary/_vendor/chorus-oidc#' /opt/wine-diary/api/Cargo.toml; ls /opt/wine-diary /opt/wine-diary/_vendor" || exit 1
 sha=$(aws s3api head-object --bucket "$BUCKET" --key "$WD_SRC_KEY" --query ETag --output text 2>/dev/null | tr -d '"')
 binkey="bin/wine-diary-api-${sha:-unknown}"
 if [ -n "$sha" ] && aws s3api head-object --bucket "$BUCKET" --key "$binkey" >/dev/null 2>&1; then
   note "cached binary $binkey — skipping build"
   ssm_run "install cached binary" "aws s3 cp s3://$BUCKET/$binkey /opt/wine-diary/wine-diary-api --region $AWS_REGION; chmod +x /opt/wine-diary/wine-diary-api" || exit 1
 else
-  ssm_run "cargo build --release -j1" 'cd /opt/wine-diary && CARGO_BUILD_JOBS=1 ~/.cargo/bin/cargo build --release -j1 2>&1 | tail -8; test -f target/release/wine-diary-api && cp target/release/wine-diary-api ./wine-diary-api' || exit 1
+  ssm_run "cargo build --release -j1" 'cd /opt/wine-diary/api && CARGO_BUILD_JOBS=1 ~/.cargo/bin/cargo build --release -j1 2>&1 | tail -8; test -f target/release/wine-diary-api && cp target/release/wine-diary-api /opt/wine-diary/wine-diary-api' || exit 1
   [ -n "$sha" ] && ssm_run "cache binary to S3" "aws s3 cp /opt/wine-diary/wine-diary-api s3://$BUCKET/$binkey --region $AWS_REGION" || true
 fi
 
