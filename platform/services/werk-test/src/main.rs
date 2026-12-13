@@ -2182,6 +2182,7 @@ fn unit_name(u: &TestUnit) -> &str {
 /// #3974 — bats with per-case capture: same suite-world as run_bats, but the
 /// TAP output becomes per-case results for the wire-back.
 fn run_bats_cases(werk: &str, suite: &str) -> (bool, Vec<(String, String)>, String) {
+    seed_suite_once(werk);
     let tmp = std::env::temp_dir().join(format!("werk-test-bats-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
     // #3974 — one script-suite variant, two runners: .bats via bats, .sh via
@@ -2523,7 +2524,26 @@ fn assert_only_in_card(werk: &str, suite: &str) -> bool {
     werk_test::assert_only_change(&diff)
 }
 
+/// #5091 (Wren 12-12 21:01) — seed the suite target once per run, before any shell
+/// suite's cargo runs, so an ephemeral werk's -suite is not cold (seed_suite_target:
+/// the account cache minus release/, #4555). cfg!(test) skips it so the suite-runner
+/// unit tests do no filesystem I/O. Best-effort; a failed or absent seed just builds cold.
+fn seed_suite_once(werk: &str) {
+    if cfg!(test) { return; }
+    static SEEDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SEEDED.get_or_init(|| {
+        let canonical = std::env::var("CHORUS_HOME").unwrap_or_default();
+        if canonical.is_empty() {
+            return "suite-seed-skipped: no CHORUS_HOME".to_string();
+        }
+        let note = werk_test::seed_suite_target(werk, &canonical, &werk_test::current_account());
+        println!("suite-cache: {}", note);
+        note
+    });
+}
+
 fn run_bats(werk: &str, suite: &str) -> (BatsOutcome, Vec<CaseResult>) {
+    seed_suite_once(werk);
     let tmp = std::env::temp_dir().join(format!("werk-test-bats-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
     // #4004 — a .sh suite is EXECUTED by bash, never handed to bats. run_bats_cases
@@ -2764,6 +2784,17 @@ fn apply_suite_world(cmd: &mut Command, werk: &str) {
     // data and failed the card's own rename. bats had the pin
     // (#4392); jest and cargo did not.
     cmd.env("CHORUS_ROOT", werk);
+    // #5091 AC1 — any cargo a suite spawns (a bats running `cargo build/test`, a
+    // script, a *.test.sh) builds into the suite's OWN target, never the account's
+    // release folder that werk-build signs and deploy copies. On 2026-12-06 a bats
+    // ran `cargo test -p chorus-runner` with no CARGO_TARGET_DIR pin, so cargo
+    // relinked chorus-runner UNSIGNED over werk-build's signed binary in the one
+    // target, and #5081's land refused the unsigned copy at deploy-prod. Set directly
+    // (not via suite_world_env, which yields to an inherited value): a suite must not
+    // be able to point its cargo back at the signed folder. werk-test's own nextest
+    // lane reasserts the account dir after this call (run_cargo_sel), keeping its
+    // seeded cache; a suite's rogue cargo cannot.
+    cmd.env("CARGO_TARGET_DIR", werk_test::suite_target_dir(werk, &werk_test::current_account()));
     // OUTSIDE the werk tree: an untracked dir inside it would trip the
     // teardown's refuse-if-dirty at accept (#3431).
     let slot = Path::new(werk).file_name().and_then(|s| s.to_str()).unwrap_or("werk");
@@ -2959,8 +2990,14 @@ fn run_cargo_sel(werk: &str, name: &str, quarantined: &[&str], exclude_bins: &[&
     let mut cmd = Command::new("cargo");
     // #3918 — test child: cleared, so the membrane still refuses it (see child_context).
     cmd.env("CHORUS_CONTEXT", "");
-    cmd.args(&args).current_dir(&dir).env("CARGO_TARGET_DIR", &target_dir);
+    cmd.args(&args).current_dir(&dir);
     apply_suite_world(&mut cmd, werk);
+    // #5091 AC1 — werk-test's OWN nextest keeps the account's seeded build cache
+    // (#4494/#4555; the 16-min rocksdb rebuild otherwise). apply_suite_world above
+    // pins the isolated suite target for a suite's spawned cargo, so reassert the
+    // account dir here, after it. nextest builds test binaries in the dev profile —
+    // never the signed release binary — so this folder's release/ stays untouched.
+    cmd.env("CARGO_TARGET_DIR", &target_dir);
     match output_with_progress(&mut cmd, name) {
         Ok(o) => {
             let ok = o.status.success();
@@ -5099,4 +5136,43 @@ mod nightly_no_bundle_5060 {
         let why = failed.get("platform/tests/x.bats").expect("the suite fails with no bundle");
         assert!(why.contains("the test step never builds"), "{why}");
     }
+}
+
+/// #5091 AC1 — a suite's cargo builds in the werk's own -suite target, never the
+/// account's release folder that werk-build signs. The on-disk proof (a real cargo
+/// build does not clobber a signed binary) is the registered shell suite
+/// test-werk-test-isolated-target.sh; this is the fast wiring guard.
+#[cfg(test)]
+mod suite_target_isolation_5091 {
+    use super::*;
+
+    fn target_of(cmd: &Command) -> Option<String> {
+        cmd.get_envs().find(|(k, _)| *k == "CARGO_TARGET_DIR")
+            .and_then(|(_, v)| v).map(|v| v.to_string_lossy().into_owned())
+    }
+
+    /// The pin wins over an inherited CARGO_TARGET_DIR: the pipeline sets the account
+    /// dir, and a bats `cargo build --release` would land there (over werk-build's
+    /// signed binary, #5081) without this. apply_suite_world repins it to the -suite dir.
+    #[test]
+    fn apply_suite_world_pins_cargo_to_the_suite_target_over_an_inherited_account_dir() {
+        let werk = "/tmp/werk-5091";
+        let acct = werk_test::current_account();
+        let account_dir = werk_test::account_target_dir(werk, &acct);
+        let suite_dir = werk_test::suite_target_dir(werk, &acct);
+        assert_ne!(account_dir, suite_dir, "the suite target must differ from the account's");
+        // the pipeline's account pin is in the parent env (nextest runs each test in
+        // its own process, so this set_var cannot race another test) …
+        std::env::set_var("CARGO_TARGET_DIR", &account_dir);
+        let mut cmd = Command::new("true");
+        apply_suite_world(&mut cmd, werk);
+        std::env::remove_var("CARGO_TARGET_DIR");
+        // … and the suite still builds in its own target, never the signed folder.
+        // NEGATIVE PROOF: drop the apply_suite_world line and this reads the account dir.
+        assert_eq!(target_of(&cmd).as_deref(), Some(suite_dir.as_str()),
+            "a suite's cargo must be pinned to the -suite target, not the signed account dir");
+    }
+    // (werk-test's own nextest reasserts the account dir after apply_suite_world — see
+    // run_cargo_sel; a mirror test here could not go red if that reassert were dropped,
+    // so the comment there carries the intent, per Kade's #5091 slice-1 review.)
 }
