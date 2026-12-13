@@ -30,7 +30,7 @@ trap stop_box EXIT
 
 # 1. start the tagged box, wait for it + SSM
 iid=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test \
-  Name=instance-state-name,Values=stopped,running \
+  Name=instance-state-name,Values=pending,running,stopping,stopped \
   --query 'Reservations[].Instances[0].InstanceId' --output text)
 [ -n "$iid" ] && [ "$iid" != "None" ] || { echo "FAIL: no tagged instance after provision"; exit 1; }
 aws ec2 start-instances --instance-ids "$iid" >/dev/null; note "starting $iid"

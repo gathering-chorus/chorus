@@ -80,9 +80,6 @@ else
                          'ResourceType=volume,Tags=[{Key=Project,Value=wine-diary-test}]' \
     --query 'Instances[0].InstanceId' --output text) \
     || { echo "FAIL: run-instances"; exit 1; }
-  note "created $iid (t4g.small, gp3 20GB, tagged $TAG, profile $PROFILE_NAME)"
-  aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
-  aws ec2 stop-instances --instance-ids "$iid" >/dev/null 2>&1 || true
-  note "box $iid left stopped (oncall starts it for the proof, stops it after)"
+  note "created $iid (t4g.small, gp3 20GB, tagged $TAG, profile $PROFILE_NAME); it comes up running — oncall proves on it, then its EXIT trap leaves it stopped (mostly-off between runs)"
 fi
 echo "PROVISION OK (resting infra + tagged box created, left stopped; oncall starts/stops it)"
