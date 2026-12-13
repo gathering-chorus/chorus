@@ -63,6 +63,20 @@ pub fn account_target_dir(dir: &str, account: &str) -> String {
     format!("{}/target/{}", dir, account)
 }
 
+/// #5091 AC1 — where a TEST SUITE's own cargo builds: a sibling of the account's
+/// build folder (`<dir>/target/<account>-suite`), never `account_target_dir`, whose
+/// `release/` holds werk-build's signed binaries. On 2026-12-06 a bats ran
+/// `cargo test -p chorus-runner` with no CARGO_TARGET_DIR pin; cargo relinked
+/// chorus-runner UNSIGNED into the one account target over werk-build's signed
+/// binary, and #5081's land refused the unsigned copy at deploy-prod. A suite's
+/// cargo lands here instead, so the signed binary is never touched.
+/// #[allow(dead_code)] — target_seed.rs is include!'d into werk-build, werk-test and
+/// werk-deploy; only werk-test's suite runner calls this, so the other two would warn.
+#[allow(dead_code)]
+pub fn suite_target_dir(dir: &str, account: &str) -> String {
+    format!("{}/target/{}-suite", dir, account)
+}
+
 /// #4555 — where `account`'s release build of binary `bin` lands in `checkout`.
 pub fn built_binary(checkout: &str, account: &str, bin: &str) -> String {
     format!("{}/release/{}", account_target_dir(checkout, account), bin)
