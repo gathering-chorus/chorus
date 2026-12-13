@@ -1522,29 +1522,13 @@ app.get('/api/chorus/domain/:name/blast-radius', async (req: Request, res: Respo
   res.status(r.status).json(r.body);
 });
 
-// GET /api/chorus/domain/:name/releases — domain-scoped deploy history (#1910)
-// Git-first: parse ACP commits, match card domain tags, return newest first.
+// GET /api/chorus/domain/:name/releases — a domain's Deployment rows, newest first (#5102).
+// #5102 — rewritten off git log: a release is a Deployment row (/v1/cicd/deployments) that belongs
+// to the domain THROUGH its unit's UnitDomainMapping (unitdomain-<unit>, hasDomain), read through
+// the model door (domainFacetDeps.owl), never git log or card tags.
 import { fetchChorusDomainReleases } from './handlers/chorus-domain-releases';
 app.get('/api/chorus/domain/:name/releases', async (req: Request, res: Response) => {
-  // #3039 — was execSync('git log', UNBOUNDED full history) on the event loop:
-  // a cold route that froze the WHOLE process for up to its 10s timeout whenever
-  // git contended on the shared repo (the measured 6.24s idle stall). Now read
-  // async (off the loop) and bounded (-n 300 — deploy history needs recent acps,
-  // not the entire history). The handler stays sync; we hand it the pre-fetched
-  // string, so no handler/test ripple.
-  let gitLogOut = '';
-  try {
-    const { stdout } = await execAsync('git log -n 300 --format="%H|%aI|%s"', {
-      cwd: REPO_ROOT, encoding: 'utf-8', timeout: 10000,
-    });
-    gitLogOut = stdout;
-  } catch {
-    gitLogOut = ''; // handler treats empty as zero releases (same as the old catch)
-  }
-  const r = fetchChorusDomainReleases(
-    { gitLog: () => gitLogOut, getCards: getBoardCards, envelope: athenaEnvelope },
-    req.params.name,
-  );
+  const r = await fetchChorusDomainReleases(domainFacetDeps(), req.params.name);
   res.status(r.status).json(r.body);
 });
 
