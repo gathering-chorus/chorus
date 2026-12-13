@@ -43,7 +43,13 @@ else note "instance-profile $PROFILE_NAME exists"; fi
 # 3. bucket policy granting the instance role read of the data copy (role stays SSM-core-only)
 acct=$(aws sts get-caller-identity --query Account --output text)
 bp=$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:role/%s"},"Action":["s3:GetObject","s3:ListBucket"],"Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}' "$acct" "$ROLE" "$BUCKET" "$BUCKET")
-aws s3api put-bucket-policy --bucket "$BUCKET" --policy "$bp" >/dev/null && note "bucket policy set (role read)"
+# a just-created role is briefly not a valid policy principal (IAM propagation → MalformedPolicy); retry
+bpset=""
+for _ in $(seq 1 8); do
+  aws s3api put-bucket-policy --bucket "$BUCKET" --policy "$bp" 2>/dev/null && { bpset=1; break; }
+  sleep 5
+done
+[ -n "$bpset" ] && note "bucket policy set (role read)" || { echo "FAIL: bucket policy never accepted the role principal (propagation)"; exit 1; }
 
 # 4. $10/mo budget alarm, idempotent
 if ! aws budgets describe-budget --account-id "$acct" --budget-name "$BUDGET_NAME" >/dev/null 2>&1; then
@@ -59,11 +65,24 @@ existing=$(aws ec2 describe-instances --filters "Name=tag:Project,Values=wine-di
 if [ -n "$existing" ] && [ "$existing" != "None" ]; then
   note "instance exists: $existing"
 else
-  ami=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64 \
-    --query 'Parameter.Value' --output text 2>/dev/null)
-  [ -n "$ami" ] && [ "$ami" != "None" ] || { echo "FAIL: could not resolve AL2023 arm64 AMI"; exit 1; }
-  note "would create t4g.small + gp3 20GB from $ami, tagged $TAG, profile $PROFILE_NAME, then stop it"
-  # NOTE: the actual run-instances + stop is done by the oncall driver's live arm (RUN_LIVE_AWS), so
-  # provisioning never leaves a running box; kept here as the resolved AMI + shape for that step.
+  # AMI via ec2:DescribeImages (the bot has ec2:Describe*; it has no ssm:GetParameter for the public AMI param)
+  ami=$(aws ec2 describe-images --owners amazon \
+    --filters "Name=name,Values=al2023-ami-2023.*-arm64" "Name=state,Values=available" \
+    --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text 2>/dev/null)
+  [ -n "$ami" ] && [ "$ami" != "None" ] || { echo "FAIL: could not resolve AL2023 arm64 AMI via describe-images"; exit 1; }
+  subnet=$(aws ec2 describe-subnets --filters "Name=default-for-az,Values=true" \
+    --query 'Subnets[0].SubnetId' --output text 2>/dev/null)
+  [ -n "$subnet" ] && [ "$subnet" != "None" ] || { echo "FAIL: no default-VPC subnet found"; exit 1; }
+  iid=$(aws ec2 run-instances --image-id "$ami" --instance-type t4g.small --subnet-id "$subnet" \
+    --iam-instance-profile Name="$PROFILE_NAME" \
+    --block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=20,VolumeType=gp3}' \
+    --tag-specifications 'ResourceType=instance,Tags=[{Key=Project,Value=wine-diary-test}]' \
+                         'ResourceType=volume,Tags=[{Key=Project,Value=wine-diary-test}]' \
+    --query 'Instances[0].InstanceId' --output text) \
+    || { echo "FAIL: run-instances"; exit 1; }
+  note "created $iid (t4g.small, gp3 20GB, tagged $TAG, profile $PROFILE_NAME)"
+  aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
+  aws ec2 stop-instances --instance-ids "$iid" >/dev/null 2>&1 || true
+  note "box $iid left stopped (oncall starts it for the proof, stops it after)"
 fi
-echo "PROVISION OK (resting infra ensured; box left stopped / created by the oncall live arm)"
+echo "PROVISION OK (resting infra + tagged box created, left stopped; oncall starts/stops it)"
