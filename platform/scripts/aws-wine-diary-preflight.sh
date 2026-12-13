@@ -36,8 +36,7 @@ fi
 # 3. optional run-instances dry-run — catches resource/condition gaps simulate can miss. Needs a real
 #    AMI + subnet, so only when the live arm is on (RUN_LIVE_AWS=1) and both are given; else skipped
 #    (step 2 is the always-on gate). Creates nothing (--dry-run).
-if [ "${RUN_LIVE_AWS:-}" = "1" ]; then
-  [ -n "${WD_AMI:-}" ] && [ -n "${WD_SUBNET:-}" ] || { echo "FAIL dry-run: RUN_LIVE_AWS set but WD_AMI/WD_SUBNET missing"; exit 1; }
+if [ "${RUN_LIVE_AWS:-}" = "1" ] && [ -n "${WD_AMI:-}" ] && [ -n "${WD_SUBNET:-}" ]; then
   dr=$(aws ec2 run-instances --dry-run --image-id "$WD_AMI" --instance-type t4g.small \
        --subnet-id "$WD_SUBNET" --iam-instance-profile Name=wine-diary-test-instance \
        --tag-specifications 'ResourceType=instance,Tags=[{Key=Project,Value=wine-diary-test}]' 2>&1 || true)
@@ -46,6 +45,8 @@ if [ "${RUN_LIVE_AWS:-}" = "1" ]; then
     *UnauthorizedOperation*) echo "FAIL ec2 run-instances dry-run DENIED: $dr"; fail=1 ;;
     *)                       echo "FAIL ec2 dry-run unexpected error (not a pass): $dr"; fail=1 ;;
   esac
+elif [ "${RUN_LIVE_AWS:-}" = "1" ]; then
+  note "run-instances dry-run skipped: WD_AMI/WD_SUBNET are chosen by provision, so unknown pre-provision — the always-on simulate (step 2) covers RunInstances perms; provision runs the real launch and fails loud if denied"
 fi
 
 [ "$fail" = 0 ] && echo "PREFLIGHT OK" || echo "PREFLIGHT FAILED"
