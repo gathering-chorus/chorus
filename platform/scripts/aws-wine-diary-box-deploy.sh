@@ -31,14 +31,14 @@ ssm_run(){ # <description> <shell-command>
 }
 
 # 1. 2GB swap (idempotent) — RocksDB C++ build needs headroom on a 2GB box
-ssm_run "ensure 2GB swap" 'test -f /swapfile || (sudo dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile); free -m | awk "/Swap/{print \"swap MB:\",\$2}"' || exit 1
+ssm_run "ensure 2GB swap" 'test -f /swapfile || (sudo dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null); sudo swapon /swapfile 2>/dev/null || true; free -m | awk "/Swap/{print \"swap MB:\",\$2}"' || exit 1
 
 # 2. toolchain (idempotent): rustup + clang/cmake for librocksdb-sys
 ssm_run "ensure build toolchain" 'command -v cargo >/dev/null || (sudo dnf -y install gcc gcc-c++ clang cmake make >/dev/null 2>&1; curl -sSf https://sh.rustup.rs | sh -s -- -y >/dev/null 2>&1); ~/.cargo/bin/cargo --version 2>/dev/null || cargo --version' || exit 1
 
 # 3. source + build (cache the binary on S3 by the source tarball's hash; a cached binary skips cargo)
 : "${WD_SRC_KEY:?set WD_SRC_KEY to the s3 key of the uploaded source tarball (pipeline builds it)}"
-ssm_run "fetch source" "set -e; aws s3 cp s3://$BUCKET/$WD_SRC_KEY /tmp/src.tgz --region $AWS_REGION; rm -rf /opt/wine-diary; sudo mkdir -p /opt/wine-diary; sudo chown ec2-user /opt/wine-diary; tar xzf /tmp/src.tgz -C /opt/wine-diary; sed -i 's#\.\./\.\./\.\./chorus/platform/services/chorus-oidc#/opt/wine-diary/_vendor/chorus-oidc#' /opt/wine-diary/api/Cargo.toml; ls /opt/wine-diary /opt/wine-diary/_vendor" || exit 1
+ssm_run "fetch source" "set -e; aws s3 cp s3://$BUCKET/$WD_SRC_KEY /tmp/src.tgz --region $AWS_REGION; rm -rf /opt/wine-diary; sudo mkdir -p /opt/wine-diary; sudo chown ec2-user /opt/wine-diary; tar xzf /tmp/src.tgz -C /opt/wine-diary; sed -i 's#\.\./\.\./\.\./chorus/platform/services/chorus-oidc#/opt/wine-diary/_vendor/chorus/platform/services/chorus-oidc#' /opt/wine-diary/api/Cargo.toml; ls /opt/wine-diary /opt/wine-diary/_vendor/chorus/platform/services /opt/wine-diary/_vendor/chorus/platform/api/src/sparql" || exit 1
 sha=$(aws s3api head-object --bucket "$BUCKET" --key "$WD_SRC_KEY" --query ETag --output text 2>/dev/null | tr -d '"')
 binkey="bin/wine-diary-api-${sha:-unknown}"
 if [ -n "$sha" ] && aws s3api head-object --bucket "$BUCKET" --key "$binkey" >/dev/null 2>&1; then

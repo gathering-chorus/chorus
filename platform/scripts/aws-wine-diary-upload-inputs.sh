@@ -22,11 +22,18 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 # 1. source tarball: the wine-diary repo at the root PLUS chorus-oidc vendored at _vendor/chorus-oidc.
 #    wine-diary/api's only path dep is chorus-oidc (self-contained, no further path deps); box-deploy
 #    repoints the Cargo.toml at the vendored copy so the crate builds standalone on the box (BQ 16:00).
-OIDC="${WD_OIDC_DIR:-/Users/jeffbridwell/CascadeProjects/chorus/platform/services/chorus-oidc}"
+CHORUS_SRC="${WD_CHORUS_DIR:-/Users/jeffbridwell/CascadeProjects/chorus}"
+OIDC="$CHORUS_SRC/platform/services/chorus-oidc"
+SPARQL="$CHORUS_SRC/platform/api/src/sparql"   # chorus-oidc include_str!s ../../../api/src/sparql/principal-scope.rq
 [ -d "$OIDC" ] || fail "chorus-oidc dir $OIDC missing (needed to vendor into the box source)"
-stage="$tmp/src"; mkdir -p "$stage/_vendor/chorus-oidc"
+[ -d "$SPARQL" ] || fail "chorus api sparql dir $SPARQL missing (chorus-oidc include_str!s principal-scope.rq from it)"
+stage="$tmp/src"
+# Vendor chorus-oidc AND the chorus api/src/sparql it include_str!s, at the SAME relative layout the
+# source expects (chorus-oidc/src -> ../../../api/src/sparql), so the box build resolves the include.
+mkdir -p "$stage/_vendor/chorus/platform/services/chorus-oidc" "$stage/_vendor/chorus/platform/api/src/sparql"
 tar cf - -C "$SRC_DIR" --exclude .git --exclude target --exclude node_modules . | tar xf - -C "$stage" || fail "stage wine-diary"
-tar cf - -C "$OIDC" --exclude .git --exclude target . | tar xf - -C "$stage/_vendor/chorus-oidc" || fail "stage chorus-oidc"
+tar cf - -C "$OIDC" --exclude .git --exclude target . | tar xf - -C "$stage/_vendor/chorus/platform/services/chorus-oidc" || fail "stage chorus-oidc"
+tar cf - -C "$SPARQL" . | tar xf - -C "$stage/_vendor/chorus/platform/api/src/sparql" || fail "stage chorus sparql"
 tar czf "$tmp/src.tgz" -C "$stage" . || fail "tar source"
 aws s3 cp "$tmp/src.tgz" "s3://$BUCKET/src/wine-diary-src.tgz" --region "$AWS_REGION" || fail "upload source"
 
