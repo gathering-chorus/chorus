@@ -30,7 +30,7 @@ ssm_run(){ local desc="$1" cmd="$2" params cid st
 out=$(ssm_run "sign in as 678a + list bottles (on-box)" '
 set -e
 t0=$(date +%s)
-tok=$(/opt/wine-diary/mint-by-name.sh aws-probe) || { echo "MINT-FAIL (DEFAULT helper — confirm)"; exit 1; }
+tok=$(/opt/wine-diary/mint-by-name.sh aws-probe 2>/tmp/mint.err) || { echo "MINT-FAIL rc=$? :: $(tr "\n" " " </tmp/mint.err | tail -c 500)"; exit 1; }
 t1=$(date +%s)
 code=$(curl -s -o /tmp/b.json -w "%{http_code}" -H "Authorization: Bearer $tok" "http://127.0.0.1:3510/wine-diary/wine-diary-bottles/bottles?limit=1000")
 t2=$(date +%s)
