@@ -59,7 +59,7 @@ ssm_run "load TriG into the embedded store" "WINE_DIARY_STORE_KIND=embedded WINE
 # aws-probe is box-only (not in people.trig), so load_at_start never overwrites it (BQ 16:48).
 ssm_run "load aws-probe Principal (:security) + Read grant (:access)" 'set -e
 cat > /opt/wine-diary/aws-probe-grant.trig <<TRIG
-@prefix wd: <urn:wine-diary:ontology#> .
+@prefix wd: <https://jeffbridwell.com/wine-diary#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 @prefix acl: <http://www.w3.org/ns/auth/acl#> .
