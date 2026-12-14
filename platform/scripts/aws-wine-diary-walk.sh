@@ -76,6 +76,11 @@ if [ -n "$CHECK" ]; then
   done
   [ "$online" = "Online" ] || { echo "WALK-CHECK FAIL: SSM not Online for $iid"; exit 1; }
   note "SSM online for $iid"
+  # start-only boots the enabled units, but they need a few seconds — wait for CSS :13611 + diary :3510
+  # to answer before the on-box check (box-deploy waits at deploy; start-only must wait too). The curls
+  # end in `|| echo 000` so a connect-refused probe is "not ready yet", retried, not a hard error.
+  ssm_run "wait for CSS :$BOX_CSS + diary :3510 ready" "r=\"\"; for _ in \$(seq 1 45); do a=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:$BOX_CSS/.account/ 2>/dev/null || echo 000); b=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:3510/ 2>/dev/null || echo 000); [ \"\$a\" != 000 ] && [ \"\$b\" != 000 ] && { echo \"ready css=\$a diary=\$b\"; r=1; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo NOT-READY; exit 1; }" 60 \
+    || { echo "WALK-CHECK FAIL: services not ready on the box after start"; exit 1; }
   # one on-box script (base64, no quoting): page served as text/html, issuer answers, probe signs in and
   # lists the real bottles. mint-by-name defaults to the box CSS :13611 (set by box-deploy).
   CHK_B64=$(cat <<'ONBOX' | base64 | tr -d '\n'
@@ -148,6 +153,9 @@ for _ in $(seq 1 30); do
 done
 [ "$online" = "Online" ] || { echo "walk: SSM not Online for $iid"; exit 1; }
 note "SSM online"
+# wait for the box's CSS + diary to answer before forwarding, so Jeff's browser doesn't hit a cold start
+ssm_run "wait for CSS :$BOX_CSS + diary :3510 ready" "r=\"\"; for _ in \$(seq 1 45); do a=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:$BOX_CSS/.account/ 2>/dev/null || echo 000); b=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:3510/ 2>/dev/null || echo 000); [ \"\$a\" != 000 ] && [ \"\$b\" != 000 ] && { echo \"ready css=\$a diary=\$b\"; r=1; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo NOT-READY; exit 1; }" 60 \
+  || { echo "walk: services not ready on the box after start"; exit 1; }
 
 aws ssm start-session --target "$iid" --document-name AWS-StartPortForwardingSession \
   --parameters "{\"portNumber\":[\"3510\"],\"localPortNumber\":[\"$L_DIARY\"]}" >/dev/null 2>&1 & PF1=$!
