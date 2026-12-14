@@ -31,7 +31,10 @@ ISSUER_URL="http://127.0.0.1:${L_ISSUER}/"
 
 # refuse if any chosen local port is already in use on Library (don't collide with the live diary).
 # This runs FIRST (before the plugin check) so the collision guard is reachable + testable hermetically.
-port_taken(){ lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
+# A port is taken if we can open a TCP connection to it on loopback. Uses bash /dev/tcp so the guard
+# does NOT depend on `lsof` being on PATH (it is not, in the cicd runner — run 27 proved the lsof form
+# silently returned "free" and the guard never fired).
+port_taken(){ (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && { exec 3>&- 3<&-; return 0; }; return 1; }
 for p in "$L_DIARY" "$L_ISSUER" "$L_CRED"; do
   port_taken "$p" && { echo "walk: local port $p is already in use on Library. Set WD_LOCAL_DIARY / WD_LOCAL_ISSUER / WD_LOCAL_CRED to free ports and re-run."; exit 1; }
 done
