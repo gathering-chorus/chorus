@@ -42,7 +42,7 @@ else note "instance-profile $PROFILE_NAME exists"; fi
 
 # 3. bucket policy granting the instance role read of the data copy (role stays SSM-core-only)
 acct=$(aws sts get-caller-identity --query Account --output text)
-bp=$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:role/%s"},"Action":["s3:GetObject","s3:ListBucket"],"Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}' "$acct" "$ROLE" "$BUCKET" "$BUCKET")
+bp=$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:role/%s"},"Action":["s3:GetObject","s3:PutObject","s3:ListBucket"],"Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}' "$acct" "$ROLE" "$BUCKET" "$BUCKET")
 # a just-created role is briefly not a valid policy principal (IAM propagation → MalformedPolicy); retry
 bpset=""
 for _ in $(seq 1 8); do

@@ -54,6 +54,27 @@ fi
 : "${WD_DUMP_KEY:=data/latest.trig}"; : "${WD_PHOTOS_KEY:=data/photos.tgz}"
 ssm_run "fetch data" "set -e; mkdir -p $D/store $D/bytes /opt/wine-diary/web /opt/wine-diary/backups $D; aws s3 cp s3://$BUCKET/$WD_DUMP_KEY $D/dump.trig --region $AWS_REGION; aws s3 cp s3://$BUCKET/$WD_PHOTOS_KEY /tmp/photos.tgz --region $AWS_REGION && tar xzf /tmp/photos.tgz -C $D/bytes; ls $D" || exit 1
 ssm_run "load TriG into the embedded store" "WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH=$D/store /opt/wine-diary/wine-diary-api load $D/dump.trig 2>&1 | tail -3" || exit 1
+# grant aws-probe Read on Jeff's bottles — loaded NOW, BEFORE the diary service starts, because the
+# embedded oxigraph store is single-writer: a load after the service holds its LOCK fails (run 15).
+# aws-probe is box-only (not in people.trig), so load_at_start never overwrites it (BQ 16:48).
+ssm_run "load aws-probe Principal (:security) + Read grant (:access)" 'set -e
+cat > /opt/wine-diary/aws-probe-grant.trig <<TRIG
+@prefix wd: <urn:wine-diary:ontology#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix acl: <http://www.w3.org/ns/auth/acl#> .
+<urn:wine-diary:domains:security> {
+  wd:principal-aws-probe a wd:Principal ; rdfs:label "AWS Probe" ;
+    wd:webId "http://127.0.0.1:3011/aws-probe/profile/card#me"^^xsd:anyURI ;
+    wd:holdsRole wd:role-member .
+}
+<urn:wine-diary:domains:access> {
+  wd:permission-aws-probe-reads a wd:Permission ;
+    wd:agent wd:principal-aws-probe ; wd:accessTo wd:principal-jeff ;
+    wd:mode acl:Read ; wd:ownedBy wd:principal-jeff .
+}
+TRIG
+WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH=/opt/wine-diary/data/store /opt/wine-diary/wine-diary-api load /opt/wine-diary/aws-probe-grant.trig 2>&1 | tail -2' || exit 1
 
 # 5. diary API unit :3510 — BQ's exact env (identity issuer is the CSS on :3011)
 ssm_run "diary systemd unit :3510" 'sudo tee /etc/systemd/system/wine-diary-api.service >/dev/null <<UNIT
@@ -85,27 +106,9 @@ sudo systemctl daemon-reload && sudo systemctl enable --now wine-diary-api && sl
 ssm_run "install community-solid-server (-g)" 'command -v node >/dev/null || sudo dnf -y install nodejs20 >/dev/null 2>&1 || true; sudo npm install -g @solid/community-server >/dev/null 2>&1 || npm install -g @solid/community-server >/dev/null 2>&1; command -v community-solid-server >/dev/null && echo css-installed' || exit 1
 # box-only member aws-probe (NOT named in people.trig, so load_at_start never overwrites it — BQ 16:48)
 ssm_run "write seed (box-only aws-probe, local WebID)" 'set -e; mkdir -p /opt/wine-diary/css; PW=$(openssl rand -hex 24); printf "%s" "$PW" > /opt/wine-diary/css/aws-probe.pw; chmod 600 /opt/wine-diary/css/aws-probe.pw; printf "[{\"email\":\"aws-probe@wine-diary.test\",\"password\":\"%s\",\"pods\":[{\"name\":\"aws-probe\"}]}]" "$PW" > /opt/wine-diary/css/seed-678a.json; chmod 600 /opt/wine-diary/css/seed-678a.json; echo seed-written' || exit 1
-# grant aws-probe Read on Jeff's bottles, loaded into the security domain. DEFAULT Permission shape
-# (BQ confirm predicates); load_at_start leaves it untouched because aws-probe is not in people.trig.
-ssm_run "load aws-probe Principal (:security) + Read grant (:access)" 'set -e
-cat > /opt/wine-diary/aws-probe-grant.trig <<TRIG
-@prefix wd: <urn:wine-diary:ontology#> .
-@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-@prefix acl: <http://www.w3.org/ns/auth/acl#> .
-<urn:wine-diary:domains:security> {
-  wd:principal-aws-probe a wd:Principal ; rdfs:label "AWS Probe" ;
-    wd:webId "http://127.0.0.1:3011/aws-probe/profile/card#me"^^xsd:anyURI ;
-    wd:holdsRole wd:role-member .
-}
-<urn:wine-diary:domains:access> {
-  wd:permission-aws-probe-reads a wd:Permission ;
-    wd:agent wd:principal-aws-probe ; wd:accessTo wd:principal-jeff ;
-    wd:mode acl:Read ; wd:ownedBy wd:principal-jeff .
-}
-TRIG
-WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH=/opt/wine-diary/data/store /opt/wine-diary/wine-diary-api load /opt/wine-diary/aws-probe-grant.trig 2>&1 | tail -2' || exit 1
-mint_b64=$(base64 < "$HERE/wine-diary-box-mint-by-name.sh" | tr -d '\n')
+# (the aws-probe Principal + Read grant are loaded in the data phase above, before the diary service
+# holds the store LOCK — run 15 showed a post-service load fails "Resource temporarily unavailable")
+mint_b64=$(base64 < "$(dirname "$0")/wine-diary-box-mint-by-name.sh" | tr -d '\n')
 ssm_run "install mint-by-name.sh on the box" "printf '%s' '$mint_b64' | base64 -d | sudo tee /opt/wine-diary/mint-by-name.sh >/dev/null && sudo chmod +x /opt/wine-diary/mint-by-name.sh && echo mint-installed" || exit 1
 ssm_run "CSS :3011 systemd unit + start" "sudo tee /etc/systemd/system/wine-diary-css.service >/dev/null <<UNIT
 [Unit]
