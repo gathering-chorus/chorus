@@ -3828,6 +3828,27 @@ fn build_revision(table: &RouteTable, name: &str, caller_role: &str) -> R<Prepar
     Ok(PreparedCreate { kind: "version".to_string(), name: rev_name, fields, edges, graph: rev_graph })
 }
 
+/// #5102 — the per-field PATCH guard, pure. A reserved key (name/ownedBy/type/iri)
+/// and an off-model property (not in the shape, carrying a value to set) are
+/// refused; a KNOWN field proceeds — text or edge, ONE value or MANY. The
+/// multi-value text field is allowed on purpose (it becomes one set-multi), so the
+/// old "a repeated text field still goes through PUT" 422 is gone; a test that a
+/// repeated known field returns None is the proof it stays gone (restoring the
+/// 422 turns that test red). Returns (spine_result, http message) to refuse, else
+/// None to proceed. `field_marker` is the shape marker (`name|edge:Class` etc.),
+/// None when the shape does not list the key.
+pub fn patch_field_guard(key: &str, values: &[String], field_marker: Option<&str>) -> Option<(&'static str, String)> {
+    if matches!(key, "name" | "ownedBy" | "type" | "iri") {
+        return Some(("reserved", format!("'{}' cannot be patched: the row's key, owner and type are not fields", key)));
+    }
+    match field_marker {
+        // A field the shape no longer lists may only be REMOVED (a retired
+        // predicate left on a row, #4471's implementedIn); never set.
+        None if !values.is_empty() => Some(("off-model", format!("off-model property '{}' is not in the shape; a patch may remove it (null) but not set it", key))),
+        _ => None,
+    }
+}
+
 /// #5102 — the apply op for a PATCH of a text (non-edge) field with a non-empty
 /// value set. ONE value is a `set` (replace the predicate with it, as before);
 /// MANY is a `set-multi` (the DAL replaces the predicate's whole value list, so a
@@ -4060,25 +4081,17 @@ pub fn handle_write_scoped(method: &str, path: &str, body: &str, table: &RouteTa
             let subject = entity_subject(&table.class, name);
             let field_of = |k: &str| table.fields.iter().find(|f| f.split('|').next() == Some(k)).cloned();
             // Refuse before writing anything: a half-applied patch is the failure this verb exists to end.
+            // #5102 — the per-field decision is patch_field_guard (pure, tested): a reserved
+            // key or an off-model property refuses; a KNOWN field proceeds, text or edge, ONE
+            // value or MANY. A repeated text field (chorus:foldNote carries one note per fold)
+            // is allowed on purpose — the apply loop below sends it as ONE set-multi, so a
+            // Domain's Releases foldNote lands without a PUT (which re-sends its
+            // definesVocabulary owl:Class edges the DAL rejects as unknown-kind 'class'). The
+            // old "goes through PUT" 422 is gone; patch_field_guard's test proves it stays gone.
             for (k, vs) in &values {
-                if matches!(k.as_str(), "name" | "ownedBy" | "type" | "iri") {
-                    return write_resp("validation", &format!("'{}' cannot be patched: the row's key, owner and type are not fields", k));
-                }
-                match field_of(k) {
-                    // A field the shape no longer lists may only be REMOVED (a retired
-                    // predicate left on a row, #4471's implementedIn); never set.
-                    None if !vs.is_empty() => {
-                        emit_write_spine(caller_role, "patch", name, k, "off-model");
-                        return write_resp("validation", &format!("off-model property '{}' is not in the shape; a patch may remove it (null) but not set it", k));
-                    }
-                    // #5102 — a repeated TEXT field (chorus:foldNote carries one note per
-                    // fold) may carry many values: the apply loop below sends them as ONE
-                    // set-multi op (the DAL replaces the predicate's whole value set), so a
-                    // Domain's Releases foldNote can be added without a PUT — a PUT restates
-                    // the row and re-sends its definesVocabulary owl:Class edges, which the
-                    // DAL rejects as unknown-kind 'class'. Edges already carried many values
-                    // through the link path below and are unchanged.
-                    _ => {}
+                if let Some((spine, msg)) = patch_field_guard(k, vs, field_of(k).as_deref()) {
+                    if spine == "off-model" { emit_write_spine(caller_role, "patch", name, k, "off-model"); }
+                    return write_resp("validation", &msg);
                 }
             }
             // Keep the version being changed, as PUT does (#4102): no revision, no patch.
@@ -9865,7 +9878,24 @@ pub fn pattern_alternatives(pat: &str) -> Vec<String> {
 // `_ => {}` arm); the DAL's set_field_multi carries the SHACL + negative proofs.
 #[cfg(test)]
 mod patch_set_multi_5102 {
-    use super::text_field_patch_line;
+    use super::{patch_field_guard, text_field_patch_line};
+
+    /// NEGATIVE PROOF (#3734) for the REMOVAL of the 422: a KNOWN text field with
+    /// MANY values must proceed (→ set-multi). If the old "a repeated text field
+    /// still goes through PUT" 422 is restored, patch_field_guard returns Some and
+    /// this turns red. The guard is where the 422 lived, so the proof lives here.
+    #[test]
+    fn a_known_text_field_with_many_values_is_not_refused() {
+        let two = vec!["Decisions: a".to_string(), "Releases: b".to_string()];
+        assert!(patch_field_guard("foldNote", &two, Some("foldNote|plain")).is_none(), "a repeated text field must not be refused (the 422 is gone)");
+        assert!(patch_field_guard("foldNote", &["Releases: a".to_string()], Some("foldNote|plain")).is_none(), "one value proceeds too");
+        // the guards that remain still fire — the removal did not open everything
+        assert_eq!(patch_field_guard("ownedBy", &["x".to_string()], Some("ownedBy|edge:Principal")).map(|(k, _)| k), Some("reserved"));
+        assert_eq!(patch_field_guard("type", &["x".to_string()], None).map(|(k, _)| k), Some("reserved"));
+        assert_eq!(patch_field_guard("bogus", &["x".to_string()], None).map(|(k, _)| k), Some("off-model"));
+        // null (remove) on an off-model field is allowed — a retired predicate can be cleared
+        assert!(patch_field_guard("retired", &[], None).is_none());
+    }
 
     #[test]
     fn one_value_is_a_set_and_many_is_a_set_multi() {

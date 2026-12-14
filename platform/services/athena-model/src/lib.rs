@@ -6629,6 +6629,9 @@ mod set_field_multi_5102 {
     // text field with an sh:pattern admitting only "<Fold>: ..." for known folds.
     struct DomainStore {
         subject_exists: bool,
+        // when true, the shape reports foldNote as chorus:uniqueGlobal — the state
+        // the set-multi uniqueness guard must refuse (a unique field holds one value).
+        unique: bool,
         updates: RefCell<Vec<String>>,
     }
     impl Store for DomainStore {
@@ -6640,6 +6643,10 @@ mod set_field_multi_5102 {
                 let ok = ["Decisions:", "Infrastructure:", "Releases:"]
                     .iter().any(|f| sparql.contains(f));
                 return Ok(vec![if ok { "1".into() } else { "0".into() }]);
+            }
+            // uniqueness read: the shape marks foldNote uniqueGlobal only when `unique`
+            if self.unique && sparql.contains("uniqueGlobal true") {
+                return Ok(vec!["foldNote".into()]);
             }
             // property-level sh:pattern read (not the node one — that has no sh:property)
             if sparql.contains("sh:property") && sparql.contains("sh:pattern ?re") {
@@ -6654,7 +6661,7 @@ mod set_field_multi_5102 {
         fn update(&self, sparql: &str) -> R<()> { self.updates.borrow_mut().push(sparql.into()); Ok(()) }
     }
     fn tid() -> Identity { Identity("wren".into()) }
-    fn store() -> DomainStore { DomainStore { subject_exists: true, updates: RefCell::new(vec![]) } }
+    fn store() -> DomainStore { DomainStore { subject_exists: true, unique: false, updates: RefCell::new(vec![]) } }
     const G: &str = "urn:chorus:domains:domains";
 
     // The three foldNotes Wren authored for principles (Services dropped, Releases added).
@@ -6714,6 +6721,26 @@ mod set_field_multi_5102 {
         let e = set_field_multi(&st, "domain", "principles", "foldNote", &[], Some(G), &tid()).unwrap_err();
         assert!(e.contains("set-multi: no values"), "{e}");
         assert!(st.updates.borrow().is_empty());
+    }
+
+    /// NEGATIVE PROOF (#3734): set-multi REFUSES a unique field — a
+    /// chorus:uniqueGlobal / uniqueWithin field holds one value, so a multi-value
+    /// set would silently drop the uniqueness meaning. The guard is
+    /// `unique_within.contains_key(prop) || unique_global.any(..)`; with this
+    /// fixture the shape reports foldNote uniqueGlobal, so deleting the guard — or
+    /// flipping its `||` to `&&` (unique_within is empty here) — makes the write
+    /// land and this test go red.
+    #[test]
+    fn a_unique_field_is_refused_and_nothing_is_written() {
+        let st = DomainStore { subject_exists: true, unique: true, updates: RefCell::new(vec![]) };
+        let e = set_field_multi(&st, "domain", "principles", "foldNote", &notes(), Some(G), &tid()).unwrap_err();
+        assert!(e.contains("unique field"), "the refusal names the reason: {e}");
+        assert!(st.updates.borrow().is_empty(), "a refused set-multi writes nothing");
+        // control: the SAME values on a non-unique field DO write (the states differ
+        // by exactly the uniqueness flag the guard reads)
+        let ok = store();
+        set_field_multi(&ok, "domain", "principles", "foldNote", &notes(), Some(G), &tid()).unwrap();
+        assert_eq!(ok.updates.borrow().len(), 1);
     }
 
     /// The ndjson door parses `{"set-multi":{"field":..,"values":[..]}}` into the op.
