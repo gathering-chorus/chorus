@@ -36,8 +36,9 @@ L_ISSUER="${WD_LOCAL_ISSUER:-$BOX_CSS}" # 1:1 with the box CSS port
 L_CRED="${WD_LOCAL_CRED:-13612}"        # free local port for the one-shot credential channel
 
 # ---- pure, hermetically-testable verdict for the headless check (#3734): all four must hold ----
-walk_check_verdict(){
+walk_check_verdict(){  # args: page("code type"), issuer-code, signin-line, box-state, mainjs-code
   case "$1" in "200 text/html"*) : ;; *) echo "FAIL: page [$1] (want 200 text/html)"; return 1 ;; esac
+  [ "$5" = 200 ] || { echo "FAIL: main.js [$5] (want 200 — the SPA bundle must serve, else only the title shows)"; return 1; }
   [ "$2" = 200 ] || { echo "FAIL: issuer [$2] (want 200)"; return 1; }
   printf '%s' "$3" | grep -q 'signin=200' || { echo "FAIL: sign-in not 200 [$3]"; return 1; }
   case "$4" in stopping|stopped) : ;; *) echo "FAIL: box state [$4] not stopping/stopped (NP)"; return 1 ;; esac
@@ -52,7 +53,7 @@ teardown_forward(){
   return 0
 }
 # hermetic entry points for the bats (touch no AWS): the pure verdict and the teardown helper.
-[ "${1:-}" = "verdict" ] && { walk_check_verdict "${2:-}" "${3:-}" "${4:-}" "${5:-}"; exit $?; }
+[ "${1:-}" = "verdict" ] && { walk_check_verdict "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}"; exit $?; }
 [ "${1:-}" = "__teardown" ] && { teardown_forward "${2:-}"; exit 0; }
 
 # ---- headless CHECK: verify ON THE BOX (no forward, no plugin), then stop + prove stopped ----
@@ -88,7 +89,7 @@ if [ -n "$CHECK" ]; then
   # start-only boots the enabled units, but they need a few seconds — wait for CSS :13611 + diary :3510
   # to answer before the on-box check (box-deploy waits at deploy; start-only must wait too). The curls
   # end in `|| echo 000` so a connect-refused probe is "not ready yet", retried, not a hard error.
-  ssm_run "wait for CSS :$BOX_CSS + diary :3510 ready" "r=\"\"; for _ in \$(seq 1 45); do a=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:$BOX_CSS/.account/ 2>/dev/null || echo 000); b=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:3510/ 2>/dev/null || echo 000); [ \"\$a\" != 000 ] && [ \"\$b\" != 000 ] && { echo \"ready css=\$a diary=\$b\"; r=1; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo NOT-READY; exit 1; }" 60 \
+  ssm_run "wait for CSS :$BOX_CSS + diary :3510 ready" "r=\"\"; for _ in \$(seq 1 45); do a=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:$BOX_CSS/.account/ 2>/dev/null); b=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:3510/ 2>/dev/null); [ \"\$a\" = 200 ] && [ \"\$b\" = 200 ] && { echo \"ready css=\$a diary=\$b\"; r=1; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo \"NOT-READY css=\$a diary=\$b\"; for u in wine-diary-css wine-diary-api; do echo \"== \$u status ==\"; systemctl is-active \$u 2>/dev/null; journalctl -u \$u --no-pager 2>/dev/null | tail -20; done; exit 1; }" 60 \
     || { echo "WALK-CHECK FAIL: services not ready on the box after start"; exit 1; }
   # one on-box script (base64, no quoting): page served as text/html, issuer answers, probe signs in and
   # lists the real bottles. mint-by-name defaults to the box CSS :13611 (set by box-deploy).
@@ -96,10 +97,11 @@ if [ -n "$CHECK" ]; then
 set -e
 pg=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -m 10 http://127.0.0.1:3510/wine-diary/ || echo "curl-failed")
 iss=$(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:13611/.account/ || echo "curl-failed")
-tok=$(/opt/wine-diary/mint-by-name.sh aws-probe 2>/tmp/mint.err) || { echo "page=[$pg] iss=$iss signin=MINT-FAIL $(tr '\n' ' ' </tmp/mint.err | tail -c 300)"; exit 0; }
+mj=$(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:3510/wine-diary/main.js || echo "curl-failed")
+tok=$(/opt/wine-diary/mint-by-name.sh aws-probe 2>/tmp/mint.err) || { echo "page=[$pg] mainjs=$mj iss=$iss signin=MINT-FAIL $(tr '\n' ' ' </tmp/mint.err | tail -c 300)"; exit 0; }
 code=$(curl -s -o /tmp/b.json -w '%{http_code}' -H "Authorization: Bearer $tok" 'http://127.0.0.1:3510/wine-diary/wine-diary-bottles/bottles?limit=1000')
 n=$(python3 -c 'import json;print(len(json.load(open("/tmp/b.json")).get("data",[])))' 2>/dev/null || echo 0)
-echo "page=[$pg] iss=$iss signin=$code bottles=$n"
+echo "page=[$pg] mainjs=$mj iss=$iss signin=$code bottles=$n"
 ONBOX
 )
   out=$(ssm_run "check: page + issuer + probe sign-in (on-box)" "printf '%s' '${CHK_B64}' | base64 -d | bash" 60) \
@@ -107,6 +109,7 @@ ONBOX
   echo "walk-check: $(printf '%s' "$out" | tr '\n' ' ')"
   pg=$(printf '%s' "$out" | sed -n 's/.*page=\[\([^]]*\)\].*/\1/p')
   iss=$(printf '%s' "$out" | sed -n 's/.*iss=\([0-9]*\).*/\1/p')
+  mj=$(printf '%s' "$out" | sed -n 's/.*mainjs=\([0-9]*\).*/\1/p')
   signin=$(printf '%s' "$out" | grep -oE 'signin=[0-9]+')
   # stop the box (the NP: a left-running box fails the verdict), then read its state
   trap - EXIT INT TERM
@@ -115,7 +118,7 @@ ONBOX
   st2=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[].Instances[0].State.Name' --output text 2>/dev/null) \
     || { echo "WALK-CHECK FAIL: could not read box state after stop"; exit 1; }
   echo "walk-check: post-stop box state=$st2"
-  v=$(walk_check_verdict "$pg" "$iss" "$signin" "$st2") || { echo "WALK-CHECK $v"; exit 1; }
+  v=$(walk_check_verdict "$pg" "$iss" "$signin" "$st2" "$mj") || { echo "WALK-CHECK $v"; exit 1; }
   echo "PROVE-WALK OK"
   exit 0
 fi
@@ -163,7 +166,7 @@ done
 [ "$online" = "Online" ] || { echo "walk: SSM not Online for $iid"; exit 1; }
 note "SSM online"
 # wait for the box's CSS + diary to answer before forwarding, so Jeff's browser doesn't hit a cold start
-ssm_run "wait for CSS :$BOX_CSS + diary :3510 ready" "r=\"\"; for _ in \$(seq 1 45); do a=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:$BOX_CSS/.account/ 2>/dev/null || echo 000); b=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:3510/ 2>/dev/null || echo 000); [ \"\$a\" != 000 ] && [ \"\$b\" != 000 ] && { echo \"ready css=\$a diary=\$b\"; r=1; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo NOT-READY; exit 1; }" 60 \
+ssm_run "wait for CSS :$BOX_CSS + diary :3510 ready" "r=\"\"; for _ in \$(seq 1 45); do a=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:$BOX_CSS/.account/ 2>/dev/null); b=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:3510/ 2>/dev/null); [ \"\$a\" = 200 ] && [ \"\$b\" = 200 ] && { echo \"ready css=\$a diary=\$b\"; r=1; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo \"NOT-READY css=\$a diary=\$b\"; for u in wine-diary-css wine-diary-api; do echo \"== \$u status ==\"; systemctl is-active \$u 2>/dev/null; journalctl -u \$u --no-pager 2>/dev/null | tail -20; done; exit 1; }" 60 \
   || { echo "walk: services not ready on the box after start"; exit 1; }
 
 aws ssm start-session --target "$iid" --document-name AWS-StartPortForwardingSession \

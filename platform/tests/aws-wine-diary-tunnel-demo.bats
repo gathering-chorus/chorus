@@ -29,6 +29,7 @@ free_port(){ (exec 9<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && { exec 9>&-; retur
   run env WD_WALK_CHECK=1 RUN_LIVE_AWS=1 bash "$WALK" # bats opts into live, like prove-live passes --live
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"200 text/html"* ]] || { echo "$output"; return 1; }   # the diary PAGE, not the API JSON root
+  [[ "$output" == *"mainjs=200"* ]] || { echo "$output"; return 1; }      # the SPA bundle serves (404 => title-only)
   [[ "$output" == *"signin=200"* ]] || { echo "$output"; return 1; }      # probe client_credentials sign-in
   [[ "$output" == *"post-stop box state=stop"* ]] || { echo "$output"; return 1; }
   [[ "$output" == *"PROVE-WALK OK"* ]] || { echo "$output"; return 1; }
@@ -71,22 +72,26 @@ PY
 
 # --- the pure verdict, mutation-proofed: one good input passes, each single-field violation turns red ---
 @test "AC5 verdict: all-good inputs pass (OK)" {
-  run bash "$WALK" verdict "200 text/html; charset=utf-8" "200" "signin=200 bottles=9" "stopped"
+  run bash "$WALK" verdict "200 text/html; charset=utf-8" "200" "signin=200 bottles=9" "stopped"  "200"
   [ "$status" -eq 0 ] && [ "$output" = "OK" ] || { echo "$output"; return 1; }
 }
 @test "AC5 verdict NEGATIVE PROOF: a non-HTML page (API JSON) fails" {
-  run bash "$WALK" verdict "200 application/json" "200" "signin=200 bottles=9" "stopped"
+  run bash "$WALK" verdict "200 application/json" "200" "signin=200 bottles=9" "stopped"  "200"
   [ "$status" -ne 0 ] && [[ "$output" == *"want 200 text/html"* ]] || { echo "$output"; return 1; }
 }
 @test "AC5 verdict NEGATIVE PROOF: an issuer that does not answer 200 fails" {
-  run bash "$WALK" verdict "200 text/html" "500" "signin=200 bottles=9" "stopped"
+  run bash "$WALK" verdict "200 text/html" "500" "signin=200 bottles=9" "stopped"  "200"
   [ "$status" -ne 0 ] && [[ "$output" == *"issuer"* ]] || { echo "$output"; return 1; }
 }
 @test "AC5 verdict NEGATIVE PROOF: a sign-in that is not 200 fails" {
-  run bash "$WALK" verdict "200 text/html" "200" "signin=401 bottles=0" "stopped"
+  run bash "$WALK" verdict "200 text/html" "200" "signin=401 bottles=0" "stopped"  "200"
   [ "$status" -ne 0 ] && [[ "$output" == *"sign-in not 200"* ]] || { echo "$output"; return 1; }
 }
 @test "AC5 verdict NEGATIVE PROOF: a box left running after stop fails (the stop NP)" {
-  run bash "$WALK" verdict "200 text/html" "200" "signin=200 bottles=9" "running"
+  run bash "$WALK" verdict "200 text/html" "200" "signin=200 bottles=9" "running"  "200"
   [ "$status" -ne 0 ] && [[ "$output" == *"not stopping/stopped"* ]] || { echo "$output"; return 1; }
+}
+@test "AC5 verdict NEGATIVE PROOF: a 404 main.js fails even when the page 200s (the title-only bug)" {
+  run bash "$WALK" verdict "200 text/html" "200" "signin=200 bottles=9" "stopped"  "404"
+  [ "$status" -ne 0 ] && [[ "$output" == *"main.js"* ]] || { echo "$output"; return 1; }
 }

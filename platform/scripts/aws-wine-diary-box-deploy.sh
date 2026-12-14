@@ -61,17 +61,28 @@ cat > /opt/wine-diary/aws-probe-grant.trig <<TRIG
 TRIG
 WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH=/opt/wine-diary/data/store /opt/wine-diary/wine-diary-api load /opt/wine-diary/aws-probe-grant.trig 2>&1 | tail -2' || exit 1
 
+# the browser page (localhost) fetches the issuer (CSS :13611) CROSS-ORIGIN, so the diary's CSP
+# connect-src must allow it — live allows its own issuer the same way (connect-src ... wine-diary-id...).
+# Delivered as an EnvironmentFile so the CSP's single quotes need no shell escaping; the
+# WINE_DIARY_HTTP_CSP env wins over the model default (which names chorusconsulting.ai).
+csp_b64=$(base64 <<'CSPEOF' | tr -d '\n'
+WINE_DIARY_HTTP_CSP=default-src 'self'; script-src 'self' 'sha256-NkSN/d2KtN3a/SEnPcIqIblJGPaqA10HmE8O+bR4R5k='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:13611; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+CSPEOF
+)
+ssm_run "write diary CSP env (connect-src allows the box issuer :13611)" "printf '%s' '$csp_b64' | base64 -d | sudo tee /opt/wine-diary/diary.env >/dev/null && echo csp-written" || exit 1
+
 # 5. diary API unit :3510 — BQ's exact env (identity issuer is the CSS on :13611, a fixed non-colliding port)
 ssm_run "diary systemd unit :3510" 'sudo tee /etc/systemd/system/wine-diary-api.service >/dev/null <<UNIT
 [Unit]
 Description=wine-diary-api
 After=network-online.target wine-diary-css.service
 [Service]
+EnvironmentFile=/opt/wine-diary/diary.env
 Environment=WINE_DIARY_STORE_KIND=embedded
 Environment=WINE_DIARY_STORE_PATH=/opt/wine-diary/data/store
 Environment=WINE_DIARY_SERVER_BIND=127.0.0.1:3510
 Environment=WINE_DIARY_SERVER_BYTES_DIR=/opt/wine-diary/data/bytes
-Environment=WINE_DIARY_SERVER_STATIC_DIR=/opt/wine-diary/web
+Environment=WINE_DIARY_SERVER_STATIC_DIR=/opt/wine-diary/web/dist
 Environment=WINE_DIARY_SPINE_PATH=/opt/wine-diary/data/spine.log
 Environment=WINE_DIARY_EVENTS_COMMAND=/bin/true
 Environment=WINE_DIARY_BACKUP_DIR=/opt/wine-diary/backups
@@ -109,10 +120,10 @@ WantedBy=multi-user.target
 UNIT
 sudo rm -rf /opt/wine-diary/css/data; sudo mkdir -p /opt/wine-diary/css/data; sudo systemctl daemon-reload && sudo systemctl enable wine-diary-css >/dev/null 2>&1; sudo systemctl restart wine-diary-css; r=; for _ in \$(seq 1 45); do code=\$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:13611/.account/ 2>/dev/null); [ \"\$code\" != 000 ] && [ -n \"\$code\" ] && { r=1; echo \"css-ready http=\$code\"; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo CSS-NOT-READY; systemctl is-active wine-diary-css; journalctl -u wine-diary-css --no-pager 2>/dev/null | tail -25; exit 1; }" || exit 1
 
-# 7. point the page's baked OIDC issuer (web/config.js) at the box CSS (:13611) so a browser logs in
-#    against the box, not the live chorusconsulting.ai. base64 to avoid quoting; static, no restart.
+# 7. point the page's baked OIDC issuer (web/dist/config.js — the BUILT bundle the server serves from
+#    STATIC_DIR) at the box CSS (:13611) so a browser logs in against the box, not chorusconsulting.ai.
 cfg_b64=$(printf 'export const ISSUER = "http://127.0.0.1:13611/";\n' | base64 | tr -d '\n')
-ssm_run "point web/config.js at the box issuer :13611" "printf '%s' '$cfg_b64' | base64 -d | sudo tee /opt/wine-diary/web/config.js >/dev/null && echo config-pointed" || exit 1
+ssm_run "point web/dist/config.js at the box issuer :13611" "printf '%s' '$cfg_b64' | base64 -d | sudo tee /opt/wine-diary/web/dist/config.js >/dev/null && echo config-pointed" || exit 1
 
 # NOTE(BQ note 1): people::load_at_start seeds the public chorusconsulting.ai WebIDs. aws-probe (used by
 # prove-live + walk) is seeded box-only with its LOCAL WebID at :13611 and its own Read grant, so it does
