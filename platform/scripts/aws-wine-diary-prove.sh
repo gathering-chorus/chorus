@@ -12,10 +12,16 @@ note(){ echo "prove: $*"; }
 ssm_run(){ local desc="$1" cmd="$2" params cid st
   params=$(python3 -c 'import json,sys; print(json.dumps({"commands":[sys.argv[1]]}))' "$cmd")
   cid=$(aws ssm send-command --instance-ids "$iid" --document-name AWS-RunShellScript --comment "$desc" \
-    --parameters "$params" --query 'Command.CommandId' --output text) || return 1
-  aws ssm wait command-executed --command-id "$cid" --instance-id "$iid" 2>/dev/null || true
-  st=$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query 'Status' --output text)
-  aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query 'StandardOutputContent' --output text
+    --timeout-seconds 3600 --parameters "$params" --query 'Command.CommandId' --output text) || return 1
+  # poll up to ~10 min (Wren 20:51: a hung sign-in must not hide in a long waiter; the step prints its
+  # own measured mint/list seconds, and a >100s sign-in is a finding, not a waiter problem).
+  st="Pending"
+  for _ in $(seq 1 120); do
+    st=$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query 'Status' --output text 2>/dev/null || echo Pending)
+    case "$st" in Success|Failed|Cancelled|TimedOut) break ;; esac
+    sleep 5
+  done
+  aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query 'StandardOutputContent' --output text 2>/dev/null
   [ "$st" = "Success" ] || { echo "prove: SSM step FAILED ($st): $desc"; return 1; }
 }
 
@@ -23,10 +29,13 @@ ssm_run(){ local desc="$1" cmd="$2" params cid st
 # real mint; it reads the seeded cred locally and prints only a short-lived token), then list bottles.
 out=$(ssm_run "sign in as 678a + list bottles (on-box)" '
 set -e
+t0=$(date +%s)
 tok=$(/opt/wine-diary/mint-by-name.sh aws-probe) || { echo "MINT-FAIL (DEFAULT helper — confirm)"; exit 1; }
+t1=$(date +%s)
 code=$(curl -s -o /tmp/b.json -w "%{http_code}" -H "Authorization: Bearer $tok" "http://127.0.0.1:3510/wine-diary/wine-diary-bottles/bottles?limit=1000")
+t2=$(date +%s)
 n=$(python3 -c "import json;print(len(json.load(open(\"/tmp/b.json\")).get(\"data\",[])))" 2>/dev/null || echo 0)
-echo "signin_code=$code bottles=$n"
+echo "signin_code=$code bottles=$n mint_s=$((t1-t0)) list_s=$((t2-t1))"
 [ "$code" = "200" ] && [ "$n" -ge 1 ]
 ') || { echo "FAIL: 678a sign-in + list bottles on the AWS copy"; echo "$out"; exit 1; }
 note "on-box proof ok: $out"
