@@ -121,7 +121,7 @@ WorkingDirectory=/opt/wine-diary
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo systemctl daemon-reload && sudo systemctl enable --now wine-diary-css && sleep 3 && systemctl is-active wine-diary-css" || exit 1
+sudo systemctl daemon-reload && sudo systemctl enable --now wine-diary-css; for _ in \$(seq 1 45); do curl -sf -m 5 http://127.0.0.1:3011/.account/ >/dev/null 2>&1 && { echo css-ready; break; }; sleep 2; done; systemctl is-active wine-diary-css" || exit 1
 
 # NOTE(BQ note 1): people::load_at_start seeds the public chorusconsulting.ai WebIDs; with ISSUER=:3011
 # the box's loaded people data must carry 678a's LOCAL WebID (http://127.0.0.1:3011/crawler-678a/profile/card#me)

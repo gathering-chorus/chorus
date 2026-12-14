@@ -18,18 +18,18 @@ ck="$(mktemp)"; trap 'rm -f "$ck"' EXIT
 jkv(){ python3 -c 'import json,sys;print(json.dumps({sys.argv[i]:sys.argv[i+1] for i in range(1,len(sys.argv),2)}))' "$@"; }
 
 # 1. login (sets the account cookie)
-curl -s -c "$ck" -X POST "$CSS/.account/login/password/" -H 'content-type: application/json' \
+curl -s -m 20-c "$ck" -X POST "$CSS/.account/login/password/" -H 'content-type: application/json' \
   --data "$(jkv email "$email" password "$pw")" >/dev/null
 
 # 2. find the client-credentials endpoint from the account controls, then create a cred for the WebID
-cc_ep="$(curl -s -b "$ck" "$CSS/.account/" | python3 -c '
+cc_ep="$(curl -s -m 20-b "$ck" "$CSS/.account/" | python3 -c '
 import json,sys
 try:
     c=json.load(sys.stdin).get("controls",{})
     print(c.get("account",{}).get("clientCredentials") or c.get("clientCredentials",{}).get("create") or "")
 except Exception: print("")')"
 [ -n "$cc_ep" ] || cc_ep="$CSS/.account/client-credentials/"
-resp="$(curl -s -b "$ck" -X POST "$cc_ep" -H 'content-type: application/json' \
+resp="$(curl -s -m 20-b "$ck" -X POST "$cc_ep" -H 'content-type: application/json' \
   --data "$(jkv name "mint-$name" webId "$webid")")"
 id="$(printf '%s' "$resp" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("id",""))')"
 secret="$(printf '%s' "$resp" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("secret",""))')"
@@ -37,6 +37,6 @@ secret="$(printf '%s' "$resp" | python3 -c 'import json,sys;print(json.load(sys.
 
 # 3. client_credentials grant -> access token (printed, nothing else)
 auth="$(printf '%s:%s' "$id" "$secret" | base64 | tr -d '\n')"
-curl -s -X POST "$CSS/.oidc/token" -H "authorization: Basic $auth" \
+curl -s -m 20-X POST "$CSS/.oidc/token" -H "authorization: Basic $auth" \
   -H 'content-type: application/x-www-form-urlencoded' -d 'grant_type=client_credentials' \
   | python3 -c 'import json,sys;print(json.load(sys.stdin)["access_token"])'
