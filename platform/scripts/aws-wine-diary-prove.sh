@@ -36,6 +36,10 @@ code=$(curl -s -o /tmp/b.json -w "%{http_code}" -H "Authorization: Bearer $tok" 
 t2=$(date +%s)
 n=$(python3 -c "import json;print(len(json.load(open(\"/tmp/b.json\")).get(\"data\",[])))" 2>/dev/null || echo 0)
 echo "signin_code=$code bottles=$n mint_s=$((t1-t0)) list_s=$((t2-t1))"
+if [ "$code" != 200 ]; then
+  echo "body=$(head -c 400 /tmp/b.json | tr "\n" " ")"
+  echo "jwt_claims=$(printf %s "$tok" | cut -d. -f2 | python3 -c "import json,sys,base64; s=sys.stdin.read().strip(); s+=chr(61)*(-len(s)%4); d=json.loads(base64.urlsafe_b64decode(s)); print({k:d.get(k) for k in [\"webid\",\"aud\",\"iss\",\"azp\",\"sub\"]})" 2>/dev/null)"
+fi
 [ "$code" = "200" ] && [ "$n" -ge 1 ]
 ') || { echo "FAIL: 678a sign-in + list bottles on the AWS copy"; echo "$out"; exit 1; }
 note "on-box proof ok: $out"
