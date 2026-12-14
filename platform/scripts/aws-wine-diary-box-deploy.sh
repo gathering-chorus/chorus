@@ -63,10 +63,13 @@ WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH=/opt/wine-diary/data/store 
 
 # the browser page (localhost) fetches the issuer (CSS :13611) CROSS-ORIGIN, so the diary's CSP
 # connect-src must allow it — live allows its own issuer the same way (connect-src ... wine-diary-id...).
-# Delivered as an EnvironmentFile so the CSP's single quotes need no shell escaping; the
+# Delivered as an EnvironmentFile. The WHOLE value is DOUBLE-quoted: systemd's EnvironmentFile parser
+# strips one outer quote layer and keeps the inner single-quoted CSP tokens ('self', 'sha256-…', 'none')
+# LITERAL — without the outer quotes its EXTRACT_UNQUOTE would strip those single quotes and emit an
+# invalid CSP. The on-box walk check asserts the served header keeps 'sha256- and connect-src+issuer.
 # WINE_DIARY_HTTP_CSP env wins over the model default (which names chorusconsulting.ai).
 csp_b64=$(base64 <<'CSPEOF' | tr -d '\n'
-WINE_DIARY_HTTP_CSP=default-src 'self'; script-src 'self' 'sha256-NkSN/d2KtN3a/SEnPcIqIblJGPaqA10HmE8O+bR4R5k='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:13611; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+WINE_DIARY_HTTP_CSP="default-src 'self'; script-src 'self' 'sha256-NkSN/d2KtN3a/SEnPcIqIblJGPaqA10HmE8O+bR4R5k='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:13611; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 CSPEOF
 )
 ssm_run "write diary CSP env (connect-src allows the box issuer :13611)" "printf '%s' '$csp_b64' | base64 -d | sudo tee /opt/wine-diary/diary.env >/dev/null && echo csp-written" || exit 1

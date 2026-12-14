@@ -30,6 +30,7 @@ free_port(){ (exec 9<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && { exec 9>&-; retur
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"200 text/html"* ]] || { echo "$output"; return 1; }   # the diary PAGE, not the API JSON root
   [[ "$output" == *"mainjs=200"* ]] || { echo "$output"; return 1; }      # the SPA bundle serves (404 => title-only)
+  [[ "$output" == *"csp=OK"* ]] || { echo "$output"; return 1; }          # served CSP keeps 'sha256- + connect-src issuer
   [[ "$output" == *"signin=200"* ]] || { echo "$output"; return 1; }      # probe client_credentials sign-in
   [[ "$output" == *"post-stop box state=stop"* ]] || { echo "$output"; return 1; }
   [[ "$output" == *"PROVE-WALK OK"* ]] || { echo "$output"; return 1; }
@@ -72,26 +73,34 @@ PY
 
 # --- the pure verdict, mutation-proofed: one good input passes, each single-field violation turns red ---
 @test "AC5 verdict: all-good inputs pass (OK)" {
-  run bash "$WALK" verdict "200 text/html; charset=utf-8" "200" "signin=200 bottles=9" "stopped"  "200"
+  run bash "$WALK" verdict "200 text/html; charset=utf-8" "200" "signin=200 bottles=9" "stopped"  "200"  "OK"
   [ "$status" -eq 0 ] && [ "$output" = "OK" ] || { echo "$output"; return 1; }
 }
 @test "AC5 verdict NEGATIVE PROOF: a non-HTML page (API JSON) fails" {
-  run bash "$WALK" verdict "200 application/json" "200" "signin=200 bottles=9" "stopped"  "200"
+  run bash "$WALK" verdict "200 application/json" "200" "signin=200 bottles=9" "stopped"  "200"  "OK"
   [ "$status" -ne 0 ] && [[ "$output" == *"want 200 text/html"* ]] || { echo "$output"; return 1; }
 }
 @test "AC5 verdict NEGATIVE PROOF: an issuer that does not answer 200 fails" {
-  run bash "$WALK" verdict "200 text/html" "500" "signin=200 bottles=9" "stopped"  "200"
+  run bash "$WALK" verdict "200 text/html" "500" "signin=200 bottles=9" "stopped"  "200"  "OK"
   [ "$status" -ne 0 ] && [[ "$output" == *"issuer"* ]] || { echo "$output"; return 1; }
 }
 @test "AC5 verdict NEGATIVE PROOF: a sign-in that is not 200 fails" {
-  run bash "$WALK" verdict "200 text/html" "200" "signin=401 bottles=0" "stopped"  "200"
+  run bash "$WALK" verdict "200 text/html" "200" "signin=401 bottles=0" "stopped"  "200"  "OK"
   [ "$status" -ne 0 ] && [[ "$output" == *"sign-in not 200"* ]] || { echo "$output"; return 1; }
 }
 @test "AC5 verdict NEGATIVE PROOF: a box left running after stop fails (the stop NP)" {
-  run bash "$WALK" verdict "200 text/html" "200" "signin=200 bottles=9" "running"  "200"
+  run bash "$WALK" verdict "200 text/html" "200" "signin=200 bottles=9" "running"  "200"  "OK"
   [ "$status" -ne 0 ] && [[ "$output" == *"not stopping/stopped"* ]] || { echo "$output"; return 1; }
 }
 @test "AC5 verdict NEGATIVE PROOF: a 404 main.js fails even when the page 200s (the title-only bug)" {
-  run bash "$WALK" verdict "200 text/html" "200" "signin=200 bottles=9" "stopped"  "404"
+  run bash "$WALK" verdict "200 text/html" "200" "signin=200 bottles=9" "stopped"  "404"  "OK"
   [ "$status" -ne 0 ] && [[ "$output" == *"main.js"* ]] || { echo "$output"; return 1; }
+}
+@test "AC5 verdict NEGATIVE PROOF: a 0 bottle count fails even with sign-in 200 (broken data-copy/grant)" {
+  run bash "$WALK" verdict "200 text/html" "200" "signin=200 bottles=0" "stopped"  "200"  "OK"
+  [ "$status" -ne 0 ] && [[ "$output" == *"bottles="* ]] || { echo "$output"; return 1; }
+}
+@test "AC5 verdict NEGATIVE PROOF: a BAD served CSP fails (the systemd-unquoting mutant)" {
+  run bash "$WALK" verdict "200 text/html" "200" "signin=200 bottles=9" "stopped"  "200"  "BAD"
+  [ "$status" -ne 0 ] && [[ "$output" == *"CSP"* ]] || { echo "$output"; return 1; }
 }

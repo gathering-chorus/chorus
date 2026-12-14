@@ -36,11 +36,14 @@ L_ISSUER="${WD_LOCAL_ISSUER:-$BOX_CSS}" # 1:1 with the box CSS port
 L_CRED="${WD_LOCAL_CRED:-13612}"        # free local port for the one-shot credential channel
 
 # ---- pure, hermetically-testable verdict for the headless check (#3734): all four must hold ----
-walk_check_verdict(){  # args: page("code type"), issuer-code, signin-line, box-state, mainjs-code
+walk_check_verdict(){  # args: page("code type"), issuer-code, signin-line, box-state, mainjs-code, csp(OK/BAD)
   case "$1" in "200 text/html"*) : ;; *) echo "FAIL: page [$1] (want 200 text/html)"; return 1 ;; esac
   [ "$5" = 200 ] || { echo "FAIL: main.js [$5] (want 200 — the SPA bundle must serve, else only the title shows)"; return 1; }
   [ "$2" = 200 ] || { echo "FAIL: issuer [$2] (want 200)"; return 1; }
   printf '%s' "$3" | grep -q 'signin=200' || { echo "FAIL: sign-in not 200 [$3]"; return 1; }
+  b=$(printf '%s' "$3" | sed -n 's/.*bottles=\([0-9][0-9]*\).*/\1/p')
+  { [ -n "$b" ] && [ "$b" -ge 1 ]; } 2>/dev/null || { echo "FAIL: bottles=[${b:-none}] (want >=1 — a 0 count is a broken data-copy or probe-grant; the old on-box script hard-guarded this)"; return 1; }
+  [ "$6" = OK ] || { echo "FAIL: CSP [$6] (want OK — the served Content-Security-Policy must carry connect-src + the box issuer :13611, else browser sign-in is blocked)"; return 1; }
   case "$4" in stopping|stopped) : ;; *) echo "FAIL: box state [$4] not stopping/stopped (NP)"; return 1 ;; esac
   echo OK
 }
@@ -53,7 +56,7 @@ teardown_forward(){
   return 0
 }
 # hermetic entry points for the bats (touch no AWS): the pure verdict and the teardown helper.
-[ "${1:-}" = "verdict" ] && { walk_check_verdict "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}"; exit $?; }
+[ "${1:-}" = "verdict" ] && { walk_check_verdict "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}"; exit $?; }
 [ "${1:-}" = "__teardown" ] && { teardown_forward "${2:-}"; exit 0; }
 
 # ---- headless CHECK: verify ON THE BOX (no forward, no plugin), then stop + prove stopped ----
@@ -98,10 +101,15 @@ set -e
 pg=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -m 10 http://127.0.0.1:3510/wine-diary/ || echo "curl-failed")
 iss=$(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:13611/.account/ || echo "curl-failed")
 mj=$(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:3510/wine-diary/main.js || echo "curl-failed")
-tok=$(/opt/wine-diary/mint-by-name.sh aws-probe 2>/tmp/mint.err) || { echo "page=[$pg] mainjs=$mj iss=$iss signin=MINT-FAIL $(tr '\n' ' ' </tmp/mint.err | tail -c 300)"; exit 0; }
+# the served Content-Security-Policy must carry BOTH the quoted script-src hash ('sha256-…, proving
+# systemd did not strip the single quotes) AND connect-src + the box issuer (proving the browser can
+# reach it). Either missing => cspv=BAD, so the EXTRACT_UNQUOTE mutant cannot pass silently.
+csphdr=$(curl -sI -m 10 http://127.0.0.1:3510/wine-diary/ | tr -d '\r' | grep -i '^content-security-policy:')
+if printf '%s' "$csphdr" | grep -q "'sha256-NkSN" && printf '%s' "$csphdr" | grep -q "connect-src 'self' http://127.0.0.1:13611"; then cspv=OK; else cspv=BAD; fi
+tok=$(/opt/wine-diary/mint-by-name.sh aws-probe 2>/tmp/mint.err) || { echo "page=[$pg] mainjs=$mj csp=$cspv iss=$iss signin=MINT-FAIL $(tr '\n' ' ' </tmp/mint.err | tail -c 300)"; exit 0; }
 code=$(curl -s -o /tmp/b.json -w '%{http_code}' -H "Authorization: Bearer $tok" 'http://127.0.0.1:3510/wine-diary/wine-diary-bottles/bottles?limit=1000')
 n=$(python3 -c 'import json;print(len(json.load(open("/tmp/b.json")).get("data",[])))' 2>/dev/null || echo 0)
-echo "page=[$pg] mainjs=$mj iss=$iss signin=$code bottles=$n"
+echo "page=[$pg] mainjs=$mj csp=$cspv iss=$iss signin=$code bottles=$n"
 ONBOX
 )
   out=$(ssm_run "check: page + issuer + probe sign-in (on-box)" "printf '%s' '${CHK_B64}' | base64 -d | bash" 60) \
@@ -110,6 +118,7 @@ ONBOX
   pg=$(printf '%s' "$out" | sed -n 's/.*page=\[\([^]]*\)\].*/\1/p')
   iss=$(printf '%s' "$out" | sed -n 's/.*iss=\([0-9]*\).*/\1/p')
   mj=$(printf '%s' "$out" | sed -n 's/.*mainjs=\([0-9]*\).*/\1/p')
+  csp=$(printf '%s' "$out" | sed -n 's/.*csp=\([A-Z][A-Z]*\).*/\1/p')
   signin=$(printf '%s' "$out" | grep -oE 'signin=[0-9]+')
   # stop the box (the NP: a left-running box fails the verdict), then read its state
   trap - EXIT INT TERM
@@ -118,7 +127,7 @@ ONBOX
   st2=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[].Instances[0].State.Name' --output text 2>/dev/null) \
     || { echo "WALK-CHECK FAIL: could not read box state after stop"; exit 1; }
   echo "walk-check: post-stop box state=$st2"
-  v=$(walk_check_verdict "$pg" "$iss" "$signin" "$st2" "$mj") || { echo "WALK-CHECK $v"; exit 1; }
+  v=$(walk_check_verdict "$pg" "$iss" "$signin" "$st2" "$mj" "$csp") || { echo "WALK-CHECK $v"; exit 1; }
   echo "PROVE-WALK OK"
   exit 0
 fi
