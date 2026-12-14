@@ -50,7 +50,7 @@ cat > /opt/wine-diary/aws-probe-grant.trig <<TRIG
 @prefix acl: <http://www.w3.org/ns/auth/acl#> .
 <urn:wine-diary:domains:security> {
   wd:principal-aws-probe a wd:Principal ; rdfs:label "AWS Probe" ;
-    wd:webId "http://127.0.0.1:3011/aws-probe/profile/card#me"^^xsd:anyURI ;
+    wd:webId "http://127.0.0.1:13611/aws-probe/profile/card#me"^^xsd:anyURI ;
     wd:holdsRole wd:role-member .
 }
 <urn:wine-diary:domains:access> {
@@ -61,7 +61,7 @@ cat > /opt/wine-diary/aws-probe-grant.trig <<TRIG
 TRIG
 WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH=/opt/wine-diary/data/store /opt/wine-diary/wine-diary-api load /opt/wine-diary/aws-probe-grant.trig 2>&1 | tail -2' || exit 1
 
-# 5. diary API unit :3510 — BQ's exact env (identity issuer is the CSS on :3011)
+# 5. diary API unit :3510 — BQ's exact env (identity issuer is the CSS on :13611, a fixed non-colliding port)
 ssm_run "diary systemd unit :3510" 'sudo tee /etc/systemd/system/wine-diary-api.service >/dev/null <<UNIT
 [Unit]
 Description=wine-diary-api
@@ -75,7 +75,7 @@ Environment=WINE_DIARY_SERVER_STATIC_DIR=/opt/wine-diary/web
 Environment=WINE_DIARY_SPINE_PATH=/opt/wine-diary/data/spine.log
 Environment=WINE_DIARY_EVENTS_COMMAND=/bin/true
 Environment=WINE_DIARY_BACKUP_DIR=/opt/wine-diary/backups
-Environment=WINE_DIARY_IDENTITY_ISSUER=http://127.0.0.1:3011/
+Environment=WINE_DIARY_IDENTITY_ISSUER=http://127.0.0.1:13611/
 ExecStart=/opt/wine-diary/wine-diary-api
 Restart=on-failure
 [Install]
@@ -83,10 +83,11 @@ WantedBy=multi-user.target
 UNIT
 sudo systemctl daemon-reload && sudo systemctl enable wine-diary-api >/dev/null 2>&1; sudo systemctl restart wine-diary-api && sleep 2 && systemctl is-active wine-diary-api' || exit 1
 
-# 6. CSS sign-in + invite gate on :3011 (the issuer). npm -g install the server (npx prompts/slow-fetches,
-#    BQ 16:42); box-deploy WRITES seed-678a.json (box-generated password, never leaves the box; pod
-#    crawler-678a → local WebID http://127.0.0.1:3011/crawler-678a/profile/card#me, matching ISSUER) and
-#    SHIPS the reviewed mint helper (base64, no quoting); then runs the installed server with the seed.
+# 6. CSS sign-in + invite gate on :13611 (the issuer — a fixed port below 49152, non-colliding with
+#    Library's live diary on :3011/:3510 so walk can forward it 1:1). The CSS file backend stores
+#    ABSOLUTE IRIs (#3669), so we WIPE css/data and re-seed FRESH at :13611 — a base flip would not
+#    rewrite stale :3011 pod docs. box-deploy WRITES seed-678a.json (box-generated password, never
+#    leaves the box) and SHIPS the reviewed mint helper (base64); then runs the server with the seed.
 : "${WD_CSS_CONFIG:=@css:config/file.json}"
 ssm_run "install community-solid-server (-g)" 'command -v node >/dev/null || sudo dnf -y install nodejs20 >/dev/null 2>&1 || true; sudo npm install -g @solid/community-server >/dev/null 2>&1 || npm install -g @solid/community-server >/dev/null 2>&1; command -v community-solid-server >/dev/null && echo css-installed' || exit 1
 # box-only member aws-probe (NOT named in people.trig, so load_at_start never overwrites it — BQ 16:48)
@@ -95,21 +96,27 @@ ssm_run "write seed (box-only aws-probe, local WebID)" 'set -e; mkdir -p /opt/wi
 # holds the store LOCK — run 15 showed a post-service load fails "Resource temporarily unavailable")
 mint_b64=$(base64 < "$(dirname "$0")/wine-diary-box-mint-by-name.sh" | tr -d '\n')
 ssm_run "install mint-by-name.sh on the box" "printf '%s' '$mint_b64' | base64 -d | sudo tee /opt/wine-diary/mint-by-name.sh >/dev/null && sudo chmod +x /opt/wine-diary/mint-by-name.sh && echo mint-installed" || exit 1
-ssm_run "CSS :3011 systemd unit + start" "sudo tee /etc/systemd/system/wine-diary-css.service >/dev/null <<UNIT
+ssm_run "CSS :13611 systemd unit + start" "sudo tee /etc/systemd/system/wine-diary-css.service >/dev/null <<UNIT
 [Unit]
 Description=wine-diary-css
 After=network-online.target
 [Service]
-ExecStart=/usr/bin/env community-solid-server -c $WD_CSS_CONFIG -f /opt/wine-diary/css/data -p 3011 -b http://127.0.0.1:3011/ --seedConfig /opt/wine-diary/css/seed-678a.json
+ExecStart=/usr/bin/env community-solid-server -c $WD_CSS_CONFIG -f /opt/wine-diary/css/data -p 13611 -b http://127.0.0.1:13611/ --seedConfig /opt/wine-diary/css/seed-678a.json
 Restart=on-failure
 WorkingDirectory=/opt/wine-diary
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo mkdir -p /opt/wine-diary/css/data; sudo systemctl daemon-reload && sudo systemctl enable wine-diary-css >/dev/null 2>&1; sudo systemctl restart wine-diary-css; r=; for _ in \$(seq 1 45); do code=\$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:3011/.account/ 2>/dev/null); [ \"\$code\" != 000 ] && [ -n \"\$code\" ] && { r=1; echo \"css-ready http=\$code\"; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo CSS-NOT-READY; systemctl is-active wine-diary-css; journalctl -u wine-diary-css --no-pager 2>/dev/null | tail -25; exit 1; }" || exit 1
+sudo rm -rf /opt/wine-diary/css/data; sudo mkdir -p /opt/wine-diary/css/data; sudo systemctl daemon-reload && sudo systemctl enable wine-diary-css >/dev/null 2>&1; sudo systemctl restart wine-diary-css; r=; for _ in \$(seq 1 45); do code=\$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:13611/.account/ 2>/dev/null); [ \"\$code\" != 000 ] && [ -n \"\$code\" ] && { r=1; echo \"css-ready http=\$code\"; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo CSS-NOT-READY; systemctl is-active wine-diary-css; journalctl -u wine-diary-css --no-pager 2>/dev/null | tail -25; exit 1; }" || exit 1
 
-# NOTE(BQ note 1): people::load_at_start seeds the public chorusconsulting.ai WebIDs; with ISSUER=:3011
-# the box's loaded people data must carry 678a's LOCAL WebID (http://127.0.0.1:3011/crawler-678a/profile/card#me)
-# for its Read grant to apply. Confirm: does the dump/load rewrite the issuer, or is a box people.trig needed?
-note "built + deployed: embedded store $D/store, API :3510, CSS/gate+issuer :3011, seed 678a + mint helper"
+# 7. point the page's baked OIDC issuer (web/config.js) at the box CSS (:13611) so a browser logs in
+#    against the box, not the live chorusconsulting.ai. base64 to avoid quoting; static, no restart.
+cfg_b64=$(printf 'export const ISSUER = "http://127.0.0.1:13611/";\n' | base64 | tr -d '\n')
+ssm_run "point web/config.js at the box issuer :13611" "printf '%s' '$cfg_b64' | base64 -d | sudo tee /opt/wine-diary/web/config.js >/dev/null && echo config-pointed" || exit 1
+
+# NOTE(BQ note 1): people::load_at_start seeds the public chorusconsulting.ai WebIDs. aws-probe (used by
+# prove-live + walk) is seeded box-only with its LOCAL WebID at :13611 and its own Read grant, so it does
+# not depend on the people data. crawler-678a's local WebID (if used) would likewise need :13611 — open
+# per BQ note; not on the aws-probe path this card proves.
+note "built + deployed: embedded store $D/store, API :3510, CSS/gate+issuer :13611 (fixed, non-colliding), seed 678a + mint helper"
 echo "BOX-DEPLOY OK"

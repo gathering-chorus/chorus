@@ -8,7 +8,7 @@
 # never the account token or the member password.
 set -euo pipefail
 name="${1:?usage: mint-by-name.sh <member-name>}"
-CSS="${WD_CSS_URL:-http://127.0.0.1:3011}"
+CSS="${WD_CSS_URL:-http://127.0.0.1:13611}"
 email="${name}@wine-diary.test"
 CSS_DIR="${WD_CSS_DIR:-/opt/wine-diary/css}"
 pwf="$CSS_DIR/${name}.pw"

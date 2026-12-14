@@ -2,18 +2,18 @@
 # @test-type: e2e
 # @domain: tests
 # Covers: platform/scripts/aws-wine-diary-walk.sh
-# #5115 AC5 "walk" — the on-demand, mostly-off browser walk. The headless check (WD_WALK_CHECK=1 +
-# RUN_LIVE_AWS=1) starts the stopped box, reconfigures the issuer to a forwarded local port (CSS
-# listens+advertises :3611), forwards the diary + sign-in, and asserts: the diary PAGE is served
-# (text/html at /wine-diary/), the issuer answers, the probe signs in (client_credentials against the
-# box CSS :3611) and lists the REAL bottles — then the Ctrl-C/cleanup path reverts the box to :3011 and
-# STOPS it. Runs the real box ONLY on the card's cicd (werk tree, RUN_LIVE_AWS=1) and SKIPS otherwise,
-# so no box spins on the nightly. A skip is not a pass: the pass is "PROVE-WALK OK".
+# #5115 AC5 "walk" — the on-demand, mostly-off browser walk. The box is deployed at a FIXED non-colliding
+# base (CSS/issuer :13611, diary :3510) by box-deploy, so walk never reconfigures. The headless check
+# (WD_WALK_CHECK=1 + RUN_LIVE_AWS=1) starts the stopped box and verifies ON THE BOX (via SSM, like AC2
+# prove-live — no port-forward, no plugin): the diary PAGE is served (text/html at /wine-diary/), the
+# issuer answers, and the probe signs in (client_credentials against the box CSS :13611) and lists the
+# REAL bottles; then it stops the box and proves it stopped. Live ONLY on the card's cicd (RUN_LIVE_AWS=1),
+# SKIPs otherwise so no box spins on the nightly. A skip is not a pass: the pass is "PROVE-WALK OK".
 #
-# NOT proven here (honest, Wren #5115): the browser login-FORM UX. The real-browser e2e lives in
-# personal-site/e2e; Jeff's interactive walk (walk.sh, no WD_WALK_CHECK) exercises it. This proves the
-# API substance + the page is served + revert/stop. The pass/fail logic is the PURE `walk.sh verdict`
-# function, mutation-tested hermetically below so a change to any assertion turns a test red (#3734).
+# NOT proven here (honest, Wren #5115): the browser login-FORM UX (page -> :13611 form -> code -> diary).
+# The real-browser e2e lives in personal-site/e2e; Jeff's interactive walk (walk.sh, no WD_WALK_CHECK)
+# exercises it. The pass/fail is the PURE `walk.sh verdict` function, mutation-tested below; the leak fix
+# (`walk.sh __teardown`) and the port guard each get a real negative proof.
 setup(){
   ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
   WALK="$ROOT/platform/scripts/aws-wine-diary-walk.sh"
@@ -22,47 +22,51 @@ setup(){
     *) GATE="canonical tree ($ROOT) — the live walk check runs only on the card's cicd, not the nightly" ;;
   esac
 }
+free_port(){ (exec 9<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && { exec 9>&-; return 1; }; return 0; }  # fd 9: bats reserves fd 3
 
-@test "AC5 live: the on-demand walk serves the diary page, signs in, lists bottles, then reverts + stops" {
-  [ -z "${GATE:-}" ] || skip "$GATE"   # werk tree only; canonical/nightly skips so no box spins
-  # the bats OPTS INTO live here (like prove-live.bats passes --live) — nothing in the pipeline sets
-  # RUN_LIVE_AWS, so AC5 must set it itself to run LIVE in the card's cicd rather than skip. High,
-  # reliably-free local ports so a transient occupant of the low defaults (e.g. a lingering forward)
-  # can't make the collision guard refuse — the walk is fully parameterized on these.
-  run env WD_WALK_CHECK=1 RUN_LIVE_AWS=1 WD_LOCAL_DIARY=53610 WD_LOCAL_ISSUER=53611 WD_LOCAL_CRED=58799 bash "$WALK"
+@test "AC5 live: the on-demand walk serves the diary page, signs in, lists the bottles, then stops" {
+  [ -z "${GATE:-}" ] || skip "$GATE"                 # werk tree only; canonical/nightly skips (no box spins)
+  run env WD_WALK_CHECK=1 RUN_LIVE_AWS=1 bash "$WALK" # bats opts into live, like prove-live passes --live
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"200 text/html"* ]] || { echo "$output"; return 1; }   # the diary PAGE, not the API JSON root
   [[ "$output" == *"signin=200"* ]] || { echo "$output"; return 1; }      # probe client_credentials sign-in
-  [[ "$output" == *"post-cleanup box state=stop"* ]] || { echo "$output"; return 1; }  # reverted + stopping/stopped
+  [[ "$output" == *"post-stop box state=stop"* ]] || { echo "$output"; return 1; }
   [[ "$output" == *"PROVE-WALK OK"* ]] || { echo "$output"; return 1; }
 }
 
-@test "AC5 NEGATIVE PROOF: walk refuses a taken local port BEFORE any AWS call (collision guard)" {
-  # Occupy the default diary local port; walk must refuse at the port check (which runs first, before the
-  # RUN_LIVE_AWS gate and any aws call) so Jeff can never be shown the LIVE diary by a failed forward.
-  python3 - "$BATS_TEST_TMPDIR/busy.flag" <<'PY' &
-import socket, sys, time
-s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", 3610)); s.listen(1); open(sys.argv[1], "w").write("up"); time.sleep(25)
-PY
-  pyp=$!
-  for _ in $(seq 1 20); do [ -f "$BATS_TEST_TMPDIR/busy.flag" ] && break; sleep 0.2; done
-  run env WD_WALK_CHECK=1 bash "$WALK"
-  kill "$pyp" 2>/dev/null || true
-  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
-  [[ "$output" == *"local port 3610 is already in use"* ]] || { echo "$output"; return 1; }
-  [[ "$output" != *"starting"* ]] || { echo "LEAK: walk reached box-start despite the taken port"; echo "$output"; return 1; }
-}
-
 @test "AC5 NEGATIVE PROOF: no RUN_LIVE_AWS opt-in => SKIP, never a box spin (nightly safety)" {
-  # Free ports, WD_WALK_CHECK=1, RUN_LIVE_AWS unset: walk must SKIP before any AWS call. A mutant that
-  # drops the opt-in guard would reach box-start ("starting") or an aws error — caught here.
-  # high, almost-certainly-free ports so this hermetic test reaches the opt-in SKIP regardless of what is
-  # transiently bound on the default ports (the collision guard is proven separately in the test above).
-  run env -u RUN_LIVE_AWS WD_WALK_CHECK=1 WD_LOCAL_DIARY=53610 WD_LOCAL_ISSUER=53611 WD_LOCAL_CRED=58799 bash "$WALK"
+  run env -u RUN_LIVE_AWS WD_WALK_CHECK=1 bash "$WALK"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"SKIP (RUN_LIVE_AWS unset"* ]] || { echo "$output"; return 1; }
-  [[ "$output" != *"starting"* ]] || { echo "LEAK: walk reached box-start with no opt-in"; echo "$output"; return 1; }
+  [[ "$output" != *"SSM online"* ]] || { echo "LEAK: reached AWS with no opt-in"; echo "$output"; return 1; }
+}
+
+@test "AC5 NEGATIVE PROOF: interactive walk refuses a taken local port BEFORE any AWS call" {
+  port=13610   # the default diary local port the interactive walk forwards to
+  python3 - "$BATS_TEST_TMPDIR/busy.flag" <<PY &
+import socket, sys, time
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", $port)); s.listen(1); open(sys.argv[1], "w").write("up"); time.sleep(25)
+PY
+  pyp=$!
+  for _ in $(seq 1 25); do [ -f "$BATS_TEST_TMPDIR/busy.flag" ] && break; sleep 0.2; done
+  run bash "$WALK"          # interactive mode; port guard runs first, before plugin/AWS
+  kill "$pyp" 2>/dev/null || true
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"local port 13610 is already in use"* ]] || { echo "$output"; return 1; }
+  [[ "$output" != *"SSM online"* ]] || { echo "LEAK: reached AWS despite the taken port"; echo "$output"; return 1; }
+}
+
+@test "AC5 NEGATIVE PROOF: teardown_forward frees the port by reaping the child (the leak fix)" {
+  port=14655
+  free_port "$port" || skip "test port $port busy"
+  # a parent (like the aws CLI) whose CHILD (like the session-manager plugin) holds the port
+  bash -c "python3 -m http.server $port --bind 127.0.0.1 >/dev/null 2>&1 & wait" & parent=$!
+  held=""; for _ in $(seq 1 25); do free_port "$port" || { held=1; break; }; sleep 0.2; done
+  [ -n "$held" ] || { kill "$parent" 2>/dev/null; echo "setup: port never held"; return 1; }
+  bash "$WALK" __teardown "$parent"       # kill a bare pid leaks the child; teardown reaps the group
+  sleep 1
+  if free_port "$port"; then echo "freed"; else kill "$parent" 2>/dev/null; pkill -P "$parent" 2>/dev/null; echo "LEAK: port still held after teardown"; return 1; fi
 }
 
 # --- the pure verdict, mutation-proofed: one good input passes, each single-field violation turns red ---
@@ -82,7 +86,7 @@ PY
   run bash "$WALK" verdict "200 text/html" "200" "signin=401 bottles=0" "stopped"
   [ "$status" -ne 0 ] && [[ "$output" == *"sign-in not 200"* ]] || { echo "$output"; return 1; }
 }
-@test "AC5 verdict NEGATIVE PROOF: a box left running after cleanup fails (the revert/stop NP)" {
+@test "AC5 verdict NEGATIVE PROOF: a box left running after stop fails (the stop NP)" {
   run bash "$WALK" verdict "200 text/html" "200" "signin=200 bottles=9" "running"
   [ "$status" -ne 0 ] && [[ "$output" == *"not stopping/stopped"* ]] || { echo "$output"; return 1; }
 }
