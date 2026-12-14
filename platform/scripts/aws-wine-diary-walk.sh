@@ -59,11 +59,20 @@ teardown_forward(){
 if [ -n "$CHECK" ]; then
   # opt-in: spins a real box, so run ONLY when the card's cicd sets RUN_LIVE_AWS=1; else SKIP (no spin).
   [ "${RUN_LIVE_AWS:-}" = "1" ] || { echo "walk-check: SKIP (RUN_LIVE_AWS unset — no box spun)"; exit 0; }
-  read -r iid state < <(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test \
-    Name=instance-state-name,Values=pending,running,stopping,stopped \
-    --query 'Reservations[].Instances[0].[InstanceId,State.Name]' --output text)
-  [ -n "${iid:-}" ] && [ "$iid" != "None" ] || { echo "WALK-CHECK FAIL: no test box (run the proof once to create it)"; exit 1; }
-  [ "$state" = "stopped" ] || { echo "WALK-CHECK FAIL: box is '$state', not 'stopped'"; exit 1; }
+  # the box is SHARED with AC2's prove-live. Don't trust suite order (serial vs parallel in werk-test is
+  # not guaranteed, Wren): WAIT (bounded, ~10 min) for the box to reach 'stopped' — if AC2 is still
+  # holding it (parallel), we wait for AC2 to finish + stop it, then start-only; if already stopped
+  # (serial), we proceed at once.
+  iid=""; state=""
+  for _ in $(seq 1 60); do
+    read -r iid state < <(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test \
+      Name=instance-state-name,Values=pending,running,stopping,stopped \
+      --query 'Reservations[].Instances[0].[InstanceId,State.Name]' --output text)
+    [ -n "${iid:-}" ] && [ "$iid" != "None" ] || { echo "WALK-CHECK FAIL: no test box (run the proof once to create it)"; exit 1; }
+    [ "$state" = "stopped" ] && break
+    sleep 10
+  done
+  [ "$state" = "stopped" ] || { echo "WALK-CHECK FAIL: box never reached 'stopped' (last state '$state') — AC2 may still hold it"; exit 1; }
   stop_box(){ aws ec2 stop-instances --instance-ids "$iid" >/dev/null 2>&1 || note "WARN: stop-instances failed for $iid — check the EC2 console"; }
   trap stop_box EXIT INT TERM
   aws ec2 start-instances --instance-ids "$iid" >/dev/null
