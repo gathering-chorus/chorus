@@ -23,6 +23,20 @@ source "$HERE/lib/aws-wine-diary-ssm.sh"
 note(){ echo "walk: $*"; }
 CHECK="${WD_WALK_CHECK:-}"
 
+# The headless check's pass/fail as a PURE function, so a bats can test it hermetically with stubbed
+# inputs and a mutation of any assertion dies there (#3734). Args: page("<code> <type>"), issuer code,
+# the sign-in line, box-state-after-cleanup. All four must hold; prints OK or the first FAIL reason.
+walk_check_verdict(){
+  case "$1" in "200 text/html"*) : ;; *) echo "FAIL: page [$1] (want 200 text/html)"; return 1 ;; esac
+  [ "$2" = 200 ] || { echo "FAIL: issuer [$2] (want 200)"; return 1; }
+  printf '%s' "$3" | grep -q 'signin=200' || { echo "FAIL: sign-in not 200 [$3]"; return 1; }
+  case "$4" in stopping|stopped) : ;; *) echo "FAIL: box state [$4] not stopping/stopped (NP)"; return 1 ;; esac
+  echo OK
+}
+# Hermetic entry point for the bats: `walk.sh verdict <page> <issuer> <signin> <state>` runs only the
+# pure verdict and exits, touching no AWS. Must come before any port/plugin/AWS work.
+[ "${1:-}" = "verdict" ] && { walk_check_verdict "${2:-}" "${3:-}" "${4:-}" "${5:-}"; exit $?; }
+
 # Unused local ports (overridable). Box listens on 3510 (diary) + (after reconfigure) 3611 (CSS).
 L_DIARY="${WD_LOCAL_DIARY:-3610}"
 L_ISSUER="${WD_LOCAL_ISSUER:-3611}"
@@ -39,6 +53,14 @@ for p in "$L_DIARY" "$L_ISSUER" "$L_CRED"; do
   port_taken "$p" && { echo "walk: local port $p is already in use on Library. Set WD_LOCAL_DIARY / WD_LOCAL_ISSUER / WD_LOCAL_CRED to free ports and re-run."; exit 1; }
 done
 note "local ports free: diary=$L_DIARY issuer=$L_ISSUER cred=$L_CRED"
+
+# The live check spins a real box, so it runs ONLY on an explicit opt-in (the card's cicd sets
+# RUN_LIVE_AWS=1). Without it, SKIP here — AFTER the hermetic port guard, BEFORE any AWS call — so the
+# nightly never spins a box. A skip is not a pass (prove-live's own rule). A mutant dropping this guard
+# makes the nightly try AWS, which the bats no-spin NP catches.
+if [ -n "$CHECK" ] && [ "${RUN_LIVE_AWS:-}" != "1" ]; then
+  echo "walk-check: SKIP (RUN_LIVE_AWS unset — no box spun)"; exit 0
+fi
 
 # plugin preflight — the port-forward needs the Session Manager plugin on Library (separate install)
 command -v session-manager-plugin >/dev/null 2>&1 || {
@@ -61,6 +83,7 @@ note "box $iid is stopped — starting (start-only, no rebuild)"
 # cleanup: close forwards, REVERT the box to :3011, stop the box — on any exit (Ctrl-C included)
 PF1="" PF2="" PFW=""
 cleanup(){
+  set +e  # never let a failed kill/step abort cleanup before revert + stop-instances run (item 2)
   note "closing port-forwards; reverting box to :3011; stopping the box"
   for p in $PF1 $PF2 $PFW; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
   # surface, do not swallow: a failed revert or stop MATTERS (box left at :3611 / left running), so
@@ -118,8 +141,10 @@ note "forwards up: localhost:$L_DIARY (diary), localhost:$L_ISSUER (sign-in)"
 
 # ---- headless AC5 check: page (text/html) + issuer + probe sign-in lists bottles, then revert + stop (NP) ----
 if [ -n "$CHECK" ]; then
-  pg=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -m 10 "http://localhost:${L_DIARY}/wine-diary/" 2>/dev/null || echo "curl-failed")
-  iss=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "http://localhost:${L_ISSUER}/.account/" 2>/dev/null || echo "curl-failed")
+  pg=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -m 10 "http://localhost:${L_DIARY}/wine-diary/" 2>/dev/null) \
+    || { echo "WALK-CHECK FAIL: diary page unreachable at localhost:${L_DIARY}/wine-diary/"; exit 1; }
+  iss=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "http://localhost:${L_ISSUER}/.account/" 2>/dev/null) \
+    || { echo "WALK-CHECK FAIL: issuer unreachable at localhost:${L_ISSUER}"; exit 1; }
   # on-box sign-in as the probe (base64'd to dodge quoting): client_credentials via mint-by-name against
   # the box CSS at :L_ISSUER (Kade's crawler sign-in), then list the real bottles with that token.
   CHK_B64=$(cat <<'ONBOX' | base64 | tr -d '\n'
@@ -134,16 +159,16 @@ ONBOX
   signin=$(ssm_run "check: probe client_credentials sign-in + list bottles" "printf '%s' '${CHK_B64}' | base64 -d | WD_CSS_URL=http://127.0.0.1:${L_ISSUER} bash" 60) \
     || { echo "WALK-CHECK FAIL: probe sign-in — $signin"; exit 1; }
   echo "walk-check: page=[$pg] issuer=$iss $(printf '%s' "$signin" | tr '\n' ' ')"
-  case "$pg" in "200 text/html"*) : ;; *) echo "WALK-CHECK FAIL: page=[$pg] (want 200 text/html at /wine-diary/)"; exit 1 ;; esac
-  [ "$iss" = 200 ] || { echo "WALK-CHECK FAIL: issuer=$iss (want 200)"; exit 1; }
-  printf '%s' "$signin" | grep -q 'signin=200' || { echo "WALK-CHECK FAIL: sign-in not 200"; exit 1; }
-  # NEGATIVE PROOF: run the Ctrl-C/cleanup path and prove the box reverted + stopped
+  # revert + stop (the Ctrl-C/cleanup path), then read the box state — a describe FAILURE is a HARD fail,
+  # never a sentinel a mutant could flip to look 'stopped' (item 7).
   trap - EXIT INT TERM
   cleanup
   sleep 3
-  st2=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[].Instances[0].State.Name' --output text 2>/dev/null || echo "describe-failed")
+  st2=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[].Instances[0].State.Name' --output text 2>/dev/null) \
+    || { echo "WALK-CHECK FAIL: could not read box state after cleanup"; exit 1; }
   echo "walk-check: post-cleanup box state=$st2"
-  case "$st2" in stopping|stopped) : ;; *) echo "WALK-CHECK FAIL: box is '$st2', not stopping/stopped after cleanup (NP)"; exit 1 ;; esac
+  # the PURE verdict decides pass/fail; the same function is mutation-tested hermetically in the bats
+  v=$(walk_check_verdict "$pg" "$iss" "$signin" "$st2") || { echo "WALK-CHECK $v"; exit 1; }
   echo "PROVE-WALK OK"
   exit 0
 fi
