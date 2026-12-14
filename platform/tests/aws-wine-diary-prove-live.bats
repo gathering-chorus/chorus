@@ -2,6 +2,10 @@
 # @test-type: e2e
 # @domain: tests
 # Covers: platform/scripts/aws-wine-diary-prove-live.sh
+# Covers: platform/scripts/aws-wine-diary-box-deploy.sh
+# Covers: platform/scripts/wine-diary-box-mint-by-name.sh
+# (AC2's oncall path EXECUTES box-deploy + mint-by-name live, so a change to either re-runs this live
+#  proof — which also deploys the box at the fixed base :13611 BEFORE AC5's start-only check, #5115.)
 # #5115 AC2 — the LIVE AWS proof: a copy of the diary starts on EC2, a test sign-in lists bottles, then
 # it stops. It runs the real proof ONLY on a card run (the werk tree under chorus-werk/, where cicd runs
 # as jeffbridwell with his creds) and SKIPS on the nightly (canonical tree) so a scope=all run never
