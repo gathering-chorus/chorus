@@ -24,9 +24,10 @@ setup(){
 }
 
 @test "AC5 live: the on-demand walk serves the diary page, signs in, lists bottles, then reverts + stops" {
-  [ -z "${GATE:-}" ] || skip "$GATE"
-  [ "${RUN_LIVE_AWS:-}" = "1" ] || skip "RUN_LIVE_AWS unset — the live walk check runs only in the card's cicd"
-  run env WD_WALK_CHECK=1 bash "$WALK"
+  [ -z "${GATE:-}" ] || skip "$GATE"   # werk tree only; canonical/nightly skips so no box spins
+  # the bats OPTS INTO live here (like prove-live.bats passes --live) — nothing in the pipeline sets
+  # RUN_LIVE_AWS, so AC5 must set it itself to run LIVE in the card's cicd rather than skip.
+  run env WD_WALK_CHECK=1 RUN_LIVE_AWS=1 bash "$WALK"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"200 text/html"* ]] || { echo "$output"; return 1; }   # the diary PAGE, not the API JSON root
   [[ "$output" == *"signin=200"* ]] || { echo "$output"; return 1; }      # probe client_credentials sign-in
