@@ -11,24 +11,9 @@ BUCKET="${WD_BUCKET:-wine-diary-test-backups}"
 D=/opt/wine-diary/data
 note(){ echo "box-deploy: $*"; }
 
-# Run a shell command on the box via SSM; wait; print its stdout; non-zero unless Status=Success.
-ssm_run(){ # <description> <shell-command>
-  local desc="$1" cmd="$2" params cid st
-  params=$(python3 -c 'import json,sys; print(json.dumps({"commands":[sys.argv[1]]}))' "$cmd")
-  cid=$(aws ssm send-command --instance-ids "$iid" --document-name AWS-RunShellScript \
-        --timeout-seconds 3600 --comment "$desc" --parameters "$params" \
-        --query 'Command.CommandId' --output text) || return 1
-  # poll up to ~40 min for a terminal status — the oxigraph/RocksDB cargo build on t4g.small -j1 runs
-  # far longer than the CLI's command-executed waiter (~100s), which read a still-running build as InProgress.
-  st="Pending"
-  for _ in $(seq 1 480); do
-    st=$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query 'Status' --output text 2>/dev/null || echo Pending)
-    case "$st" in Success|Failed|Cancelled|TimedOut) break ;; esac
-    sleep 5
-  done
-  aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query 'StandardOutputContent' --output text 2>/dev/null
-  [ "$st" = "Success" ] || { echo "box-deploy: SSM step FAILED ($st): $desc"; return 1; }
-}
+# ssm_run lives in the shared lib (one path, no duplicate — gate-arch #5115). $iid is set above; the
+# cargo build step passes a 480-poll (~40 min) override, everything else uses the ~10-min default.
+source "$(dirname "$0")/lib/aws-wine-diary-ssm.sh"
 
 # 1. 2GB swap (idempotent) — RocksDB C++ build needs headroom on a 2GB box
 ssm_run "ensure 2GB swap" 'test -f /swapfile || (sudo dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null); sudo swapon /swapfile 2>/dev/null || true; free -m | awk "/Swap/{print \"swap MB:\",\$2}"' || exit 1
@@ -45,7 +30,7 @@ if [ -n "$sha" ] && aws s3api head-object --bucket "$BUCKET" --key "$binkey" >/d
   note "cached binary $binkey — skipping build"
   ssm_run "install cached binary" "aws s3 cp s3://$BUCKET/$binkey /opt/wine-diary/wine-diary-api --region $AWS_REGION; chmod +x /opt/wine-diary/wine-diary-api" || exit 1
 else
-  ssm_run "cargo build --release -j1" 'cd /opt/wine-diary/api && CARGO_BUILD_JOBS=1 ~/.cargo/bin/cargo build --release -j1 2>&1 | tail -8; test -f target/release/wine-diary-api && cp target/release/wine-diary-api /opt/wine-diary/wine-diary-api' || exit 1
+  ssm_run "cargo build --release -j1" 'cd /opt/wine-diary/api && CARGO_BUILD_JOBS=1 ~/.cargo/bin/cargo build --release -j1 2>&1 | tail -8; test -f target/release/wine-diary-api && cp target/release/wine-diary-api /opt/wine-diary/wine-diary-api' 480 || exit 1
   [ -n "$sha" ] && ssm_run "cache binary to S3" "aws s3 cp /opt/wine-diary/wine-diary-api s3://$BUCKET/$binkey --region $AWS_REGION" || true
 fi
 
