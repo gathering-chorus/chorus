@@ -3828,6 +3828,22 @@ fn build_revision(table: &RouteTable, name: &str, caller_role: &str) -> R<Prepar
     Ok(PreparedCreate { kind: "version".to_string(), name: rev_name, fields, edges, graph: rev_graph })
 }
 
+/// #5102 — the apply op for a PATCH of a text (non-edge) field with a non-empty
+/// value set. ONE value is a `set` (replace the predicate with it, as before);
+/// MANY is a `set-multi` (the DAL replaces the predicate's whole value list, so a
+/// repeated field — chorus:foldNote carries one note per fold — keeps every value
+/// instead of collapsing to the first). Pure, so the op the door emits is pinned
+/// without a store. The empty (null → del) case is handled by the caller.
+pub fn text_field_patch_line(key: &str, values: &[String]) -> String {
+    let q = |x: &str| format!("\"{}\"", json_escape(x));
+    if values.len() == 1 {
+        format!("{{\"set\":{{\"field\":{},\"value\":{}}}}}", q(key), q(&values[0]))
+    } else {
+        let vals: Vec<String> = values.iter().map(|v| q(v)).collect();
+        format!("{{\"set-multi\":{{\"field\":{},\"values\":[{}]}}}}", q(key), vals.join(","))
+    }
+}
+
 pub fn handle_write(method: &str, path: &str, body: &str, table: &RouteTable, caller_role: &str, token: &str) -> (u16, String) {
     handle_write_stamped(method, path, body, table, caller_role, token, "")
 }
@@ -4055,9 +4071,13 @@ pub fn handle_write_scoped(method: &str, path: &str, body: &str, table: &RouteTa
                         emit_write_spine(caller_role, "patch", name, k, "off-model");
                         return write_resp("validation", &format!("off-model property '{}' is not in the shape; a patch may remove it (null) but not set it", k));
                     }
-                    Some(f) if vs.len() > 1 && !f.contains("|edge:") => {
-                        return write_resp("validation", &format!("'{}' is a text field; a patch sets one value (a repeated text field still goes through PUT)", k));
-                    }
+                    // #5102 — a repeated TEXT field (chorus:foldNote carries one note per
+                    // fold) may carry many values: the apply loop below sends them as ONE
+                    // set-multi op (the DAL replaces the predicate's whole value set), so a
+                    // Domain's Releases foldNote can be added without a PUT — a PUT restates
+                    // the row and re-sends its definesVocabulary owl:Class edges, which the
+                    // DAL rejects as unknown-kind 'class'. Edges already carried many values
+                    // through the link path below and are unchanged.
                     _ => {}
                 }
             }
@@ -4108,7 +4128,9 @@ pub fn handle_write_scoped(method: &str, path: &str, body: &str, table: &RouteTa
                     // null: remove every value of this one predicate, nothing else.
                     lines.push(format!("{{\"del\":[{},{},{}]}}", q(&format!("<{}>", subject)), q(&format!("<{}{}>", NS, k)), q("?o")));
                 } else {
-                    lines.push(format!("{{\"set\":{{\"field\":{},\"value\":{}}}}}", q(k), q(&vs[0])));
+                    // #5102 — one value → set; many → set-multi (the DAL replaces the
+                    // predicate's whole value set, keeping a repeated field's every value).
+                    lines.push(text_field_patch_line(k, vs));
                 }
                 changed.push(k.clone());
             }
@@ -9833,5 +9855,38 @@ pub fn pattern_alternatives(pat: &str) -> Vec<String> {
         words
     } else {
         vec![]
+    }
+}
+
+// #5102 — the door's PATCH sends a repeated TEXT field as one set-multi op, so a
+// Domain's Releases foldNote can be added where a PUT cannot (a PUT re-sends the
+// definesVocabulary owl:Class edges the DAL rejects as unknown-kind 'class'). The
+// 422 that used to send repeated text fields "through PUT" is gone (field_of's
+// `_ => {}` arm); the DAL's set_field_multi carries the SHACL + negative proofs.
+#[cfg(test)]
+mod patch_set_multi_5102 {
+    use super::text_field_patch_line;
+
+    #[test]
+    fn one_value_is_a_set_and_many_is_a_set_multi() {
+        // one value → set (unchanged: a single text field still replaces its predicate)
+        let one = text_field_patch_line("foldNote", &["Releases: a".into()]);
+        assert_eq!(one, r#"{"set":{"field":"foldNote","value":"Releases: a"}}"#);
+        // many → set-multi carrying every value, in order
+        let many = text_field_patch_line("foldNote", &["Decisions: a".into(), "Infrastructure: b".into(), "Releases: c".into()]);
+        assert_eq!(many, r#"{"set-multi":{"field":"foldNote","values":["Decisions: a","Infrastructure: b","Releases: c"]}}"#);
+    }
+
+    /// NEGATIVE PROOF (#3734): a repeated text field must NOT collapse to one
+    /// `set` — that is the bug this fix exists to prevent (the other folds' notes
+    /// silently dropped). The two states — set vs set-multi — are separated here.
+    #[test]
+    fn a_repeated_field_never_collapses_to_a_single_set() {
+        let many = text_field_patch_line("foldNote", &["Decisions: a".into(), "Releases: b".into()]);
+        assert!(many.contains("\"set-multi\""), "a repeated field is a set-multi: {many}");
+        assert!(!many.contains("\"set\":"), "a repeated field must not become a single set (the collapse): {many}");
+        // a value containing ';' (the real foldNotes do) survives, quoted
+        let semi = text_field_patch_line("foldNote", &["A: x; #123 owns it".into(), "B: y".into()]);
+        assert!(semi.contains("A: x; #123 owns it"), "a ';' value is carried whole: {semi}");
     }
 }

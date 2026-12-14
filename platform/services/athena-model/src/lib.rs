@@ -2817,6 +2817,124 @@ pub fn set_field(
     Ok(subject)
 }
 
+/// #5102 — SET a REPEATED literal field to an exact set of values in ONE update.
+///
+/// `set_field` replaces a predicate with a SINGLE value (DELETE ?o + INSERT one),
+/// which collapses a multi-valued field — chorus:foldNote carries one note per
+/// fold — down to the one value given. This keeps every value: DELETE every value
+/// of the predicate, then INSERT each. Same per-value shape checks as `set_field`
+/// (sh:datatype, sh:in, sh:pattern, node pattern) and the same final SHACL gate,
+/// so one bad value refuses the whole set and nothing is written.
+///
+/// It touches ONLY the named predicate (+ its modified stamp and any twin path),
+/// so the row's other triples — a Domain's `definesVocabulary` owl:Class edges
+/// among them — are left exactly as they were. That is why a Domain's Releases
+/// foldNote can be added here where a PUT cannot: a PUT restates the whole row and
+/// re-sends every `definesVocabulary` target as an edge of kind `kind_of_class(
+/// "Class")` = "class", which the DAL rejects as `unknown-kind: 'class'`. PATCH's
+/// text-field branch sends this op instead (athena-make), so the owl:Class edges
+/// are never re-sent.
+///
+/// Datatype properties only — a unique field (chorus:uniqueWithin / uniqueGlobal)
+/// is single-valued by definition and is refused, so this never silently drops a
+/// uniqueness meaning. The caller passes the FULL value set; an empty set is a
+/// `del`, not a set-multi, and is refused.
+pub fn set_field_multi(
+    store: &dyn Store,
+    kind: &str,
+    name: &str,
+    prop: &str,
+    values: &[String],
+    graph: Option<&str>,
+    _id: &Identity,
+) -> R<String> {
+    // #4294 — set writes a literal; ownedBy is never one (rdfs:range chorus:Principal).
+    if prop == "ownedBy" {
+        witness("model.refused", &[("kind", kind), ("name", name), ("reason", "owner-not-principal")]);
+        return Err("owner-not-principal: ownedBy is an object property (rdfs:range chorus:Principal): use link --edge ownedBy=principal:<name>, not set".to_string());
+    }
+    check_property_local(prop)?;
+    if values.is_empty() {
+        return Err("set-multi: no values — clearing a field is a del (null), not a set-multi".into());
+    }
+    let subject = mint(kind, name)?;
+    if !store.ask(&format!("ASK {{ GRAPH ?g {{ <{}> ?p ?o }} }}", subject))? {
+        witness("model.refused", &[("kind", kind), ("name", name), ("reason", "not-found"), ("field", prop)]);
+        return Err(format!(
+            "not-found: <{}> does not exist — set updates existing subjects only (create with add)",
+            subject
+        ));
+    }
+    let class = class_iri(kind)?;
+    let shape = read_shape(store, &class)?;
+    // A unique field admits one value; a multi-value set would drop that meaning.
+    if shape.unique_within.contains_key(prop) || shape.unique_global.iter().any(|p| p == prop) {
+        witness("model.refused", &[("kind", kind), ("name", name), ("reason", "set-multi-unique"), ("field", prop)]);
+        return Err(format!(
+            "set-multi: '{}' is a unique field (chorus:uniqueWithin/uniqueGlobal), which holds one value — use set",
+            prop
+        ));
+    }
+    let dt = shape.datatypes.get(prop).map(String::as_str);
+    // Node-level sh:pattern once on the subject, then every value's own checks.
+    if let Err(e) = shape.check_node_pattern(store, &subject) {
+        witness("model.refused", &[("kind", kind), ("name", name), ("reason", "shape-violation"), ("field", prop)]);
+        return Err(e);
+    }
+    for value in values {
+        if let Some(t) = dt {
+            if !datatype_ok(value, t) {
+                witness("model.refused", &[("kind", kind), ("name", name), ("reason", "shape-violation"), ("field", prop)]);
+                return Err(format!("shape-violation: '{}' is not a valid xsd:{} for {} (sh:datatype)", value, t, prop));
+            }
+        }
+        if let Some(allowed) = shape.enums.get(prop) {
+            if !allowed.iter().any(|a| a == value) {
+                witness("model.refused", &[("kind", kind), ("name", name), ("reason", "shape-violation"), ("field", prop)]);
+                return Err(format!("shape-violation: '{}' not in sh:in {:?} for {}", value, allowed, prop));
+            }
+        }
+        if let Err(e) = shape.check_value_pattern(store, prop, value) {
+            witness("model.refused", &[("kind", kind), ("name", name), ("reason", "shape-violation"), ("field", prop)]);
+            return Err(e);
+        }
+    }
+    let home = instance_home(store, kind, graph)?;
+    let g = home.as_str();
+    const DCT: &str = "http://purl.org/dc/terms/";
+    let now = now_iso();
+    // #4291/#4358 — a field whose shape declares a twin path (label → rdfs:label,
+    // or a path outside chorus) is written under both names, every value.
+    let twin_iri = if prop == "label" { Some(RDFS_LABEL) } else { shape.field_paths.get(prop).map(String::as_str) };
+    let body: String = values
+        .iter()
+        .map(|v| format!("<{s}> <{ns}{p}> {lit} . ", s = subject, ns = NS, p = prop, lit = field_literal(v, dt)))
+        .collect();
+    let twin = match twin_iri {
+        Some(r) => {
+            let tbody: String = values
+                .iter()
+                .map(|v| format!("<{s}> <{r}> {lit} . ", s = subject, r = r, lit = field_literal(v, dt)))
+                .collect();
+            format!(
+                " ;\nDELETE WHERE {{ GRAPH <{g}> {{ <{s}> <{r}> ?o }} }} ;\nINSERT DATA {{ GRAPH <{g}> {{ {tb} }} }}",
+                g = g, s = subject, r = r, tb = tbody
+            )
+        }
+        None => String::new(),
+    };
+    let update = format!(
+        "DELETE WHERE {{ GRAPH <{g}> {{ <{s}> <{ns}{p}> ?o }} }} ;\nDELETE WHERE {{ GRAPH <{g}> {{ <{s}> <{d}modified> ?o }} }} ;\nINSERT DATA {{ GRAPH <{g}> {{ {body}<{s}> <{d}modified> \"{m}\" }} }}{twin}",
+        g = g, s = subject, ns = NS, p = prop, body = body, d = DCT, m = esc(&now), twin = twin
+    );
+    // #4717 — the whole update checked by Jena's SHACL (or the held join inside apply).
+    shacl::gate(store, &update, std::slice::from_ref(&subject))?;
+    store.update(&update)?;
+    let n = values.len().to_string();
+    witness("model.set-multi", &[("kind", kind), ("name", name), ("iri", subject.as_str()), ("field", prop), ("values", n.as_str())]);
+    Ok(subject)
+}
+
 /// #4715 AC1 — a Store whose reads go to the real store and whose writes are
 /// held, not sent. Every governed verb (set_field, add_edges_keeping, batch,
 /// write_many) runs its own checks unchanged against it; `commit` then sends
@@ -2869,6 +2987,10 @@ impl Store for DeferredStore<'_> {
 pub enum ApplyOp {
     /// one literal field (set_field's checks: datatype, sh:in, pattern, uniqueness)
     Set { field: String, value: String },
+    /// #5102 — a REPEATED literal field set to an exact set of values in one
+    /// update (set_field_multi: the same per-value shape checks as Set, then
+    /// every value kept). `Set` collapses a repeated predicate to a single value.
+    SetMulti { field: String, values: Vec<String> },
     /// new links (add_edges_keeping's checks: target exists, kind)
     Link { edges: Vec<(String, String, String)> },
     /// exact triples to remove or add on the row's graph (batch's slot checks)
@@ -2903,6 +3025,7 @@ fn stage_apply(d: &DeferredStore, kind: &str, name: &str, graph: &str, revision:
     for op in ops {
         match op {
             ApplyOp::Set { field, value } => { set_field(d, kind, name, field, value, Some(graph), id)?; }
+            ApplyOp::SetMulti { field, values } => { set_field_multi(d, kind, name, field, values, Some(graph), id)?; }
             ApplyOp::Link { edges } => { add_edges_keeping(d, kind, name, edges, Some(graph), id, None)?; }
             ApplyOp::Triples { deletes, inserts } => { batch(d, graph, deletes, inserts, id)?; }
         }
@@ -2916,9 +3039,10 @@ fn stage_apply(d: &DeferredStore, kind: &str, name: &str, graph: &str, revision:
 }
 
 /// #4715 — parse `apply`'s stdin: one JSON object per line, one of
-/// {"set":{"field":..,"value":..}} · {"link":[[prop,kind,name],..]} ·
-/// {"del":[s,p,o]} · {"ins":[s,p,o]} · {"revision":<WriteReq>}. Every del/ins
-/// line joins one Triples op, kept in the order given.
+/// {"set":{"field":..,"value":..}} · {"set-multi":{"field":..,"values":[..]}} ·
+/// {"link":[[prop,kind,name],..]} · {"del":[s,p,o]} · {"ins":[s,p,o]} ·
+/// {"revision":<WriteReq>}. Every del/ins line joins one Triples op, kept in the
+/// order given. #5102 — set-multi replaces a repeated literal field's full value set.
 pub fn parse_apply_ndjson(input: &str) -> R<(Option<WriteReq>, Vec<ApplyOp>)> {
     let mut revision = None;
     let mut ops = Vec::new();
@@ -2935,6 +3059,16 @@ pub fn parse_apply_ndjson(input: &str) -> R<(Option<WriteReq>, Vec<ApplyOp>)> {
         } else if let Some(set) = v.get("set") {
             let f = |k: &str| set.get(k).and_then(|x| x.as_str()).map(str::to_string).ok_or(format!("apply: line {} set needs {}", i + 1, k));
             ops.push(ApplyOp::Set { field: f("field")?, value: f("value")? });
+        } else if let Some(sm) = v.get("set-multi") {
+            // #5102 — {"set-multi":{"field":..,"values":["a","b",..]}}
+            let field = sm.get("field").and_then(|x| x.as_str()).map(str::to_string)
+                .ok_or(format!("apply: line {} set-multi needs field", i + 1))?;
+            let arr = sm.get("values").and_then(|x| x.as_array())
+                .ok_or(format!("apply: line {} set-multi needs a values array", i + 1))?;
+            let values = arr.iter()
+                .map(|x| x.as_str().map(str::to_string).ok_or(format!("apply: line {} set-multi values are strings", i + 1)))
+                .collect::<R<Vec<_>>>()?;
+            ops.push(ApplyOp::SetMulti { field, values });
         } else if let Some(l) = v.get("link").and_then(|l| l.as_array()) {
             let edges = l.iter().map(|e| triple(e)).collect::<R<Vec<_>>>()?;
             ops.push(ApplyOp::Link { edges });
@@ -6478,5 +6612,122 @@ mod claim_owner_4517 {
         let gone = OneRow { owner: RefCell::new(None), exists: false };
         assert!(claim_owner(&gone, "code-kind", "asset", G, &kade()).unwrap_err().starts_with("claim-unconfirmed"));
         set_granted_write_graphs(vec![]);
+    }
+}
+
+// #5102 — set-multi: a repeated literal field (chorus:foldNote) set to its full
+// value set in one update, without touching the row's other triples. The reopen
+// needs this so a Domain's Releases foldNote can be added where a PUT cannot (a
+// PUT re-sends definesVocabulary owl:Class edges as kind 'class', unknown to the
+// DAL). Every test but the first is a NEGATIVE PROOF (#3734).
+#[cfg(test)]
+mod set_field_multi_5102 {
+    use super::*;
+    use std::cell::RefCell;
+
+    // A store standing in for the Domain row whose chorus:foldNote is a repeated
+    // text field with an sh:pattern admitting only "<Fold>: ..." for known folds.
+    struct DomainStore {
+        subject_exists: bool,
+        updates: RefCell<Vec<String>>,
+    }
+    impl Store for DomainStore {
+        fn ask(&self, _sparql: &str) -> R<bool> { Ok(self.subject_exists) }
+        fn select_v(&self, sparql: &str) -> R<Vec<String>> {
+            if sparql.contains("sh:pattern check") {
+                // the value is the first REGEX arg; the source regex uses '|' and
+                // ')' after each fold name, so only the VALUE can carry "<Fold>:".
+                let ok = ["Decisions:", "Infrastructure:", "Releases:"]
+                    .iter().any(|f| sparql.contains(f));
+                return Ok(vec![if ok { "1".into() } else { "0".into() }]);
+            }
+            // property-level sh:pattern read (not the node one — that has no sh:property)
+            if sparql.contains("sh:property") && sparql.contains("sh:pattern ?re") {
+                return Ok(vec!["foldNote||^(Decisions|Infrastructure|Releases): .+".into()]);
+            }
+            // the field/datatype read: foldNote is a field with no sh:datatype
+            if sparql.contains("IF(BOUND(?dt)") {
+                return Ok(vec!["foldNote|".into()]);
+            }
+            Ok(vec![])
+        }
+        fn update(&self, sparql: &str) -> R<()> { self.updates.borrow_mut().push(sparql.into()); Ok(()) }
+    }
+    fn tid() -> Identity { Identity("wren".into()) }
+    fn store() -> DomainStore { DomainStore { subject_exists: true, updates: RefCell::new(vec![]) } }
+    const G: &str = "urn:chorus:domains:domains";
+
+    // The three foldNotes Wren authored for principles (Services dropped, Releases added).
+    fn notes() -> Vec<String> {
+        vec![
+            "Decisions: 0 because no decision carries hasDomain yet; #4464 (decisions cleanup) owns that.".into(),
+            "Infrastructure: 0 because no environment row carries hasDomain principles; principles-api runs under launchd on Library.".into(),
+            "Releases: 0 because #5102 (12-13) moved releases to Deployment rows, and no Deployment row names principles yet; its earlier lands predate those rows.".into(),
+        ]
+    }
+
+    #[test]
+    fn set_multi_keeps_every_value_and_touches_only_fold_note() {
+        let st = store();
+        set_field_multi(&st, "domain", "principles", "foldNote", &notes(), Some(G), &tid()).unwrap();
+        let u = st.updates.borrow()[0].clone();
+        // one DELETE pattern + three INSERT triples, all on #foldNote>
+        assert_eq!(u.matches("#foldNote>").count(), 4, "1 delete + 3 inserts on foldNote: {u}");
+        assert!(u.contains("Decisions:") && u.contains("Infrastructure:") && u.contains("Releases:"), "{u}");
+        assert!(u.contains(G), "targets the Domain row's graph, not the instances graph: {u}");
+        assert!(!u.contains("definesVocabulary"), "never touches the owl:Class edges — the PUT bug it avoids: {u}");
+    }
+
+    /// NEGATIVE PROOF (#3734): a value off the sh:pattern refuses the WHOLE set and
+    /// writes nothing — the new op does not bypass the SHACL value contract.
+    #[test]
+    fn a_value_off_the_pattern_refuses_the_whole_set() {
+        let st = store();
+        let mut bad = notes();
+        bad.push("Bananas: not a real fold".into());
+        let e = set_field_multi(&st, "domain", "principles", "foldNote", &bad, Some(G), &tid()).unwrap_err();
+        assert!(e.contains("shape-violation") && e.contains("sh:pattern"), "{e}");
+        assert!(st.updates.borrow().is_empty(), "a refused set writes nothing");
+    }
+
+    /// The two states this op separates (the #3734 point): a single `set` of these
+    /// notes collapses foldNote to ONE value; set_field_multi keeps all three. If
+    /// the door kept using `set`, the other folds' notes would be silently dropped.
+    #[test]
+    fn single_set_collapses_where_set_multi_keeps_all() {
+        let st = store();
+        set_field(&st, "domain", "principles", "foldNote", &notes()[0], Some(G), &tid()).unwrap();
+        let single = st.updates.borrow()[0].clone();
+        assert_eq!(single.matches("#foldNote>").count(), 2, "single set: 1 delete + 1 insert = ONE value: {single}");
+
+        let st2 = store();
+        set_field_multi(&st2, "domain", "principles", "foldNote", &notes(), Some(G), &tid()).unwrap();
+        let multi = st2.updates.borrow()[0].clone();
+        assert_eq!(multi.matches("#foldNote>").count(), 4, "set-multi: 1 delete + 3 inserts = all three: {multi}");
+    }
+
+    /// NEGATIVE PROOF: an empty value set is a `del` (clear the field), not a
+    /// set-multi — refused, nothing written.
+    #[test]
+    fn an_empty_value_set_is_refused() {
+        let st = store();
+        let e = set_field_multi(&st, "domain", "principles", "foldNote", &[], Some(G), &tid()).unwrap_err();
+        assert!(e.contains("set-multi: no values"), "{e}");
+        assert!(st.updates.borrow().is_empty());
+    }
+
+    /// The ndjson door parses `{"set-multi":{"field":..,"values":[..]}}` into the op.
+    #[test]
+    fn set_multi_ndjson_parses_to_the_op() {
+        let line = r#"{"set-multi":{"field":"foldNote","values":["Decisions: a","Releases: b"]}}"#;
+        let (_rev, ops) = parse_apply_ndjson(line).unwrap();
+        assert_eq!(ops.len(), 1);
+        match &ops[0] {
+            ApplyOp::SetMulti { field, values } => {
+                assert_eq!(field, "foldNote");
+                assert_eq!(values.len(), 2);
+            }
+            other => panic!("expected SetMulti, got {other:?}"),
+        }
     }
 }
