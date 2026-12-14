@@ -78,17 +78,31 @@ bottles_trig(){ # $1 = n bottles -> a trig file path (echoed)
 @test "restore-check loads the latest dump and counts its bottles" {
   mk_aws
   fix="$(bottles_trig 3)"
-  PATH="$BIN_T:$PATH" WD_STUB_KEY="backups/2026-12-14/dump.trig" WD_STUB_SRC="$fix" run bash "$BK" restore-check
-  [ "$status" -eq 0 ] || return 1
+  today="$(date -u +%Y-%m-%d)"
+  PATH="$BIN_T:$PATH" WD_STUB_KEY="backups/$today/dump.trig" WD_STUB_SRC="$fix" run bash "$BK" restore-check
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"RESTORE OK (3 bottles)"* ]] || return 1
 }
 
 @test "NEGATIVE PROOF: a restored dump with no bottles makes restore-check RED" {
   mk_aws
   fix="$(bottles_trig 0)"
-  PATH="$BIN_T:$PATH" WD_STUB_KEY="backups/2026-12-14/dump.trig" WD_STUB_SRC="$fix" run bash "$BK" restore-check
+  today="$(date -u +%Y-%m-%d)"
+  PATH="$BIN_T:$PATH" WD_STUB_KEY="backups/$today/dump.trig" WD_STUB_SRC="$fix" run bash "$BK" restore-check
   [ "$status" -eq 1 ] || return 1
   [[ "$output" == *"no bottles"* ]] || return 1
+}
+
+@test "NEGATIVE PROOF: a stale latest backup (2 days old) makes restore-check RED" {
+  # Wren #5115: the latest object HAS bottles (3) — the only reason for RED is its staleness, so this
+  # distinguishes "backup present and fresh" from "backup present but a night was missed". Without the
+  # freshness check this passed GREEN (the hole Wren caught); with it, a stale latest is red.
+  mk_aws
+  fix="$(bottles_trig 3)"
+  stale="$(date -u -v-2d +%Y-%m-%d 2>/dev/null || date -u -d '2 days ago' +%Y-%m-%d)"
+  PATH="$BIN_T:$PATH" WD_STUB_KEY="backups/$stale/dump.trig" WD_STUB_SRC="$fix" run bash "$BK" restore-check
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"stale"* ]] || { echo "$output"; return 1; }
 }
 
 @test "NEGATIVE PROOF: a missing night's backup makes restore-check RED" {

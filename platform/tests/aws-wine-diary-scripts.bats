@@ -27,6 +27,25 @@ setup(){ ROOT="${BATS_TEST_DIRNAME}/../.."; }
   bash -n "$ROOT/platform/scripts/wine-diary-box-mint-by-name.sh" || return 1
 }
 
+@test "NEGATIVE PROOF: mint-by-name.sh fails loudly on a missing member .pw (no silent 678a fallback)" {
+  # Wren #5115: the old fallback would mint a token as member 678a when alice.pw was absent — a
+  # wrong-identity credential. A missing .pw must refuse, not fall back.
+  M="$ROOT/platform/scripts/wine-diary-box-mint-by-name.sh"
+  css="$BATS_TEST_TMPDIR/css-empty"; mkdir -p "$css"   # no alice.pw present
+  WD_CSS_DIR="$css" run bash "$M" alice
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"no password file"* ]] || { echo "$output"; return 1; }
+}
+
+@test "CONTROL: mint-by-name.sh gets PAST the pw-file check when alice.pw exists (fails later, not on the pw file)" {
+  # The control proves the two states are distinguishable: with alice.pw present the pw-file refusal
+  # never fires (it fails later at login, no CSS on :3011 in the test).
+  M="$ROOT/platform/scripts/wine-diary-box-mint-by-name.sh"
+  css="$BATS_TEST_TMPDIR/css-alice"; mkdir -p "$css"; echo secret > "$css/alice.pw"
+  WD_CSS_DIR="$css" WD_CSS_URL="http://127.0.0.1:59999" run bash "$M" alice
+  [[ "$output" != *"no password file"* ]] || { echo "$output"; return 1; }
+}
+
 @test "upload-inputs.sh parses and pins an absolute creds path (no HOME dep)" {
   bash -n "$ROOT/platform/scripts/aws-wine-diary-upload-inputs.sh" || return 1
   grep -q "AWS_SHARED_CREDENTIALS_FILE" "$ROOT/platform/scripts/aws-wine-diary-upload-inputs.sh" || return 1

@@ -38,6 +38,13 @@ case "${1:-backup}" in
       --query 'sort_by(Contents,&LastModified)[-1].Key' --output text 2>/dev/null)
     [ -n "$latest" ] && [ "$latest" != "None" ] || { echo "FAIL: no backup under s3://$BUCKET/backups/ — a missing night is red"; exit 1; }
     note "latest backup object: $latest"
+    # Freshness (Wren #5115): the latest backup's dated prefix (backups/<UTC-date>/...) must be today or
+    # yesterday (UTC). Without this, a missed night never reddens — the newest-by-mtime object keeps
+    # passing on a stale copy once any backup exists. A stale latest = last night's backup did not land.
+    key_date=$(printf '%s\n' "$latest" | sed -n 's#^backups/\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)/.*#\1#p')
+    today=$(date -u +%Y-%m-%d)
+    yday=$(date -u -v-1d +%Y-%m-%d 2>/dev/null || date -u -d 'yesterday' +%Y-%m-%d)
+    [ "$key_date" = "$today" ] || [ "$key_date" = "$yday" ] || { echo "FAIL: latest backup $latest is stale (dated ${key_date:-unknown}, not $today or $yday UTC) — last night's backup did not land"; exit 1; }
     scratch=$(mktemp -d); trap 'rm -rf "$scratch"' EXIT
     aws s3 cp "s3://$BUCKET/$(dirname "$latest")/dump.trig" "$scratch/dump.trig" --region "$AWS_REGION" || { echo "FAIL: pull dump"; exit 1; }
     # prove it parses + loads into a real embedded store (load is a genuine subcommand; refuses a non-embedded store)

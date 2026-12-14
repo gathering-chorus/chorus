@@ -10,7 +10,11 @@ set -euo pipefail
 name="${1:?usage: mint-by-name.sh <member-name>}"
 CSS="${WD_CSS_URL:-http://127.0.0.1:3011}"
 email="${name}@wine-diary.test"
-pwf="/opt/wine-diary/css/${name}.pw"; [ -f "$pwf" ] || pwf=/opt/wine-diary/css/678a.pw
+CSS_DIR="${WD_CSS_DIR:-/opt/wine-diary/css}"
+pwf="$CSS_DIR/${name}.pw"
+# Fail loudly on a missing member password file (Wren #5115). The old silent fallback to 678a.pw would
+# mint a token as a DIFFERENT member — a wrong-identity credential, not a smaller bug. No fallback.
+[ -f "$pwf" ] || { echo "mint: no password file for member '$name' at $pwf — refusing (no fallback)" >&2; exit 1; }
 pw="$(cat "$pwf")"
 webid="$CSS/${name}/profile/card#me"
 jkv(){ python3 -c 'import json,sys;print(json.dumps({sys.argv[i]:sys.argv[i+1] for i in range(1,len(sys.argv),2)}))' "$@"; }
