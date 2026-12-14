@@ -43,11 +43,25 @@ setup(){ ROOT="${BATS_TEST_DIRNAME}/../.."; }
 }
 
 @test "the shared SSM lib defines ssm_run ONCE; box-deploy + prove source it (no dup — gate-arch)" {
-  bash -n "$ROOT/platform/scripts/lib/aws-wine-diary-ssm.sh" || return 1
-  grep -q "ssm_run()" "$ROOT/platform/scripts/lib/aws-wine-diary-ssm.sh" || return 1
-  grep -q "lib/aws-wine-diary-ssm.sh" "$ROOT/platform/scripts/aws-wine-diary-box-deploy.sh" || return 1
-  grep -q "lib/aws-wine-diary-ssm.sh" "$ROOT/platform/scripts/aws-wine-diary-prove.sh" || return 1
-  # NEGATIVE PROOF: if a caller still carried its own ssm_run() definition, the dup would be back
-  ! grep -qE "^ssm_run\(\)" "$ROOT/platform/scripts/aws-wine-diary-box-deploy.sh" || return 1
-  ! grep -qE "^ssm_run\(\)" "$ROOT/platform/scripts/aws-wine-diary-prove.sh" || return 1
+  LIB="$ROOT/platform/scripts/lib/aws-wine-diary-ssm.sh"
+  BD="$ROOT/platform/scripts/aws-wine-diary-box-deploy.sh"
+  PV="$ROOT/platform/scripts/aws-wine-diary-prove.sh"
+  bash -n "$LIB" || return 1
+  # the lib defines ssm_run exactly once (the single home)
+  [ "$(grep -cE '^ssm_run\(\)' "$LIB")" -eq 1 ] || return 1
+  for f in "$BD" "$PV"; do
+    # each caller SOURCES the lib via an executable `source` statement — a comment ('# ... source')
+    # starts with '#' and is excluded by the ^space-anchor, so a bare mention can no longer pass this
+    grep -qE '^[[:space:]]*source .*lib/aws-wine-diary-ssm\.sh' "$f" || return 1
+    # and carries no ssm_run() of its own (the duplicate gate-arch caught)
+    ! grep -qE '^ssm_run\(\)' "$f" || return 1
+  done
+  # NEGATIVE PROOF 1: a caller that re-inlines ssm_run() (the dup regression) is detected (check goes red)
+  mut="$BATS_TEST_TMPDIR/dup.sh"; cp "$PV" "$mut"; printf '\nssm_run(){ :; }\n' >> "$mut"
+  run grep -qE '^ssm_run\(\)' "$mut"
+  [ "$status" -eq 0 ] || return 1
+  # NEGATIVE PROOF 2: a caller with the source line removed fails the sources-the-lib check (check goes red)
+  nosrc="$BATS_TEST_TMPDIR/nosrc.sh"; grep -vE '^[[:space:]]*source .*lib/aws-wine-diary-ssm\.sh' "$PV" > "$nosrc"
+  run grep -qE '^[[:space:]]*source .*lib/aws-wine-diary-ssm\.sh' "$nosrc"
+  [ "$status" -ne 0 ] || return 1
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # @test-type: unit
 # @domain: tests
-# Covers: designing/docs/aws-wine-diary-plan.md
+# Covers: platform/scripts/aws-wine-diary-plan.md
 # #5115 AC1 — the one-page plan Jeff reads before anything is created in AWS. Scope (Jeff 14:08/14:20):
 # a mostly-off, on-demand CAN-run proof, no cut-over. The plan must carry the monthly cost in dollars,
 # the server size, what runs on demand (start -> sign in -> list bottles -> stop), the data copied for
@@ -9,7 +9,7 @@
 
 setup() {
   ROOT="${BATS_TEST_DIRNAME}/../.."
-  DOC="$ROOT/designing/docs/aws-wine-diary-plan.md"
+  DOC="$ROOT/platform/scripts/aws-wine-diary-plan.md"
 }
 
 # Print "missing:<fields>" and return 1 if any required AC1 field is absent from <doc>; else rc 0.
