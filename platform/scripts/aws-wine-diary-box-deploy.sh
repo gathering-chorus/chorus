@@ -96,7 +96,7 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo systemctl daemon-reload && sudo systemctl enable --now wine-diary-api && sleep 2 && systemctl is-active wine-diary-api' || exit 1
+sudo systemctl daemon-reload && sudo systemctl enable wine-diary-api >/dev/null 2>&1; sudo systemctl restart wine-diary-api && sleep 2 && systemctl is-active wine-diary-api' || exit 1
 
 # 6. CSS sign-in + invite gate on :3011 (the issuer). npm -g install the server (npx prompts/slow-fetches,
 #    BQ 16:42); box-deploy WRITES seed-678a.json (box-generated password, never leaves the box; pod
@@ -115,13 +115,13 @@ ssm_run "CSS :3011 systemd unit + start" "sudo tee /etc/systemd/system/wine-diar
 Description=wine-diary-css
 After=network-online.target
 [Service]
-ExecStart=/usr/bin/env community-solid-server -c $WD_CSS_CONFIG -p 3011 -b http://127.0.0.1:3011/ --seedConfig /opt/wine-diary/css/seed-678a.json
+ExecStart=/usr/bin/env community-solid-server -c $WD_CSS_CONFIG -f /opt/wine-diary/css/data -p 3011 -b http://127.0.0.1:3011/ --seedConfig /opt/wine-diary/css/seed-678a.json
 Restart=on-failure
 WorkingDirectory=/opt/wine-diary
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo systemctl daemon-reload && sudo systemctl enable --now wine-diary-css; r=; for _ in \$(seq 1 45); do code=\$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:3011/.account/ 2>/dev/null); [ \"\$code\" != 000 ] && [ -n \"\$code\" ] && { r=1; echo \"css-ready http=\$code\"; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo CSS-NOT-READY; systemctl is-active wine-diary-css; journalctl -u wine-diary-css --no-pager 2>/dev/null | tail -25; }" || exit 1
+sudo mkdir -p /opt/wine-diary/css/data; sudo systemctl daemon-reload && sudo systemctl enable wine-diary-css >/dev/null 2>&1; sudo systemctl restart wine-diary-css; r=; for _ in \$(seq 1 45); do code=\$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:3011/.account/ 2>/dev/null); [ \"\$code\" != 000 ] && [ -n \"\$code\" ] && { r=1; echo \"css-ready http=\$code\"; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo CSS-NOT-READY; systemctl is-active wine-diary-css; journalctl -u wine-diary-css --no-pager 2>/dev/null | tail -25; exit 1; }" || exit 1
 
 # NOTE(BQ note 1): people::load_at_start seeds the public chorusconsulting.ai WebIDs; with ISSUER=:3011
 # the box's loaded people data must carry 678a's LOCAL WebID (http://127.0.0.1:3011/crawler-678a/profile/card#me)
