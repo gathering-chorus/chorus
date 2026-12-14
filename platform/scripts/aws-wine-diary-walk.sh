@@ -62,10 +62,14 @@ note "box $iid is stopped — starting (start-only, no rebuild)"
 PF1="" PF2="" PFW=""
 cleanup(){
   note "closing port-forwards; reverting box to :3011; stopping the box"
-  for p in $PF1 $PF2 $PFW; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
-  ssm_run "revert box to :3011" "sudo sed -i \"s#WINE_DIARY_IDENTITY_ISSUER=.*#WINE_DIARY_IDENTITY_ISSUER=http://127.0.0.1:3011/#\" /etc/systemd/system/wine-diary-api.service; sudo sed -i \"s#-p ${L_ISSUER} -b ${ISSUER_URL}#-p 3011 -b http://127.0.0.1:3011/#\" /etc/systemd/system/wine-diary-css.service; sudo sed -i \"s#http://127.0.0.1:${L_ISSUER}/aws-probe#http://127.0.0.1:3011/aws-probe#\" /opt/wine-diary/aws-probe-grant.trig; [ -f /opt/wine-diary/web/config.js.walkbak ] && sudo mv -f /opt/wine-diary/web/config.js.walkbak /opt/wine-diary/web/config.js; sudo systemctl daemon-reload; echo reverted" 30 >/dev/null 2>&1 || true
-  aws ec2 stop-instances --instance-ids "$iid" >/dev/null 2>&1 || true
-  note "stopped $iid — issuer back at :3011, Library untouched"
+  for p in $PF1 $PF2 $PFW; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
+  # surface, do not swallow: a failed revert or stop MATTERS (box left at :3611 / left running), so
+  # ssm_run's own exit+stderr print and we add a WARN — cleanup still proceeds to the stop either way.
+  ssm_run "revert box to :3011" "sudo sed -i \"s#WINE_DIARY_IDENTITY_ISSUER=.*#WINE_DIARY_IDENTITY_ISSUER=http://127.0.0.1:3011/#\" /etc/systemd/system/wine-diary-api.service; sudo sed -i \"s#-p ${L_ISSUER} -b ${ISSUER_URL}#-p 3011 -b http://127.0.0.1:3011/#\" /etc/systemd/system/wine-diary-css.service; sudo sed -i \"s#http://127.0.0.1:${L_ISSUER}/aws-probe#http://127.0.0.1:3011/aws-probe#\" /opt/wine-diary/aws-probe-grant.trig; [ -f /opt/wine-diary/web/config.js.walkbak ] && sudo mv -f /opt/wine-diary/web/config.js.walkbak /opt/wine-diary/web/config.js; sudo systemctl daemon-reload; echo reverted" 30 \
+    || note "WARN: box revert to :3011 failed (see stderr above) — the next box-deploy regenerates the units"
+  aws ec2 stop-instances --instance-ids "$iid" >/dev/null \
+    || note "WARN: stop-instances failed for $iid — it may still be RUNNING; check the EC2 console"
+  note "revert + stop attempted for $iid; Library untouched"
 }
 trap cleanup EXIT INT TERM
 
@@ -75,7 +79,7 @@ aws ec2 wait instance-running --instance-ids "$iid"
 online=""
 for _ in $(seq 1 30); do
   online=$(aws ssm describe-instance-information --filters Key=InstanceIds,Values="$iid" \
-    --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)
+    --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || echo "")
   [ "$online" = "Online" ] && break; sleep 10
 done
 [ "$online" = "Online" ] || { echo "walk: SSM not Online for $iid"; exit 1; }
@@ -87,20 +91,21 @@ CFG_B64=$(printf 'export const ISSUER = "http://127.0.0.1:%s/";\n' "$L_ISSUER" |
 
 # 3. reconfigure the box: CSS LISTENS + advertises on :$L_ISSUER; diary issuer + aws-probe grant + page
 #    config.js move to match; reload the grant (diary stopped, single-writer) and restart. Config only, no
-#    rebuild. The readiness curls end in `|| true` so a connect-refused probe (exit 7) before CSS answers
-#    does not trip set -e (Wren).
+#    rebuild. The readiness curls end in `|| echo 000` so a connect-refused probe (exit 7) before CSS
+#    answers becomes a plain "000" (not ready) the loop retries — it does not trip set -e, and a genuine
+#    never-ready still ends in NOT-READY/exit 1, so no real failure is hidden (Wren).
 ssm_run "reconfigure CSS+diary to :$L_ISSUER + reload grant" "set -e
-sudo systemctl stop wine-diary-api 2>/dev/null || true
+sudo systemctl stop wine-diary-api 2>/dev/null || echo '(api was not running)'
 sudo sed -i \"s#WINE_DIARY_IDENTITY_ISSUER=.*#WINE_DIARY_IDENTITY_ISSUER=${ISSUER_URL}#\" /etc/systemd/system/wine-diary-api.service
 sudo sed -i \"s#-p 3011 -b http://127.0.0.1:3011/#-p ${L_ISSUER} -b ${ISSUER_URL}#\" /etc/systemd/system/wine-diary-css.service
 sudo sed -i \"s#http://127.0.0.1:3011/aws-probe#http://127.0.0.1:${L_ISSUER}/aws-probe#\" /opt/wine-diary/aws-probe-grant.trig
-cp /opt/wine-diary/web/config.js /opt/wine-diary/web/config.js.walkbak 2>/dev/null || true
+cp /opt/wine-diary/web/config.js /opt/wine-diary/web/config.js.walkbak 2>/dev/null || echo '(no prior config.js to back up)'
 printf '%s' '${CFG_B64}' | base64 -d | sudo tee /opt/wine-diary/web/config.js >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl restart wine-diary-css
 WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH=/opt/wine-diary/data/store /opt/wine-diary/wine-diary-api load /opt/wine-diary/aws-probe-grant.trig 2>&1 | tail -2
 sudo systemctl start wine-diary-api
-r=\"\"; for _ in \$(seq 1 60); do a=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:${L_ISSUER}/.account/ 2>/dev/null || true); b=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:3510/ 2>/dev/null || true); [ \"\$a\" != 000 ] && [ \"\$b\" != 000 ] && { echo \"ready css=\$a diary=\$b\"; r=1; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo NOT-READY; exit 1; }" 120 \
+r=\"\"; for _ in \$(seq 1 60); do a=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:${L_ISSUER}/.account/ 2>/dev/null || echo 000); b=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:3510/ 2>/dev/null || echo 000); [ \"\$a\" != 000 ] && [ \"\$b\" != 000 ] && { echo \"ready css=\$a diary=\$b\"; r=1; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo NOT-READY; exit 1; }" 120 \
   || { echo "walk: reconfigure / services-ready failed"; exit 1; }
 
 # 4. port-forwards to the UNUSED local ports (diary -> box :3510, CSS -> box :$L_ISSUER). Killed by cleanup.
@@ -113,8 +118,8 @@ note "forwards up: localhost:$L_DIARY (diary), localhost:$L_ISSUER (sign-in)"
 
 # ---- headless AC5 check: page (text/html) + issuer + probe sign-in lists bottles, then revert + stop (NP) ----
 if [ -n "$CHECK" ]; then
-  pg=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -m 10 "http://localhost:${L_DIARY}/wine-diary/" 2>/dev/null || true)
-  iss=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "http://localhost:${L_ISSUER}/.account/" 2>/dev/null || true)
+  pg=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -m 10 "http://localhost:${L_DIARY}/wine-diary/" 2>/dev/null || echo "curl-failed")
+  iss=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "http://localhost:${L_ISSUER}/.account/" 2>/dev/null || echo "curl-failed")
   # on-box sign-in as the probe (base64'd to dodge quoting): client_credentials via mint-by-name against
   # the box CSS at :L_ISSUER (Kade's crawler sign-in), then list the real bottles with that token.
   CHK_B64=$(cat <<'ONBOX' | base64 | tr -d '\n'
@@ -136,7 +141,7 @@ ONBOX
   trap - EXIT INT TERM
   cleanup
   sleep 3
-  st2=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[].Instances[0].State.Name' --output text 2>/dev/null || true)
+  st2=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[].Instances[0].State.Name' --output text 2>/dev/null || echo "describe-failed")
   echo "walk-check: post-cleanup box state=$st2"
   case "$st2" in stopping|stopped) : ;; *) echo "WALK-CHECK FAIL: box is '$st2', not stopping/stopped after cleanup (NP)"; exit 1 ;; esac
   echo "PROVE-WALK OK"
@@ -151,7 +156,7 @@ aws ssm start-session --target "$iid" --document-name AWS-StartPortForwardingSes
   --parameters "{\"portNumber\":[\"8799\"],\"localPortNumber\":[\"$L_CRED\"]}" >/dev/null 2>&1 & PFW=$!
 sleep 5
 pw=$(curl -s -m 10 "http://localhost:${L_CRED}/pw" 2>/dev/null)
-[ -n "$PFW" ] && kill "$PFW" 2>/dev/null || true; PFW=""
+[ -n "$PFW" ] && kill "$PFW" 2>/dev/null; PFW=""
 
 cat <<EOF
 
