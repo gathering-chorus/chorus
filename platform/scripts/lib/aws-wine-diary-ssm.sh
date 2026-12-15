@@ -19,5 +19,13 @@ ssm_run(){
     sleep 5; i=$((i+1))
   done
   aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query 'StandardOutputContent' --output text 2>/dev/null
-  [ "$st" = "Success" ] || { echo "ssm_run: step FAILED ($st): $desc" >&2; return 1; }
+  [ "$st" = "Success" ] && return 0
+  # measured failure detail (Wren #5115): print the exit code AND stderr, not just the step name,
+  # so the failing line is visible without a second trip to SSM history.
+  local rc err
+  rc=$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query 'ResponseCode' --output text 2>/dev/null)
+  err=$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query 'StandardErrorContent' --output text 2>/dev/null)
+  echo "ssm_run: step FAILED ($st, exit ${rc:-?}): $desc" >&2
+  [ -n "$err" ] && [ "$err" != "None" ] && echo "ssm_run: stderr >>> $(printf '%s' "$err" | tail -c 1200)" >&2
+  return 1
 }
