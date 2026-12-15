@@ -4,6 +4,8 @@
 # Covers: platform/terraform/wine-diary/main.tf
 # Covers: platform/terraform/wine-diary/versions.tf
 # Covers: platform/terraform/wine-diary/variables.tf
+# Covers: platform/terraform/wine-diary/.terraform.lock.hcl
+# Covers: platform/terraform/wine-diary/.gitignore
 # #5125 AC1 — the Wine Diary AWS resources are declared in Terraform and `terraform plan` against
 # the live account shows NO changes (state imported via import {} blocks, nothing recreated).
 #
