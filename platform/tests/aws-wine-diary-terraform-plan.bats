@@ -34,8 +34,12 @@ setup() {
 
 @test "AC1 live: terraform plan against the live account shows NO changes (import to clean)" {
   [ "${RUN_LIVE_AWS:-}" = "1" ] || skip "RUN_LIVE_AWS unset — no AWS call (nightly safety)"
-  # discover the box's live ids so the config matches the live resources
-  read -r ami vpc < <(aws ec2 describe-instances --instance-ids i-0bda1b28730bbfa47 \
+  # discover the box by its Project tag (not pinned to one hard-coded instance id), falling back
+  # to the known box; then read its live image + vpc so the config matches the live resources
+  box=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test \
+    --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null)
+  [ -n "$box" ] && [ "$box" != None ] || box=i-0bda1b28730bbfa47
+  read -r ami vpc < <(aws ec2 describe-instances --instance-ids "$box" \
     --query 'Reservations[0].Instances[0].[ImageId,VpcId]' --output text)
   acct=$(aws sts get-caller-identity --query Account --output text)
   sg=$(aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$vpc" "Name=group-name,Values=default" \
