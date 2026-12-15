@@ -55,8 +55,21 @@ teardown_forward(){
   kill "$p" 2>/dev/null       # the aws CLI parent
   return 0
 }
-# hermetic entry points for the bats (touch no AWS): the pure verdict and the teardown helper.
+# parse+verdict glue: the ONE path the live check and the bats both run, so a thin on-box line
+# (signin without bottles, the run-39 bug) is caught hermetically instead of only in a live box.
+walk_check_from_output(){  # $1 = on-box output line, $2 = box state
+  local out="$1" st="$2" pg iss mj csp signin bottles
+  pg=$(printf '%s' "$out" | sed -n 's/.*page=\[\([^]]*\)\].*/\1/p')
+  iss=$(printf '%s' "$out" | sed -n 's/.*iss=\([0-9]*\).*/\1/p')
+  mj=$(printf '%s' "$out" | sed -n 's/.*mainjs=\([0-9]*\).*/\1/p')
+  csp=$(printf '%s' "$out" | sed -n 's/.*csp=\([A-Z][A-Z]*\).*/\1/p')
+  signin=$(printf '%s' "$out" | grep -oE 'signin=[0-9]+')         # the sign-in code
+  bottles=$(printf '%s' "$out" | grep -oE 'bottles=[0-9]+')       # may be empty: a dropped count must fail the verdict
+  walk_check_verdict "$pg" "$iss" "$signin $bottles" "$st" "$mj" "$csp"
+}
+# hermetic entry points for the bats (touch no AWS): the pure verdict, the parse glue, and the teardown.
 [ "${1:-}" = "verdict" ] && { walk_check_verdict "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}"; exit $?; }
+[ "${1:-}" = "check-output" ] && { walk_check_from_output "${2:-}" "${3:-}"; exit $?; }
 [ "${1:-}" = "__teardown" ] && { teardown_forward "${2:-}"; exit 0; }
 
 # ---- headless CHECK: verify ON THE BOX (no forward, no plugin), then stop + prove stopped ----
@@ -115,11 +128,6 @@ ONBOX
   out=$(ssm_run "check: page + issuer + probe sign-in (on-box)" "printf '%s' '${CHK_B64}' | base64 -d | bash" 60) \
     || { echo "WALK-CHECK FAIL: on-box check did not run — $out"; exit 1; }
   echo "walk-check: $(printf '%s' "$out" | tr '\n' ' ')"
-  pg=$(printf '%s' "$out" | sed -n 's/.*page=\[\([^]]*\)\].*/\1/p')
-  iss=$(printf '%s' "$out" | sed -n 's/.*iss=\([0-9]*\).*/\1/p')
-  mj=$(printf '%s' "$out" | sed -n 's/.*mainjs=\([0-9]*\).*/\1/p')
-  csp=$(printf '%s' "$out" | sed -n 's/.*csp=\([A-Z][A-Z]*\).*/\1/p')
-  signin=$(printf '%s' "$out" | grep -oE 'signin=[0-9]+')
   # stop the box (the NP: a left-running box fails the verdict), then read its state
   trap - EXIT INT TERM
   stop_box
@@ -127,7 +135,7 @@ ONBOX
   st2=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[].Instances[0].State.Name' --output text 2>/dev/null) \
     || { echo "WALK-CHECK FAIL: could not read box state after stop"; exit 1; }
   echo "walk-check: post-stop box state=$st2"
-  v=$(walk_check_verdict "$pg" "$iss" "$signin" "$st2" "$mj" "$csp") || { echo "WALK-CHECK $v"; exit 1; }
+  v=$(walk_check_from_output "$out" "$st2") || { echo "WALK-CHECK $v"; exit 1; }
   echo "PROVE-WALK OK"
   exit 0
 fi

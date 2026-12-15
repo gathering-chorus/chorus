@@ -104,3 +104,13 @@ PY
   run bash "$WALK" verdict "200 text/html" "200" "signin=200 bottles=9" "stopped"  "200"  "BAD"
   [ "$status" -ne 0 ] && [[ "$output" == *"CSP"* ]] || { echo "$output"; return 1; }
 }
+
+# --- the parse glue, proofed against the EXACT run-39 shape: the thin on-box line must be caught here ---
+@test "AC5 GLUE: the real on-box output line parses through to a passing verdict" {
+  run bash "$WALK" check-output "page=[200 text/html; charset=utf-8] mainjs=200 csp=OK iss=200 signin=200 bottles=9" "stopped"
+  [ "$status" -eq 0 ] && [ "$output" = "OK" ] || { echo "$output"; return 1; }
+}
+@test "AC5 GLUE NEGATIVE PROOF: an output line with signin but no bottles= fails (the run-39 bug)" {
+  run bash "$WALK" check-output "page=[200 text/html] mainjs=200 csp=OK iss=200 signin=200" "stopped"
+  [ "$status" -ne 0 ] && [[ "$output" == *"bottles="* ]] || { echo "$output"; return 1; }
+}
