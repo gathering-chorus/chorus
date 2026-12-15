@@ -14,6 +14,14 @@ APPROVAL="${WD_TF_APPROVAL:-$TF_DIR/.approved-plan.sha256}"
 
 plan_hash() { shasum -a 256 "$PLAN" 2>/dev/null | awk '{print $1}'; }
 
+# #5123 — the Cloudflare provider reads CLOUDFLARE_API_TOKEN from the ENVIRONMENT, loaded here from
+# SSM. NEVER via an aws_ssm_parameter data source: that writes the decrypted value into tfstate
+# (run 8 review note). WD_CF_PARAM names the SecureString; the value lives only in this process env.
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${WD_CF_PARAM:-}" ]; then
+  CLOUDFLARE_API_TOKEN="$(aws ssm get-parameter --name "$WD_CF_PARAM" --with-decryption --query Parameter.Value --output text 2>/dev/null || true)"
+  export CLOUDFLARE_API_TOKEN
+fi
+
 cmd="${1:-}"
 case "$cmd" in
   plan)

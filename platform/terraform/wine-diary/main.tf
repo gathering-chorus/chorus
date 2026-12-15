@@ -93,6 +93,25 @@ resource "aws_ssm_parameter" "bot_secret" {
 }
 
 # ---------------------------------------------------------------------------
+# #5123 — let the box read ONLY the share tunnel parameter from SSM. The box role otherwise has just
+# AmazonSSMManagedInstanceCore (no app-parameter read). This resource is NEW (not imported), so
+# `terraform plan` shows exactly this one create; it is applied through AC2's plan -> Jeff approves
+# -> apply gate. Scoped to the single parameter ARN — nothing wider.
+# ---------------------------------------------------------------------------
+resource "aws_iam_role_policy" "instance_tunnel_read" {
+  name = "wine-diary-test-tunnel-read"
+  role = aws_iam_role.instance.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "ssm:GetParameter"
+      Resource = "arn:aws:ssm:${var.region}:${var.account_id}:parameter/wine-diary-test-tunnel-token"
+    }]
+  })
+}
+
+# ---------------------------------------------------------------------------
 # Budget — the ~$10/mo cost alarm. Imported imperatively (id = "<account>:<name>") because the
 # account number is only known live; see the AC1 live test. Untagged live.
 # ---------------------------------------------------------------------------

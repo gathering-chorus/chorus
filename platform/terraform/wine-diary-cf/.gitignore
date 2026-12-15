@@ -1,0 +1,6 @@
+# #5123 — never commit provider binaries, state, or the saved plan (same as wine-diary/).
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+.approved-plan.sha256
