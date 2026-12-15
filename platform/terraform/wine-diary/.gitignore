@@ -1,0 +1,6 @@
+# terraform local state + provider cache (regenerable; never committed)
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+.approved-plan.sha256
