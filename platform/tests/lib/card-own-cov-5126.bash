@@ -75,7 +75,10 @@ B
 # Call it as `run cov5126_run_card "$W"` so $output/$status are set.
 cov5126_run_card() {
   local w="$1"
-  env -u CHORUS_HOME \
+  # stub werk-demo on PATH so the nested run's record_demo_verdict writes no demo
+  # badge against the real card 5126 — a test fixture must not mutate real card state.
+  mkdir -p "$T/bin"; printf '#!/bin/bash\nexit 0\n' > "$T/bin/werk-demo"; chmod +x "$T/bin/werk-demo"
+  env -u CHORUS_HOME PATH="$T/bin:$PATH" \
     WERK_TEST_TREE="$w" CHORUS_ROOT="$w" WERK_TEST_KIND=chorus \
     CHORUS_TRACE_ID=034CardOwnCov5126pf WERK_TEST_RUNS="$T/runs" \
     OWL_API_TESTS="http://127.0.0.1:$COV_PORT/tests?limit=10000" \
