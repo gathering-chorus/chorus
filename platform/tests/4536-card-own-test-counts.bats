@@ -102,7 +102,7 @@ B
   # the card changed foo.sh; only the card-added 5126-x.bats exercises it, so with
   # the old rule (registry-only join) this scored zero-coverage. Now: covered.
   [[ "$output" == *"card-coverage: covered"* ]] || return 1
-  [[ "$output" == *"0 registered, 1 card-added"* ]] || return 1
+  [[ "$output" == *"+1 card-added case(s) counted toward coverage"* ]] || return 1
 }
 
 @test "AC2 (negative proof): a card-added test that exercised no changed unit still scores zero-coverage" {
@@ -119,7 +119,8 @@ B
   run_card "$W"
   echo "$output"
   [[ "$output" == *"card-coverage: zero-coverage"* ]] || return 1
-  [[ "$output" == *"0 registered, 0 card-added"* ]] || return 1
+  # the card-added line is printed only when a card test counted; here none did
+  [[ "$output" != *"card-added case(s) counted"* ]] || return 1
 }
 
 @test "AC3: a test already in the registry scores exactly as before (card-added adds nothing)" {
@@ -131,6 +132,7 @@ B
   git -C "$W" add -A && git -C "$W" commit -qm card
   run_card "$W"
   echo "$output"
-  [[ "$output" == *"card-coverage: covered"* ]] || return 1
-  [[ "$output" == *"1 registered, 0 card-added"* ]] || return 1
+  [[ "$output" == *"card-coverage: covered (1 registered case(s) covering this diff ran)"* ]] || return 1
+  # the registered test is counted as always; the card adds no card-added line
+  [[ "$output" != *"card-added case(s) counted"* ]] || return 1
 }

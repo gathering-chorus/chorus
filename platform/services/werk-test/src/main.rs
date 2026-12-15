@@ -1300,13 +1300,18 @@ fn step_report(ctx: &Ctx, steps: bool) -> Result<i32, String> {
     // from one of them is counted on top of the registered cases (disjoint: a
     // card-added test has no registered row, so it is never also in `joined`).
     let card_own_tests = d.get("card-own-tests").unwrap_or_default();
-    let card_own_ran = all_cases.iter()
-        .filter(|c| card_own_tests.iter().any(|t| t == &c.file_path))
-        .count();
-    // #3983 — the card's own tests: recorded with the verdict, read at accept
+    let card_own_ran = all_cases.iter().filter(|c| card_own_tests.contains(&c.file_path)).count();
+    // #3983 — the card's own tests: recorded with the verdict, read at accept.
+    // #5126 — a card's own new test counts toward the STATE (covered vs zero);
+    // the first line keeps its exact wording and number (the REGISTERED cases),
+    // and the card-added count is a separate line only when there is one, so a
+    // reader — and the landed #4536 fixtures that assert the registered line —
+    // read it unchanged.
     let (cov_state, cov_ran) = werk_test::card_coverage(plan_source, units.len(), joined.len() + card_own_ran);
-    println!("card-coverage: {} ({} case(s) covering this diff ran — {} registered, {} card-added)",
-        cov_state, cov_ran, joined.len(), card_own_ran);
+    println!("card-coverage: {} ({} registered case(s) covering this diff ran)", cov_state, joined.len());
+    if card_own_ran > 0 {
+        println!("card-coverage: +{} card-added case(s) counted toward coverage — ran and exercised the diff, not yet in the registry (#5126)", card_own_ran);
+    }
     emit_spine("test.card.coverage", role, card, trace,
         &[("state", cov_state), ("ran", &cov_ran.to_string()),
           ("registered", &joined.len().to_string()), ("card_added", &card_own_ran.to_string()),
