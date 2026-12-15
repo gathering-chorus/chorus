@@ -26,6 +26,6 @@ B
   run cov5126_run_card "$W"
   echo "$output"
   [[ "$output" == *"card-coverage: zero-coverage"* ]] || return 1
-  # the card-added line is printed only when a card test counted; here none did
-  [[ "$output" != *"card-added case(s) counted"* ]] || return 1
+  # no card test counted, so the line names no card-added cases
+  [[ "$output" != *"card-added"* ]] || return 1
 }

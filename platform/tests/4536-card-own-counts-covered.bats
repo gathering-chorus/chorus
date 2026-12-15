@@ -28,6 +28,5 @@ B
   echo "$output"
   # only the card-added 5126-x.bats exercises the changed foo.sh; with the old
   # registry-only join this scored zero-coverage. Now: covered, with a card-added line.
-  [[ "$output" == *"card-coverage: covered"* ]] || return 1
-  [[ "$output" == *"+1 card-added case(s) counted toward coverage"* ]] || return 1
+  [[ "$output" == *"card-coverage: covered (0 registered + 1 card-added case(s) covering this diff ran)"* ]] || return 1
 }

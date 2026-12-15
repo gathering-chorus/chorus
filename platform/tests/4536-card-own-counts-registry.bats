@@ -22,5 +22,5 @@ teardown() { cov5126_stop; }
   run cov5126_run_card "$W"
   echo "$output"
   [[ "$output" == *"card-coverage: covered (1 registered case(s) covering this diff ran)"* ]] || return 1
-  [[ "$output" != *"card-added case(s) counted"* ]] || return 1
+  [[ "$output" != *"card-added"* ]] || return 1
 }

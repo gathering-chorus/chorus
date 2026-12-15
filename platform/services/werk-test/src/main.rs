@@ -1308,9 +1308,15 @@ fn step_report(ctx: &Ctx, steps: bool) -> Result<i32, String> {
     // reader — and the landed #4536 fixtures that assert the registered line —
     // read it unchanged.
     let (cov_state, cov_ran) = werk_test::card_coverage(plan_source, units.len(), joined.len() + card_own_ran);
-    println!("card-coverage: {} ({} registered case(s) covering this diff ran)", cov_state, joined.len());
-    if card_own_ran > 0 {
-        println!("card-coverage: +{} card-added case(s) counted toward coverage — ran and exercised the diff, not yet in the registry (#5126)", card_own_ran);
+    if card_own_ran == 0 {
+        // the registered line, kept verbatim (the landed #4536 fixtures assert it)
+        println!("card-coverage: {} ({} registered case(s) covering this diff ran)", cov_state, joined.len());
+    } else {
+        // #5126 — coverage includes the card's own new tests (ran and exercised the
+        // diff, not yet in the registry); name BOTH counts so "covered" is never
+        // paired with a bare "0 registered case(s)".
+        println!("card-coverage: {} ({} registered + {} card-added case(s) covering this diff ran)",
+            cov_state, joined.len(), card_own_ran);
     }
     emit_spine("test.card.coverage", role, card, trace,
         &[("state", cov_state), ("ran", &cov_ran.to_string()),
