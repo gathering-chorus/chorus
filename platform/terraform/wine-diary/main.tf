@@ -1,0 +1,150 @@
+# #5125 AC1 — the resources #5115 creates by bash, declared as code and imported so
+# `terraform plan` shows no changes (state imported, nothing recreated).
+#
+# Terraform 1.5 constraint: an import {} block's `id` must be a LITERAL (no variables, no
+# data-source refs). So the import ids below are literal strings (non-secret, stable). The
+# resource bodies still read var.* so there is one place to change a name. The budget's import
+# id needs the runtime account number, which is only known live — it is imported imperatively in
+# the live flow (see the AC1 test / AC2 apply), not with a static import block.
+#
+# Secrets never enter this file: the SSM parameter's value is import-only with
+# ignore_changes=[value]; the real value stays in Parameter Store.
+
+data "aws_caller_identity" "current" {}
+
+# ---------------------------------------------------------------------------
+# S3 — the diary's nightly backup bucket (#5115 AC3)
+# ---------------------------------------------------------------------------
+import {
+  to = aws_s3_bucket.backups
+  id = "wine-diary-test-backups"
+}
+resource "aws_s3_bucket" "backups" {
+  bucket = var.backup_bucket
+  tags   = { Project = var.project_tag }
+}
+
+import {
+  to = aws_s3_bucket_public_access_block.backups
+  id = "wine-diary-test-backups"
+}
+resource "aws_s3_bucket_public_access_block" "backups" {
+  bucket                  = aws_s3_bucket.backups.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+# ---------------------------------------------------------------------------
+# IAM — the instance role + profile the box runs under (SSM core + S3 write only)
+# ---------------------------------------------------------------------------
+import {
+  to = aws_iam_role.instance
+  id = "wine-diary-test-instance"
+}
+resource "aws_iam_role" "instance" {
+  name = var.instance_role_name
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+  tags = { Project = var.project_tag }
+}
+
+import {
+  to = aws_iam_role_policy_attachment.ssm_core
+  id = "wine-diary-test-instance/arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+resource "aws_iam_role_policy_attachment" "ssm_core" {
+  role       = aws_iam_role.instance.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+import {
+  to = aws_iam_instance_profile.instance
+  id = "wine-diary-test-instance"
+}
+resource "aws_iam_instance_profile" "instance" {
+  name = var.instance_role_name
+  role = aws_iam_role.instance.name
+}
+
+# ---------------------------------------------------------------------------
+# SSM — the probe/bot sign-in secret. Value is import-only; it never enters code.
+# ---------------------------------------------------------------------------
+import {
+  to = aws_ssm_parameter.bot_secret
+  id = "/wine-diary-test-bot"
+}
+resource "aws_ssm_parameter" "bot_secret" {
+  name  = var.ssm_secret_name
+  type  = "SecureString"
+  value = "managed-outside-terraform" # placeholder; ignored on import (secret stays in Parameter Store)
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+  # untagged live — no tags block
+}
+
+# ---------------------------------------------------------------------------
+# Budget — the ~$10/mo cost alarm. Imported imperatively (id = "<account>:<name>") because the
+# account number is only known live; see the AC1 live test. Untagged live.
+# ---------------------------------------------------------------------------
+resource "aws_budgets_budget" "monthly" {
+  name         = var.budget_name
+  budget_type  = "COST"
+  limit_amount = "10" # #5115 provision creates it at $10/mo; matches live
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+}
+
+# ---------------------------------------------------------------------------
+# Security group — #5115 creates no custom SG; the box launches on the VPC default SG.
+# aws_default_security_group ADOPTS (never creates) that SG. These are the stock default rules
+# (all traffic from itself in, all out); if #5115 never touched them this imports to no-change.
+# A dedicated egress-only SG, if we want one, goes through AC2 (plan → Jeff approves → apply).
+# Imported imperatively in the live flow (id = the live sg-… ), since the id is only known live.
+# ---------------------------------------------------------------------------
+resource "aws_default_security_group" "default" {
+  vpc_id = var.vpc_id
+
+  ingress {
+    protocol  = "-1"
+    self      = true
+    from_port = 0
+    to_port   = 0
+  }
+  egress {
+    protocol    = "-1"
+    from_port   = 0
+    to_port     = 0
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+# ---------------------------------------------------------------------------
+# EC2 — the mostly-off t4g.small box. Imported; the AMI/image is #5125 AC3's work. Volatile
+# runtime attributes are reconciled by plan in cicd (AC1's "import to no-change" loop).
+# ---------------------------------------------------------------------------
+import {
+  to = aws_instance.box
+  id = "i-0bda1b28730bbfa47"
+}
+resource "aws_instance" "box" {
+  ami                  = var.box_ami # required by validate; live id supplied at plan time
+  instance_type        = "t4g.small"
+  iam_instance_profile = aws_iam_instance_profile.instance.name
+  tags                 = { Project = var.project_tag }
+  volume_tags          = { Project = var.project_tag }
+
+  lifecycle {
+    # the box is started/stopped out-of-band (#5115 walk); its power state is not drift
+    ignore_changes = [ami]
+  }
+}
