@@ -7,7 +7,7 @@
 # join_cases counts it as it always did, and the new card-added path adds nothing
 # (no card-added line). The regression guard for the counting change.
 
-load lib/card-own-cov-5126.bash
+load "$BATS_TEST_DIRNAME/../../platform/tests/lib/card-own-cov-5126.bash"
 
 setup() { cov5126_need_bin; cov5126_start_stub; }
 teardown() { cov5126_stop; }

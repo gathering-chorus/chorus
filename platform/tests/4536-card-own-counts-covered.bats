@@ -8,7 +8,7 @@
 # executed cases only against the canonical registry, so a card that added the
 # only test of its diff scored zero and could never self-prove (#5125 run 5: 0/4).
 
-load lib/card-own-cov-5126.bash
+load "$BATS_TEST_DIRNAME/../../platform/tests/lib/card-own-cov-5126.bash"
 
 setup() { cov5126_need_bin; cov5126_start_stub; }
 teardown() { cov5126_stop; }

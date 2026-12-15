@@ -7,7 +7,7 @@
 # unit must NOT count: the gate still goes zero-coverage. Widening the count to
 # "every card test" (not only exercisers) would make this go green wrongly.
 
-load lib/card-own-cov-5126.bash
+load "$BATS_TEST_DIRNAME/../../platform/tests/lib/card-own-cov-5126.bash"
 
 setup() { cov5126_need_bin; cov5126_start_stub; }
 teardown() { cov5126_stop; }
