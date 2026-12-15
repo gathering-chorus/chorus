@@ -55,20 +55,32 @@ teardown_forward(){
   kill "$p" 2>/dev/null       # the aws CLI parent
   return 0
 }
+# CSP verdict (local, so the bats can mutation-proof it): the served Content-Security-Policy is OK only
+# when it carries BOTH the quoted script-src hash ('sha256-…, proving systemd did not strip the single
+# quotes) AND connect-src + the box issuer (proving the browser can reach it). Two independent gates so a
+# mutant dropping either grep flips a hermetic NP to OK and is caught. The on-box blob only GATHERS the
+# raw header (base64, un-testable there); this verdict is computed here, where the bats exercise it.
+csp_verdict(){  # $1 = raw Content-Security-Policy header value; echoes OK iff both required directives present
+  printf '%s' "$1" | grep -q "'sha256-NkSN" || { echo BAD; return; }
+  printf '%s' "$1" | grep -q "connect-src 'self' http://127.0.0.1:13611" || { echo BAD; return; }
+  echo OK
+}
 # parse+verdict glue: the ONE path the live check and the bats both run, so a thin on-box line
 # (signin without bottles, the run-39 bug) is caught hermetically instead of only in a live box.
 walk_check_from_output(){  # $1 = on-box output line, $2 = box state
-  local out="$1" st="$2" pg iss mj csp signin bottles
+  local out="$1" st="$2" pg iss mj csp cspb64 signin bottles
   pg=$(printf '%s' "$out" | sed -n 's/.*page=\[\([^]]*\)\].*/\1/p')
   iss=$(printf '%s' "$out" | sed -n 's/.*iss=\([0-9]*\).*/\1/p')
   mj=$(printf '%s' "$out" | sed -n 's/.*mainjs=\([0-9]*\).*/\1/p')
-  csp=$(printf '%s' "$out" | sed -n 's/.*csp=\([A-Z][A-Z]*\).*/\1/p')
+  cspb64=$(printf '%s' "$out" | sed -n 's/.*cspb64=\([A-Za-z0-9+/=]*\).*/\1/p')
+  csp=$(csp_verdict "$(printf '%s' "$cspb64" | base64 -d 2>/dev/null)")   # verdict from the raw header, local
   signin=$(printf '%s' "$out" | grep -oE 'signin=[0-9]+')         # the sign-in code
   bottles=$(printf '%s' "$out" | grep -oE 'bottles=[0-9]+')       # may be empty: a dropped count must fail the verdict
   walk_check_verdict "$pg" "$iss" "$signin $bottles" "$st" "$mj" "$csp"
 }
-# hermetic entry points for the bats (touch no AWS): the pure verdict, the parse glue, and the teardown.
+# hermetic entry points for the bats (touch no AWS): the pure verdict, the CSP verdict, the parse glue, the teardown.
 [ "${1:-}" = "verdict" ] && { walk_check_verdict "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}"; exit $?; }
+[ "${1:-}" = "csp-verdict" ] && { csp_verdict "${2:-}"; exit 0; }
 [ "${1:-}" = "check-output" ] && { walk_check_from_output "${2:-}" "${3:-}"; exit $?; }
 [ "${1:-}" = "__teardown" ] && { teardown_forward "${2:-}"; exit 0; }
 
@@ -114,15 +126,15 @@ set -e
 pg=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -m 10 http://127.0.0.1:3510/wine-diary/ || echo "curl-failed")
 iss=$(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:13611/.account/ || echo "curl-failed")
 mj=$(curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:3510/wine-diary/main.js || echo "curl-failed")
-# the served Content-Security-Policy must carry BOTH the quoted script-src hash ('sha256-…, proving
-# systemd did not strip the single quotes) AND connect-src + the box issuer (proving the browser can
-# reach it). Either missing => cspv=BAD, so the EXTRACT_UNQUOTE mutant cannot pass silently.
+# GATHER the raw served Content-Security-Policy header and ship it base64 (a single token, no spaces);
+# walk.sh computes OK/BAD locally via csp_verdict, where the bats can mutation-proof it. The box only
+# reports a fact here — it never decides the verdict (an on-box decision cannot be hermetically tested).
 csphdr=$(curl -sI -m 10 http://127.0.0.1:3510/wine-diary/ | tr -d '\r' | grep -i '^content-security-policy:')
-if printf '%s' "$csphdr" | grep -q "'sha256-NkSN" && printf '%s' "$csphdr" | grep -q "connect-src 'self' http://127.0.0.1:13611"; then cspv=OK; else cspv=BAD; fi
-tok=$(/opt/wine-diary/mint-by-name.sh aws-probe 2>/tmp/mint.err) || { echo "page=[$pg] mainjs=$mj csp=$cspv iss=$iss signin=MINT-FAIL $(tr '\n' ' ' </tmp/mint.err | tail -c 300)"; exit 0; }
+cspb64=$(printf '%s' "$csphdr" | base64 | tr -d '\n')
+tok=$(/opt/wine-diary/mint-by-name.sh aws-probe 2>/tmp/mint.err) || { echo "page=[$pg] mainjs=$mj cspb64=$cspb64 iss=$iss signin=MINT-FAIL $(tr '\n' ' ' </tmp/mint.err | tail -c 300)"; exit 0; }
 code=$(curl -s -o /tmp/b.json -w '%{http_code}' -H "Authorization: Bearer $tok" 'http://127.0.0.1:3510/wine-diary/wine-diary-bottles/bottles?limit=1000')
 n=$(python3 -c 'import json;print(len(json.load(open("/tmp/b.json")).get("data",[])))' 2>/dev/null || echo 0)
-echo "page=[$pg] mainjs=$mj csp=$cspv iss=$iss signin=$code bottles=$n"
+echo "page=[$pg] mainjs=$mj cspb64=$cspb64 iss=$iss signin=$code bottles=$n"
 ONBOX
 )
   out=$(ssm_run "check: page + issuer + probe sign-in (on-box)" "printf '%s' '${CHK_B64}' | base64 -d | bash" 60) \
@@ -135,6 +147,9 @@ ONBOX
   st2=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[].Instances[0].State.Name' --output text 2>/dev/null) \
     || { echo "WALK-CHECK FAIL: could not read box state after stop"; exit 1; }
   echo "walk-check: post-stop box state=$st2"
+  # show the CSP verdict computed LOCALLY (csp_verdict, hermetically proofed) from the raw header the box returned
+  cspb64=$(printf '%s' "$out" | sed -n 's/.*cspb64=\([A-Za-z0-9+/=]*\).*/\1/p')
+  echo "walk-check: csp=$(csp_verdict "$(printf '%s' "$cspb64" | base64 -d 2>/dev/null)")"
   v=$(walk_check_from_output "$out" "$st2") || { echo "WALK-CHECK $v"; exit 1; }
   echo "PROVE-WALK OK"
   exit 0
