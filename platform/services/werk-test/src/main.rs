@@ -609,6 +609,14 @@ fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
         }
     }
     let units = units;
+    // #5126 — the card's own new tests (no canonical row yet) that exercise a
+    // changed unit: counted toward coverage in report, where join_cases sees
+    // only the registry. Computed here from the selection already in hand, so
+    // report need not re-run domain_select (and re-print its lines).
+    let card_own_tests: Vec<String> = match &dsel {
+        Some(d) => card_own_covering_tests(d, &|t| rows.iter().any(|r| r.file_path == t)),
+        None => Vec::new(),
+    };
     // #4419 — `--select-only`: print what this diff selects and why, run nothing.
     // Jeff 2026-10-06: "how do u figure out the tests to run for a file what r u querying".
     if args.iter().any(|a| a == "--select-only") {
@@ -785,6 +793,8 @@ fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
     d.put("nightly", &werk_test::run_dir::pair_lines(nightly_only.iter().map(|(a, b)| (a, b))))?;
     d.put("uncovered", &uncovered)?;
     d.put("types", &types)?;
+    // #5126 — persisted for report's coverage count (join_cases sees only the registry)
+    d.put("card-own-tests", &card_own_tests)?;
     note_type_order(d)?;
     let _ = self_mod;
     Ok(None)
@@ -1282,11 +1292,36 @@ fn step_report(ctx: &Ctx, steps: bool) -> Result<i32, String> {
         println!("{}", werk_test::integration_measured_report(selected_ns_tests, executed_ns));
     }
     let (joined, unregistered) = werk_test::join_cases(all_cases, &rows, &row_names, &row_entities);
-    // #3983 — the card's own tests: recorded with the verdict, read at accept
-    let (cov_state, cov_ran) = werk_test::card_coverage(plan_source, units.len(), joined.len());
-    println!("card-coverage: {} ({} registered case(s) covering this diff ran)", cov_state, cov_ran);
+    // #5126 — a card's own new test (no canonical Test row yet) that RAN and
+    // exercised a changed unit counts toward coverage. join_cases above joins
+    // only against the registry, so without this a card that adds the only test
+    // of its diff scores zero-coverage and can never self-prove (the #5125
+    // 0-of-4). scope persisted which card-added tests exercise the diff; a case
+    // from one of them is counted on top of the registered cases (disjoint: a
+    // card-added test has no registered row, so it is never also in `joined`).
+    let card_own_tests = d.get("card-own-tests").unwrap_or_default();
+    let card_own_ran = all_cases.iter().filter(|c| card_own_tests.contains(&c.file_path)).count();
+    // #3983 — the card's own tests: recorded with the verdict, read at accept.
+    // #5126 — a card's own new test counts toward the STATE (covered vs zero);
+    // the first line keeps its exact wording and number (the REGISTERED cases),
+    // and the card-added count is a separate line only when there is one, so a
+    // reader — and the landed #4536 fixtures that assert the registered line —
+    // read it unchanged.
+    let (cov_state, cov_ran) = werk_test::card_coverage(plan_source, units.len(), joined.len() + card_own_ran);
+    if card_own_ran == 0 {
+        // the registered line, kept verbatim (the landed #4536 fixtures assert it)
+        println!("card-coverage: {} ({} registered case(s) covering this diff ran)", cov_state, joined.len());
+    } else {
+        // #5126 — coverage includes the card's own new tests (ran and exercised the
+        // diff, not yet in the registry); name BOTH counts so "covered" is never
+        // paired with a bare "0 registered case(s)".
+        println!("card-coverage: {} ({} registered + {} card-added case(s) covering this diff ran)",
+            cov_state, joined.len(), card_own_ran);
+    }
     emit_spine("test.card.coverage", role, card, trace,
-        &[("state", cov_state), ("ran", &cov_ran.to_string()), ("units", &units.len().to_string())]);
+        &[("state", cov_state), ("ran", &cov_ran.to_string()),
+          ("registered", &joined.len().to_string()), ("card_added", &card_own_ran.to_string()),
+          ("units", &units.len().to_string())]);
     let _ = CARD_COVERAGE.set(format!("{}:{}", cov_state, cov_ran));
     if unregistered > 0 {
         emit_spine("testresult.unregistered", role, card, trace, &[("count", &unregistered.to_string())]);
@@ -4818,6 +4853,81 @@ fn domain_select(werk: &str, changed: &[String], rows: &[TestRow]) -> Option<wer
         exercisers.insert(f.clone(), ex);
     }
     Some(werk_test::domain_selection(changed, &exercisers, rows))
+}
+
+/// #5126 — the card's own new test files (no canonical Test row yet) that
+/// exercise a changed unit, from the selection. `step_report`'s `join_cases`
+/// joins executed cases only against the CANONICAL registry, so a card that
+/// adds the only test of its diff scores zero-coverage and can never self-prove
+/// (the #5125 0-of-4): the test runs, but having no registered row it is
+/// `unregistered`, never `joined`. These files count toward the card's own
+/// coverage, extending #4419 ("a new test the registry has not crawled yet is
+/// still a test") from selection to the coverage census.
+///
+/// The gate is "exercised a changed unit": a test counts only if the selection
+/// has it exercising some changed file (`sel.exercisers`). A test that ran but
+/// names nothing in the diff is in no exercisers list, so it is not here (AC2
+/// negative proof). A registered test is already counted by `join_cases`, so
+/// `is_registered` excludes it — never a double count (AC3). Sorted, deduped, pure.
+fn card_own_covering_tests(sel: &werk_test::DomainSelection, is_registered: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut out: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for t in sel.exercisers.values().flatten() {
+        if werk_test::is_card_test(t) && !is_registered(t) {
+            out.insert(t.clone());
+        }
+    }
+    out.into_iter().collect()
+}
+
+#[cfg(test)]
+mod card_own_coverage_5126 {
+    use super::card_own_covering_tests;
+    use werk_test::DomainSelection;
+
+    fn sel(exercisers: &[(&str, &[&str])]) -> DomainSelection {
+        let mut s = DomainSelection::default();
+        for (changed, tests) in exercisers {
+            s.exercisers.insert(changed.to_string(), tests.iter().map(|t| t.to_string()).collect());
+        }
+        s
+    }
+
+    /// AC1 — a card-added .bats that exercises a changed script is counted.
+    #[test]
+    fn a_card_added_test_exercising_the_diff_counts() {
+        let s = sel(&[("platform/scripts/aws.sh", &["platform/tests/5126-x.bats"])]);
+        let got = card_own_covering_tests(&s, &|_| false);
+        assert_eq!(got, vec!["platform/tests/5126-x.bats".to_string()]);
+    }
+
+    /// AC2 negative proof — a card-added test that exercises NO changed unit
+    /// (in no exercisers list) is never counted, so the gate can still go
+    /// zero-coverage. Widen the filter to "every card test" and this flips.
+    #[test]
+    fn negative_proof_a_card_added_test_exercising_nothing_is_not_counted() {
+        let s = sel(&[]); // the test ran but exercises nothing in the diff
+        assert!(card_own_covering_tests(&s, &|_| false).is_empty());
+    }
+
+    /// AC3 — a registered test is already counted by join_cases; it must not be
+    /// added again here (no double count).
+    #[test]
+    fn a_registered_exerciser_is_excluded_here() {
+        let s = sel(&[("platform/scripts/aws.sh", &["platform/tests/registered.bats"])]);
+        let got = card_own_covering_tests(&s, &|t| t == "platform/tests/registered.bats");
+        assert!(got.is_empty(), "a registered test is join_cases' to count: {got:?}");
+    }
+
+    /// A non-test file that appears in an exercisers list (never should, but
+    /// guard it) is ignored: only test files count.
+    #[test]
+    fn a_non_test_exerciser_is_ignored() {
+        let s = sel(&[("platform/scripts/aws.sh", &["platform/scripts/aws-helper.sh"])]);
+        assert!(card_own_covering_tests(&s, &|_| false).is_empty());
+        // a .sh test suite IS a test file and counts
+        let s2 = sel(&[("platform/scripts/aws.sh", &["platform/tests/5126.test.sh"])]);
+        assert_eq!(card_own_covering_tests(&s2, &|_| false).len(), 1);
+    }
 }
 
 /// The crates whose source include!()s or #[path]s a shared Rust file.
