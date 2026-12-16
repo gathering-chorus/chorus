@@ -26,7 +26,7 @@ cmd="${1:-}"
 case "$cmd" in
   plan)
     # produce the reviewable, saved plan Jeff reads before approving
-    terraform -chdir="$TF_DIR" plan -out="$PLAN" "${@:2}"
+    terraform -chdir="$TF_DIR" plan -input=false -out="$PLAN" "${@:2}"
     echo "plan written: $PLAN"
     echo "sha256: $(plan_hash)"
     echo "approve with: $0 approve $(plan_hash)"
@@ -45,7 +45,7 @@ case "$cmd" in
     cur="$(plan_hash)"
     app="$(cat "$APPROVAL")"
     [ "$cur" = "$app" ] || { echo "REFUSED: plan changed since approval (plan $cur != approved $app) — re-plan and re-approve"; exit 1; }
-    terraform -chdir="$TF_DIR" apply "$PLAN"
+    terraform -chdir="$TF_DIR" apply -input=false "$PLAN"
     ;;
   *)
     echo "usage: $(basename "$0") plan [tf-args] | approve <sha256> | apply"
