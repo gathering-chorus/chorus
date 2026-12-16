@@ -21,8 +21,9 @@ export default {
   async fetch(request) {
     const url = new URL(request.url);
     let path = url.pathname;
+    let isId = false;
     if (path === ID || path.startsWith(ID + "/")) {
-      // sign-in (CSS): keep the full public path so its issuer baseUrl matches
+      isId = true; // sign-in (CSS): keep the full public path so its issuer baseUrl matches
     } else if (path === PREFIX || path === PREFIX + "/") {
       path = "/";
     } else if (path.startsWith(PREFIX + "/")) {
@@ -33,6 +34,16 @@ export default {
     const target = new URL(request.url);
     target.hostname = HIDDEN_HOST; // Host header → the hidden tunnel's ingress matches on it
     target.pathname = path;
-    return fetch(new Request(target.toString(), request));
+    let req = new Request(target.toString(), request);
+    if (isId) {
+      // The box CSS (stock preset) rebuilds the request identifier from X-Forwarded-*; without this it
+      // sees the hidden host and 500s ("outside the configured identifier space"). Present the PUBLIC
+      // host + proto so CSS reconstructs exactly its baseUrl (https://chorusconsulting.ai/wine-diary-aws/id/).
+      const headers = new Headers(req.headers);
+      headers.set("X-Forwarded-Host", "chorusconsulting.ai");
+      headers.set("X-Forwarded-Proto", "https");
+      req = new Request(req, { headers });
+    }
+    return fetch(req);
   },
 };
