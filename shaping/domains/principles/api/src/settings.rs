@@ -152,3 +152,25 @@ pub fn load() -> Settings {
         queue: optional("server.queue", &file, "64"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #5134 — the serve prefix is DERIVED from the public base, never passed in. The serve tests give
+    /// `base`/`public_base` to `static_files::lookup` directly, so without this a broken derivation
+    /// survives them (gate-quality, run 2). `base_path_of` is that derivation: the URL's path, no
+    /// trailing slash, so `load()` stores `base_path = base_path_of(public_base)`.
+    #[test]
+    fn base_path_of_derives_the_serve_prefix_from_the_public_base() {
+        assert_eq!(base_path_of("https://chorusconsulting.ai/wine-diary-aws/"), "/wine-diary-aws");
+        assert_eq!(base_path_of("https://chorusconsulting.ai/wine-diary/"), "/wine-diary");
+        assert_eq!(base_path_of("https://h/a/b/"), "/a/b");
+        assert_eq!(base_path_of("https://h/"), "");   // a base with no path serves at root
+        assert_eq!(base_path_of("https://h"), "");
+        // NEGATIVE PROOF: a derivation that kept the trailing slash, or returned the whole URL (no
+        // derivation at all), is NOT the serve prefix lookup matches on — either would 404 the page.
+        assert_ne!(base_path_of("https://chorusconsulting.ai/wine-diary-aws/"), "/wine-diary-aws/");
+        assert_ne!(base_path_of("https://chorusconsulting.ai/wine-diary-aws/"), "https://chorusconsulting.ai/wine-diary-aws/");
+    }
+}

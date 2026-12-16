@@ -34,4 +34,7 @@ fn ac1_negative_proof_a_fixed_or_hardcoded_base_is_caught() {
     assert!(!settings_wired(&fixed), "a settings template that ignores the env passed the check");
     let hardcoded = template("settings.rs").replace(DEFAULT_FROM_MODEL, "\"https://chorusconsulting.ai/wine-diary/\"");
     assert!(!settings_wired(&hardcoded), "a hard-coded default host passed the check");
+    // a settings that hard-codes base_path (drops the base_path_of derivation) also fails
+    let fixed_path = template("settings.rs").replace(BASE_PATH_DERIVED, "base_path: format!(\"/{PRODUCT}\"),");
+    assert!(!settings_wired(&fixed_path), "a hard-coded base_path (no base_path_of) passed the check");
 }
