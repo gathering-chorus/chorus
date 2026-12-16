@@ -20,7 +20,9 @@ set -e
 t0=$(date +%s)
 tok=$(/opt/wine-diary/mint-by-name.sh aws-probe 2>/tmp/mint.err) || { echo "MINT-FAIL rc=$? :: $(tr "\n" " " </tmp/mint.err | tail -c 500)"; exit 1; }
 t1=$(date +%s)
-code=$(curl -s -o /tmp/b.json -w "%{http_code}" -H "Authorization: Bearer $tok" "http://127.0.0.1:3510/wine-diary/wine-diary-bottles/bottles?limit=1000")
+# the box diary is base-aware (#5133): with WINE_DIARY_SERVER_PUBLIC_BASE set it routes ONLY under
+# /wine-diary-aws/ (proven: /wine-diary/<coll> -> 404, /wine-diary-aws/<coll> -> routed), so list there
+code=$(curl -s -o /tmp/b.json -w "%{http_code}" -H "Authorization: Bearer $tok" "http://127.0.0.1:3510/wine-diary-aws/wine-diary-bottles/bottles?limit=1000")
 t2=$(date +%s)
 n=$(python3 -c "import json;print(len(json.load(open(\"/tmp/b.json\")).get(\"data\",[])))" 2>/dev/null || echo 0)
 echo "signin_code=$code bottles=$n mint_s=$((t1-t0)) list_s=$((t2-t1))"
