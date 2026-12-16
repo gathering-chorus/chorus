@@ -126,13 +126,23 @@ pub struct Ctx<'a> {
     /// is for: the signed caller's principal name, or None (the server's own context, or an
     /// unsigned read of a public product). Set per request by the router; a handler reads it.
     pub caller: Option<String>,
+    /// #5134 reopen — the route prefix the API answers under: the first segment of the configured
+    /// base path (`server.public_base`), e.g. `wine-diary-aws`. Falls back to PRODUCT when no base is
+    /// set, so a product served at its default path routes byte-identically to before.
+    pub base_segment: String,
 }
 
 impl Ctx<'_> {
     /// This context for one request by `caller`.
     fn for_caller(&self, caller: Option<&str>) -> Ctx<'_> {
-        Ctx { store: self.store, who: self.who, events: self.events.clone(), reads_public: self.reads_public, caller: caller.map(String::from) }
+        Ctx { store: self.store, who: self.who, events: self.events.clone(), reads_public: self.reads_public, caller: caller.map(String::from), base_segment: self.base_segment.clone() }
     }
+}
+
+/// #5134 reopen — the API's route prefix: the first segment of the base path, or PRODUCT when the
+/// base is unset/empty, so routing is byte-identical for a product served at its default path.
+pub fn route_segment(base_path: &str) -> String {
+    base_path.trim_matches('/').split('/').next().filter(|s| !s.is_empty()).unwrap_or(PRODUCT).to_string()
 }
 
 /// A door refusal as a problem: a field refusal carries ADR-047's per-field `errors[]`; a
@@ -405,6 +415,9 @@ fn undo(ctx: &Ctx, class: &ClassDef, s: &str, prior: Option<&store::Row>, kept_v
 
 pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, body: &str) -> (u16, Value) {
     let (store, who) = (ctx.store, ctx.who);
+    // #5134 reopen — the API answers under the configured base prefix, not the hardcoded PRODUCT, so
+    // the AWS copy at /wine-diary-aws/ serves its API there too; unset, this IS PRODUCT (byte-identical).
+    let product = ctx.base_segment.as_str();
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     if path == "/health" {
         return (200, json!({ "status": "ok", "product": PRODUCT, "productVersion": CRATE_VERSION, "apiVersion": API_VERSION }));
@@ -444,23 +457,23 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
     // #4995 — a domain's crate serves /<domain>/<segment>; read it on the one dispatch
     // path below as /<domain>/<domain>/<segment>, so domain and product crates share it
     if DOMAIN_UNIT {
-        parts.insert(0, PRODUCT);
+        parts.insert(0, product);
     }
     // #4757 — no root header here: pulse serves its header from its sources (:3475/pulse)
     // #5069 AC6 — a POST operation: a signed caller, the body checked against its input class with
     // the write door's own rules, then its handler's rows created all or none under the caller
-    if parts.len() == 3 && parts[0] == PRODUCT && method == "POST" && ops::has_post(parts[1], parts[2]) {
+    if parts.len() == 3 && parts[0] == product && method == "POST" && ops::has_post(parts[1], parts[2]) {
         return match who.caller(authorization) {
             Ok(c) => post_operation(ctx, &c, parts[1], parts[2], body),
             Err(e) => { let (code, kind) = auth::refusal(&e); error(code, kind, &format!("{e:?}")) }
         };
     }
     // a GET operation takes no other method
-    if parts.len() >= 3 && parts[0] == PRODUCT && method != "GET" && ops::has(parts[1], parts[2]) {
+    if parts.len() >= 3 && parts[0] == product && method != "GET" && ops::has(parts[1], parts[2]) {
         return error(405, "method", "this operation takes GET only");
     }
     // #4744 — an operation (a live computation the model declares) answers under the same read rule
-    if parts.len() >= 3 && parts[0] == PRODUCT && method == "GET" && ops::has(parts[1], parts[2]) {
+    if parts.len() >= 3 && parts[0] == product && method == "GET" && ops::has(parts[1], parts[2]) {
         // #5069 AC10 — the handler is told who asks: a signed caller, refused 401 before the
         // handler runs when the product's reads are not public (where they are, it may be no one)
         let caller = match who.caller(authorization) {
@@ -473,14 +486,14 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
         }
     }
     // #5069 AC7 — several rows created all or none, planned through the one write door
-    if method == "POST" && parts.len() == 2 && parts[0] == PRODUCT && parts[1] == "rows" {
+    if method == "POST" && parts.len() == 2 && parts[0] == product && parts[1] == "rows" {
         return match who.caller(authorization) {
             Ok(c) => { let _w = write_lock(); write_rows(ctx, &c, body) }
             Err(e) => { let (code, kind) = auth::refusal(&e); error(code, kind, &format!("{e:?}")) }
         };
     }
     // #4742 (Jeff 10-25): the product is the top-level route, each of its domains a child route
-    if parts.len() < 3 || parts[0] != PRODUCT {
+    if parts.len() < 3 || parts[0] != product {
         return error(404, UNKNOWN_ROUTE, "not a route of this API");
     }
     let Some(class) = CLASSES.iter().find(|c| c.domain == parts[1] && c.segment == parts[2]) else {
@@ -657,7 +670,7 @@ fn main() {
         }
     }
     let who = auth::build(&s.identity_issuer, move |q| engine.select_json(q).ok());
-    let ctx = Ctx { store: store.as_ref(), who: &who, events: s.events_command.clone(), reads_public: s.reads_public, caller: None };
+    let ctx = Ctx { store: store.as_ref(), who: &who, events: s.events_command.clone(), reads_public: s.reads_public, caller: None, base_segment: route_segment(&s.base_path) };
     let server = match tiny_http::Server::http(&s.bind) {
         Ok(sv) => sv,
         Err(e) => {
@@ -824,7 +837,7 @@ fn handle(req: &mut tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setting
     };
     let authorization = header(req, "Authorization");
     // #5101 — an invite's check and redeem: POST only; the code is in the body, never the path
-    let (code, out) = match redeem::find(path).filter(|_| method == "POST") {
+    let (code, out) = match redeem::find(path, &ctx.base_segment).filter(|_| method == "POST") {
         Some((op, action)) => { let _w = write_lock(); redeem::serve(ctx.store, who, op, action, authorization.as_deref(), &body) }
         None => route(ctx, &method, url, authorization.as_deref(), &body),
     };

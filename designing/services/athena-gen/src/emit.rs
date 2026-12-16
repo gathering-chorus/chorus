@@ -515,6 +515,10 @@ pub fn routes(p: &Product) -> Vec<String> {
     p.domains.iter().flat_map(|d| d.classes.iter().map(move |c| format!("{}/{}", base(&d.name), c.segment)))
         .chain(p.operations.iter().map(|o| format!("{}/{}", base(&o.domain), o.segment)))
         .chain(p.byte_ops.iter().map(|o| format!("{}/{}", base(&o.domain), o.segment)))
+        // #5134 reopen (R2) — redeem routes are served too; without them old_routes (which reads every
+        // domain+segment line, RedeemOpDef included) sees the redeem route as dropped on an unchanged
+        // regen (the 12-08 false flag that forced --drop on the live invite route).
+        .chain(p.redeem_ops.iter().map(|o| format!("{}/{}", base(&o.domain), o.segment)))
         .collect()
 }
 
