@@ -31,8 +31,14 @@ pub struct Settings {
     /// #5069 AC1 — where byte operations keep their bytes (the model must declare it when it
     /// models a byte operation; athena-gen refuses otherwise)
     pub bytes_dir: String,
-    /// #5069 AC2 — the built page served under /<product>/; empty: no page
+    /// #5069 AC2 — the built page served under the serve prefix; empty: no page
     pub static_dir: String,
+    /// #5134 — the full public base URL the page is shared at (default https://<public.host><public.path>/).
+    /// Env `<PRODUCT>_SERVER_PUBLIC_BASE` lets one build serve a product at another path (the Wine Diary
+    /// AWS copy at https://chorusconsulting.ai/wine-diary-aws/). og:url / og:image are templated from it.
+    pub public_base: String,
+    /// #5134 — the serve prefix, derived from public_base's path, no trailing slash (e.g. /wine-diary-aws).
+    pub base_path: String,
     /// #5108 — the nightly backup (backup.rs): its folder (empty: none), UTC hour, copies kept,
     /// and the floors under which a dump or bytes archive is refused, raw as set
     pub backup_dir: String,
@@ -93,6 +99,14 @@ pub fn optional(key: &str, file: &BTreeMap<String, String>, default: &str) -> St
     std::env::var(&env).ok().or_else(|| file.get(key).cloned()).unwrap_or_else(|| default.to_string())
 }
 
+/// #5134 — the path part of a public base URL, no trailing slash: `https://h/wine-diary-aws/` → `/wine-diary-aws`.
+/// A base with no path (`https://h/` or `https://h`) yields an empty string (serve at root).
+pub fn base_path_of(public_base: &str) -> String {
+    let after = public_base.splitn(2, "://").nth(1).unwrap_or(public_base);
+    let path = after.find('/').map(|i| &after[i..]).unwrap_or("");
+    path.trim_end_matches('/').to_string()
+}
+
 /// #5113 AC3 — an API with no page loads nothing and is framed by no one.
 pub const DEFAULT_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 /// #5113 AC3 — a product with a page and no CSP of its own: everything from its own origin
@@ -102,6 +116,10 @@ pub const PAGE_CSP: &str = "default-src 'self'; img-src 'self' blob: data:; obje
 pub fn load() -> Settings {
     let path = std::env::var(format!("{}_SETTINGS", PRODUCT.to_uppercase().replace('-', "_"))).unwrap_or_else(|_| format!("{PRODUCT}.toml"));
     let file = file_values(&path);
+    // #5134 — the public base the page is shared at; default from the model's host+path so every
+    // product is byte-identical when `<PRODUCT>_SERVER_PUBLIC_BASE` is unset.
+    let public_base = optional("server.public_base", &file,
+        &format!("https://{}{}/", optional("public.host", &file, ""), optional("public.path", &file, "")));
     Settings {
         bind: value("server.bind", &file),
         store_kind: value("store.kind", &file),
@@ -120,6 +138,8 @@ pub fn load() -> Settings {
         spine_path: optional("spine.path", &file, &format!("{}/.chorus/chorus.log", std::env::var("HOME").unwrap_or_default())),
         bytes_dir: optional("server.bytes_dir", &file, ""),
         static_dir: optional("server.static_dir", &file, ""),
+        base_path: base_path_of(&public_base),
+        public_base,
         backup_dir: optional("backup.dir", &file, ""),
         backup_hour: optional("backup.hour", &file, "4"),
         backup_keep: optional("backup.keep", &file, "7"),
@@ -130,5 +150,27 @@ pub fn load() -> Settings {
         http_csp: optional("http.csp", &file, if optional("server.static_dir", &file, "").is_empty() { DEFAULT_CSP } else { PAGE_CSP }),
         workers: optional("server.workers", &file, "8"),
         queue: optional("server.queue", &file, "64"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #5134 — the serve prefix is DERIVED from the public base, never passed in. The serve tests give
+    /// `base`/`public_base` to `static_files::lookup` directly, so without this a broken derivation
+    /// survives them (gate-quality, run 2). `base_path_of` is that derivation: the URL's path, no
+    /// trailing slash, so `load()` stores `base_path = base_path_of(public_base)`.
+    #[test]
+    fn base_path_of_derives_the_serve_prefix_from_the_public_base() {
+        assert_eq!(base_path_of("https://chorusconsulting.ai/wine-diary-aws/"), "/wine-diary-aws");
+        assert_eq!(base_path_of("https://chorusconsulting.ai/wine-diary/"), "/wine-diary");
+        assert_eq!(base_path_of("https://h/a/b/"), "/a/b");
+        assert_eq!(base_path_of("https://h/"), "");   // a base with no path serves at root
+        assert_eq!(base_path_of("https://h"), "");
+        // NEGATIVE PROOF: a derivation that kept the trailing slash, or returned the whole URL (no
+        // derivation at all), is NOT the serve prefix lookup matches on — either would 404 the page.
+        assert_ne!(base_path_of("https://chorusconsulting.ai/wine-diary-aws/"), "/wine-diary-aws/");
+        assert_ne!(base_path_of("https://chorusconsulting.ai/wine-diary-aws/"), "https://chorusconsulting.ai/wine-diary-aws/");
     }
 }
