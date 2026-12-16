@@ -77,6 +77,10 @@ case "${1:-}" in
     # Every on-box step below is a PLAIN script passed to ssm_checked, which base64-wraps it — so
     # quotes/newlines never reach the SSM JSON (the diary step's raw `"$(...)"` was Jeff's dispatch break).
     cspb64=$(printf '%s' "$WD_PUBLIC_CSP" | base64 | tr -d '\n')
+    # one-line node reverse-proxy (deployed in step 3b): listen :13611, forward to CSS :13612, and set
+    # the PUBLIC X-Forwarded-Host/Proto so CSS rebuilds its baseUrl (not the hidden host cloudflared sends).
+    shimjs='const http=require("http");const T=13612;http.createServer((rq,rs)=>{const h=Object.assign({},rq.headers);h["x-forwarded-host"]="chorusconsulting.ai";h["x-forwarded-proto"]="https";const up=http.request({host:"127.0.0.1",port:T,method:rq.method,path:rq.url,headers:h},(r)=>{rs.writeHead(r.statusCode,r.headers);r.pipe(rs);});up.on("error",()=>{rs.writeHead(502);rs.end("shim-upstream-error");});rq.pipe(up);}).listen(13611,"127.0.0.1");'
+    shimb64=$(printf '%s' "$shimjs" | base64 | tr -d '\n')
     # (1) diary (:3510): path-aware CSP + the PUBLIC issuer env. The CSP carries single quotes, so it is
     # base64-decoded ON the box; the whole script is base64'd by ssm_checked, so nothing breaks JSON.
     ssm_checked "$iid" "diary CSP/issuer env + restart" "$(cat <<EOF
@@ -91,32 +95,54 @@ EOF
 printf 'export const ISSUER = "%s";\n' '${WD_PUBLIC_ISSUER}' > /opt/wine-diary/web/dist/config.js
 EOF
 )"
-    # (3) sign-in CSS (:13611): baseUrl MUST be the public issuer (else OIDC iss mismatches); CSS couples
-    # baseUrl to the served path, so it serves under /wine-diary-aws/id/ and the worker forwards /id
-    # UNSTRIPPED. IDEMPOTENT: re-base + wipe + reseed ONLY when -b isn't already the public issuer — a
-    # repeated `up` must NOT wipe aws-probe (#3669: a base change needs a reseed via the unit --seedConfig).
-    ssm_checked "$iid" "re-base wine-diary-css to the public issuer (idempotent; reseed only on change)" "$(cat <<EOF
+    # (3) sign-in CSS: baseUrl = the PUBLIC issuer (else OIDC iss mismatches) AND move it to :13612, so a
+    # shim can own :13611 (where the tunnel points). cloudflared presents the HIDDEN host in
+    # X-Forwarded-Host and CSS trusts that header (it is DESIGNED to — Solid's own proxy guides set XFH
+    # to the public host), so a shim in front of CSS must rewrite XFH to chorusconsulting.ai. IDEMPOTENT:
+    # re-base + move-port + wipe + reseed ONLY when the unit isn't already on the public base + :13612
+    # (#3669: a base change needs the reseed via the unit --seedConfig; a repeat must preserve aws-probe).
+    ssm_checked "$iid" "re-base wine-diary-css to the public issuer + move to :13612 (idempotent)" "$(cat <<EOF
 set -e
 U=/etc/systemd/system/wine-diary-css.service
-if grep -q -- '-b ${WD_PUBLIC_ISSUER}' "\$U"; then
-  echo 'css already re-based to the public issuer; preserving accounts'
+if grep -q -- '-b ${WD_PUBLIC_ISSUER}' "\$U" && grep -q -- '-p 13612' "\$U"; then
+  echo 'css already re-based + on :13612; preserving accounts'
 else
-  sed -i 's#-b http://127.0.0.1:13611/#-b ${WD_PUBLIC_ISSUER}#' "\$U"
+  sed -i 's#-b http://127.0.0.1:13611/#-b ${WD_PUBLIC_ISSUER}#; s#-p 13611#-p 13612#; s#-b http://127.0.0.1:13612/#-b ${WD_PUBLIC_ISSUER}#' "\$U"
   rm -rf /opt/wine-diary/css/data; mkdir -p /opt/wine-diary/css/data
   systemctl daemon-reload
 fi
 systemctl restart wine-diary-css
 EOF
 )"
-    # (4) health-check CSS: require a 200 on OIDC discovery (a non-000 is not enough — a 500 would pass).
-    # CSS is strict-host (#3669): send Host + X-Forwarded-Proto=https, exactly what the tunnel presents.
-    ssm_checked "$iid" "wine-diary-css serves 200 OIDC discovery at the public base" "$(cat <<EOF
+    # (3b) the SHIM on :13611 → CSS :13612, injecting the PUBLIC X-Forwarded-Host/Proto. This is the
+    # Solid-idiomatic reverse-proxy pattern (cloudflared overwrites XFH with the hidden host; the shim
+    # corrects it on the box). node is already present (CSS runs on it); no new dependency, no CF change.
+    ssm_checked "$iid" "deploy + start wine-diary-css-shim on :13611 (sets XFH/XFP to the public host)" "$(cat <<EOF
+echo ${shimb64} | base64 -d > /opt/wine-diary/css-shim.js
+cat > /etc/systemd/system/wine-diary-css-shim.service <<UNIT
+[Unit]
+Description=wine-diary-css-shim
+After=network-online.target wine-diary-css.service
+[Service]
+ExecStart=/usr/bin/env node /opt/wine-diary/css-shim.js
+Restart=always
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable wine-diary-css-shim >/dev/null 2>&1 || true
+systemctl restart wine-diary-css-shim
+EOF
+)"
+    # (4) health-check THROUGH the shim on :13611 (it injects XFH/XFP, so no manual headers here). Require
+    # 200 on OIDC discovery — a non-000 is not enough (a 500 would pass). This proves shim → CSS end to end.
+    ssm_checked "$iid" "wine-diary-css-shim serves 200 OIDC discovery (shim -> CSS)" "$(cat <<EOF
 for _ in \$(seq 1 45); do
-  c=\$(curl -s -H 'Host: chorusconsulting.ai' -H 'X-Forwarded-Proto: https' -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:13611/wine-diary-aws/id/.well-known/openid-configuration 2>/dev/null)
+  c=\$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:13611/wine-diary-aws/id/.well-known/openid-configuration 2>/dev/null)
   [ "\$c" = 200 ] && exit 0
   sleep 2
 done
-echo 'CSS did not serve 200 OIDC discovery on :13611' >&2
+echo 'shim+CSS did not serve 200 OIDC discovery on :13611' >&2
 exit 1
 EOF
 )"

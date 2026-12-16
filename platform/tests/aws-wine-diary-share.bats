@@ -119,7 +119,7 @@ setup() {
   # public URL serves the BOX diary. SPLIT into independent checks so the red names the real one, and
   # fetch the body with --compressed so a gzip/br body is decoded before the <html grep (run 6 proved
   # the 200 + box CSP marker are present; the only miss was the <html grep on a compressed body).
-  hdr=$(curl --compressed -s -D - -o "$BATS_TEST_TMPDIR/page" -m 30 "$AWS")
+  hdr=$(curl --compressed -H 'Accept: text/html' -s -D - -o "$BATS_TEST_TMPDIR/page" -m 30 "$AWS")
   echo "$hdr" | head -1
   if echo "$hdr" | grep -qi "content-security-policy:.*$MARK"; then
     echo "ok  box CSP marker present (the BOX served it)"
