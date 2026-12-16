@@ -4,6 +4,7 @@
 # Covers: platform/scripts/aws-wine-diary-share.sh
 # Covers: platform/terraform/wine-diary/main.tf
 # Covers: platform/terraform/wine-diary-cf/cloudflare.tf
+# Covers: platform/terraform/wine-diary-cf/worker.js
 # Covers: platform/terraform/wine-diary-cf/versions.tf
 # Covers: platform/terraform/wine-diary-cf/variables.tf
 # Covers: platform/terraform/wine-diary-cf/.terraform.lock.hcl
