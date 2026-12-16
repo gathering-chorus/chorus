@@ -830,7 +830,7 @@ fn handle(req: &mut tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setting
     };
     // #5069 AC2 — the page: only a GET the router found no route for, under /<product>/
     if method == "GET" && is_unknown_route(code, &out) && !DOMAIN_UNIT {
-        if let Some(served) = static_files::lookup(&s.static_dir, path) {
+        if let Some(served) = static_files::lookup(&s.static_dir, &s.base_path, &s.public_base, path) {
             return match served {
                 static_files::Served::File(media_type, data) => {
                     // #5101 reopen AC29 — every page file, not only index.html, revalidates on each
