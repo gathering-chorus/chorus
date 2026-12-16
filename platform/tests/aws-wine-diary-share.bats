@@ -109,26 +109,39 @@ setup() {
     aws ssm wait command-executed --command-id "$cid" --instance-id "$iid" 2>/dev/null || true
     echo "=== box diary CSP state ==="; aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardOutputContent --output text 2>/dev/null; echo "=== end ==="; }
 
-  run curl -s -o /dev/null -m 15 -w '%{http_code}' "$LIB"
-  [ "$output" = "200" ] || { echo "Library diary not 200 before: $output"; return 1; }
-  bash "$SHARE" up || { echo "share up failed"; return 1; }
-  # public URL serves the BOX diary (box-only CSP marker + html)
+  # Run EVERY check and report ALL reds in one round — never return on the first fail (Jeff 19:34).
+  # Only box-up is a hard pre-req (nothing to curl without it); everything else accumulates into `fail`.
+  fail=0
+  lib0=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$LIB")
+  [ "$lib0" = "200" ] && echo "ok  Library 200 (before)" || { echo "FAIL Library not 200 before: $lib0"; fail=1; }
+  bash "$SHARE" up || { echo "share up failed — cannot run the public-URL checks"; return 1; }
+
+  # public URL serves the BOX diary (box-only CSP marker + html). On a miss, dump served + stored CSP.
   hdr=$(curl -s -D - -o "$BATS_TEST_TMPDIR/page" -m 30 "$AWS")
-  { echo "$hdr" | grep -qi "content-security-policy:.*$MARK" && grep -qi '<html' "$BATS_TEST_TMPDIR/page"; } \
-    || { echo "box-up: the public URL did not serve the BOX diary (box CSP marker absent)"; echo "$hdr" | head -1; dump_csp "$hdr"; bash "$SHARE" down; return 1; }
-  # sign-in: OIDC discovery must be 200 through the public path (worker -> CSS). On 500, dump CSS's log.
+  if echo "$hdr" | grep -qi "content-security-policy:.*$MARK" && grep -qi '<html' "$BATS_TEST_TMPDIR/page"; then
+    echo "ok  public URL serves the BOX diary (CSP marker present)"
+  else
+    echo "FAIL box CSP marker absent"; echo "$hdr" | head -1; dump_csp "$hdr"; fail=1
+  fi
+
+  # sign-in: OIDC discovery must be 200 through the public path (worker -> CSS). On a miss, dump CSS's log.
   oc=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$OIDC")
-  [ "$oc" = "200" ] || { echo "sign-in OIDC not 200 via the public path: $oc"; dump_css; bash "$SHARE" down; return 1; }
+  if [ "$oc" = "200" ]; then echo "ok  sign-in OIDC 200"; else echo "FAIL sign-in OIDC via the public path: $oc"; dump_css; fail=1; fi
+
   # mirror Library: account/register/reset must 404 even box-up (the 3 http_status:404 ingress rows)
   for p in "id/.account/account/" "id/.account/login/password/register/" "id/.account/login/password/forgot/"; do
     bc=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "${AWS}$p")
-    [ "$bc" = "404" ] || { echo "account path /$p not blocked (got $bc, want 404)"; bash "$SHARE" down; return 1; }
+    [ "$bc" = "404" ] && echo "ok  404 blocked /$p" || { echo "FAIL account path /$p not blocked (got $bc, want 404)"; fail=1; }
   done
+
   bash "$SHARE" down
   hdr=$(curl -s -D - -o /dev/null -m 15 "$AWS")
   echo "$hdr" | grep -qi "content-security-policy:.*$MARK" \
-    && { echo "box-off: the public URL still serves the box diary (marker present) — box not off"; return 1; }
-  run curl -s -o /dev/null -m 15 -w '%{http_code}' "$LIB"
-  [ "$output" = "200" ] || { echo "Library diary disturbed after share teardown: $output"; return 1; }
+    && { echo "FAIL box-off: the public URL still serves the box diary (marker present)"; fail=1; } \
+    || echo "ok  box off (marker gone)"
+  lib1=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$LIB")
+  [ "$lib1" = "200" ] && echo "ok  Library untouched (after)" || { echo "FAIL Library disturbed after teardown: $lib1"; fail=1; }
+
+  [ "$fail" = 0 ] || { echo "SHARE-LIVE: one or more checks failed (all reported above)"; return 1; }
   echo "SHARE-LIVE OK"
 }
