@@ -287,9 +287,9 @@ mod redeem_probe_5101 {
         // detail or a body): the redeem routes are fixed paths, and a code put in the path is no
         // redeem route at all, so no log line can hold it
         let base = format!("/{}/{}/{}", crate::model::PRODUCT, op().domain, op().segment);
-        assert!(crate::redeem::find(&format!("{base}/redeem")).is_some() && crate::redeem::find(&format!("{base}/check")).is_some());
-        assert!(crate::redeem::find(&format!("{base}/redeem/{CODE}")).is_none(), "a code in the path is never a redeem route");
-        assert!(crate::redeem::find(&format!("{base}/{CODE}")).is_none());
+        assert!(crate::redeem::find(&format!("{base}/redeem"), crate::model::PRODUCT).is_some() && crate::redeem::find(&format!("{base}/check"), crate::model::PRODUCT).is_some());
+        assert!(crate::redeem::find(&format!("{base}/redeem/{CODE}"), crate::model::PRODUCT).is_none(), "a code in the path is never a redeem route");
+        assert!(crate::redeem::find(&format!("{base}/{CODE}"), crate::model::PRODUCT).is_none());
     }
 
     /// #5101 AC6 — in a product that redeems invites, no generic write touches a Principal: POST,
