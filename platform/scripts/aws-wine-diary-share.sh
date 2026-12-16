@@ -2,9 +2,9 @@
 # aws-wine-diary-share.sh <up|down> (#5123) — put the on-demand AWS diary copy behind a PUBLIC,
 # shareable URL: https://chorusconsulting.ai/wine-diary-aws/ . The public path is served by a
 # Cloudflare WORKER ROUTE (code in terraform/wine-diary-cf): the route claims
-# chorusconsulting.ai/wine-diary-aws/* at the edge, strips the prefix, and proxies to the box's
-# cloudflared tunnel (hidden host) -> the box diary on :3510. Library's own /wine-diary/ is a
-# different tunnel route and is never touched (no cut-over).
+# chorusconsulting.ai/wine-diary-aws/* at the edge and proxies the FULL path (no strip) to the box's
+# cloudflared tunnel (hidden host) -> the base-aware box diary on :3510 (#5133: it serves under
+# /wine-diary-aws/). Library's own /wine-diary/ is a different tunnel route and is never touched.
 #
 # The tunnel TOKEN is a secret: it lives in SSM SecureString (/wine-diary-test-tunnel-token), is read
 # ONLY on the box (the instance role has ssm:GetParameter on it), and never touches Library, this
@@ -83,9 +83,9 @@ case "${1:-}" in
     shimb64=$(printf '%s' "$shimjs" | base64 | tr -d '\n')
     # (1) diary (:3510): path-aware CSP + the PUBLIC issuer env. The CSP carries single quotes, so it is
     # base64-decoded ON the box; the whole script is base64'd by ssm_checked, so nothing breaks JSON.
-    ssm_checked "$iid" "diary CSP/issuer env + restart" "$(cat <<EOF
-sed -i '/^WINE_DIARY_HTTP_CSP=/d;/^WINE_DIARY_IDENTITY_ISSUER=/d' /opt/wine-diary/diary.env 2>/dev/null || true
-{ printf 'WINE_DIARY_HTTP_CSP=%s\n' "\$(echo ${cspb64} | base64 -d)"; printf 'WINE_DIARY_IDENTITY_ISSUER=%s\n' '${WD_PUBLIC_ISSUER}'; } | tee -a /opt/wine-diary/diary.env >/dev/null
+    ssm_checked "$iid" "diary CSP/issuer/public-base env + restart" "$(cat <<EOF
+sed -i '/^WINE_DIARY_HTTP_CSP=/d;/^WINE_DIARY_IDENTITY_ISSUER=/d;/^WINE_DIARY_SERVER_PUBLIC_BASE=/d' /opt/wine-diary/diary.env 2>/dev/null || true
+{ printf 'WINE_DIARY_HTTP_CSP=%s\n' "\$(echo ${cspb64} | base64 -d)"; printf 'WINE_DIARY_IDENTITY_ISSUER=%s\n' '${WD_PUBLIC_ISSUER}'; printf 'WINE_DIARY_SERVER_PUBLIC_BASE=%s\n' '${WD_PUBLIC_BASE}'; } | tee -a /opt/wine-diary/diary.env >/dev/null
 systemctl restart wine-diary-api
 EOF
 )"

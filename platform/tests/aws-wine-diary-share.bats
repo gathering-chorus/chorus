@@ -1,5 +1,8 @@
 #!/usr/bin/env bats
-# @test-type: e2e
+# @test-type: e2e:security
+# End-to-end (build the box, bring up the tunnel, sign in, list restored bottles) AND a security concern:
+# it asserts the public path's account/register/reset routes stay 404 (no public account creation) and
+# drives the SSM-sourced credentials + the terraform-gated worker apply. The concern is named, not muted.
 # @domain: tests
 # Covers: platform/scripts/aws-wine-diary-share.sh
 # Covers: platform/terraform/wine-diary/main.tf
@@ -114,6 +117,33 @@ setup() {
   fail=0
   lib0=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$LIB")
   [ "$lib0" = "200" ] && echo "ok  Library 200 (before)" || { echo "FAIL Library not 200 before: $lib0"; fail=1; }
+
+  # the live chain runs as jeffbridwell in the card's cicd (this session's creds are correctly scoped
+  # out). The sub-scripts set the profile/creds path themselves (upload-inputs pins the shared-creds
+  # file); as jeffbridwell the default ~/.aws/credentials resolves, so no absolute path is hardcoded here.
+  export AWS_PROFILE="${AWS_PROFILE:-wine-diary-test}" AWS_REGION="${AWS_REGION:-us-east-1}"
+
+  # PRE-REQ (Wren 15:20 #1, out of band — NOT here): the Cloudflare worker (worker.js / wine-diary-cf)
+  # applies FIRST through the terraform gate with Jeff's plan-hash approval, before this run. It cannot
+  # be a step here: the gate's approval artifact (.approved-plan.sha256) is gitignored, so it never
+  # reaches the cicd checkout — a self-apply would refuse. The box-ONLY CSP marker asserted below proves
+  # the public path reaches the box through whatever worker is live, so a stale worker still fails the run.
+
+  # (1) build the CURRENT diary (#5133 base-aware, from wine-diary main) onto the box + restore the data
+  # — what the retired #5115 prove-live proved. Upload the inputs, start the box, wait SSM, then deploy.
+  bash "$ROOT/platform/scripts/aws-wine-diary-upload-inputs.sh" || { echo "FAIL upload-inputs"; return 1; }
+  iid=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null)
+  [ -n "$iid" ] && [ "$iid" != None ] || { echo "FAIL no wine-diary-test box"; return 1; }
+  # from here the box runs — guarantee teardown (down + box-off) on ANY exit of this test (Wren 15:20 #2)
+  trap 'bash "$SHARE" down >/dev/null 2>&1 || true' EXIT
+  aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || true
+  aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
+  online=""; for _ in $(seq 1 60); do [ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$iid" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null)" = Online ] && { online=1; break; }; sleep 5; done
+  [ -n "$online" ] || { echo "FAIL SSM agent never came Online on $iid"; return 1; }
+  WD_SRC_KEY="${WD_SRC_KEY:-src/wine-diary-src.tgz}" WD_DUMP_KEY="${WD_DUMP_KEY:-data/latest.trig}" WD_PHOTOS_KEY="${WD_PHOTOS_KEY:-data/photos.tgz}" \
+    bash "$ROOT/platform/scripts/aws-wine-diary-box-deploy.sh" "$iid" || { echo "FAIL box-deploy (#5133 build onto the box)"; return 1; }
+
+  # (2) re-base the box to the public path (issuer/CSP/base + CSS shim) and bring up the tunnel
   bash "$SHARE" up || { echo "share up failed — cannot run the public-URL checks"; return 1; }
 
   # public URL serves the BOX diary. SPLIT into independent checks so the red names the real one, and
@@ -142,22 +172,16 @@ setup() {
     [ "$bc" = "404" ] && echo "ok  404 blocked /$p" || { echo "FAIL account path /$p not blocked (got $bc, want 404)"; fail=1; }
   done
 
-  # REPORT-ONLY (Wren 20:41): does the hidden host at the app's NATIVE base load the SPA + sign in e2e?
-  # These never set fail — they measure the alternative while the box is up, for Wren to read.
-  HID="https://wine-diary-aws.chorusconsulting.ai"
-  rc=$(curl -s --compressed -H 'Accept: text/html' -o "$BATS_TEST_TMPDIR/hid" -m 20 -w '%{http_code}' "$HID/wine-diary/" 2>/dev/null)
-  if grep -qi '<html' "$BATS_TEST_TMPDIR/hid" 2>/dev/null; then
-    echo "REPORT hidden /wine-diary/ = SPA HTML (code $rc)"
-  else
-    echo "REPORT hidden /wine-diary/ = NOT html (code $rc): $(head -c 80 "$BATS_TEST_TMPDIR/hid" 2>/dev/null | tr -d '\n')"
-  fi
-  od=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$HID/wine-diary-aws/id/.well-known/openid-configuration" 2>/dev/null)
-  echo "REPORT hidden-host OIDC discovery code = $od"
+  # SIGN-IN + RESTORED BOTTLES — a HARD check (#5123 converge, 12-16: this one live proof absorbs what
+  # the retired #5115 prove-live.bats proved). aws-probe mints a token against the box's RE-BASED CSS
+  # (shim :13611 under /wine-diary-aws/id) and lists the restored bottles on the base-aware diary; a
+  # MINT-FAIL or an empty list is now a RED, not a report. It is a headless client-credentials mint, not
+  # a browser OIDC redirect — the public OIDC-discovery 200 above is the browser-reachable half.
   pid_iid=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null)
   if bash "$ROOT/platform/scripts/aws-wine-diary-prove.sh" "$pid_iid" >"$BATS_TEST_TMPDIR/prove" 2>&1; then
-    echo "REPORT aws-probe sign-in: OK — $(grep -o 'on-box proof ok:.*' "$BATS_TEST_TMPDIR/prove" | head -1)"
+    echo "ok  aws-probe signs in + lists the restored bottles — $(grep -o 'on-box proof ok:.*' "$BATS_TEST_TMPDIR/prove" | head -1)"
   else
-    echo "REPORT aws-probe sign-in: FAIL — $(grep -iE 'signin_code|MINT-FAIL|bottles=' "$BATS_TEST_TMPDIR/prove" | head -2 | tr '\n' ' ')"
+    echo "FAIL aws-probe sign-in + list restored bottles: $(grep -iE 'signin_code|MINT-FAIL|bottles=' "$BATS_TEST_TMPDIR/prove" | head -2 | tr '\n' ' ')"; cat "$BATS_TEST_TMPDIR/prove"; fail=1
   fi
 
   bash "$SHARE" down

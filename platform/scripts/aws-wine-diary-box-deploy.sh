@@ -50,7 +50,7 @@ cat > /opt/wine-diary/aws-probe-grant.trig <<TRIG
 @prefix acl: <http://www.w3.org/ns/auth/acl#> .
 <urn:wine-diary:domains:security> {
   wd:principal-aws-probe a wd:Principal ; rdfs:label "AWS Probe" ;
-    wd:webId "http://127.0.0.1:13611/aws-probe/profile/card#me"^^xsd:anyURI ;
+    wd:webId "https://chorusconsulting.ai/wine-diary-aws/id/aws-probe/profile/card#me"^^xsd:anyURI ;
     wd:holdsRole wd:role-member .
 }
 <urn:wine-diary:domains:access> {
@@ -129,8 +129,9 @@ cfg_b64=$(printf 'export const ISSUER = "http://127.0.0.1:13611/";\n' | base64 |
 ssm_run "point web/dist/config.js at the box issuer :13611" "printf '%s' '$cfg_b64' | base64 -d | sudo tee /opt/wine-diary/web/dist/config.js >/dev/null && echo config-pointed" || exit 1
 
 # NOTE(BQ note 1): people::load_at_start seeds the public chorusconsulting.ai WebIDs. aws-probe (used by
-# prove-live + walk) is seeded box-only with its LOCAL WebID at :13611 and its own Read grant, so it does
-# not depend on the people data. crawler-678a's local WebID (if used) would likewise need :13611 — open
-# per BQ note; not on the aws-probe path this card proves.
+# prove-live + walk) is seeded box-only with its own Read grant, so it does not depend on the people data.
+# #5123: its Principal webId above is the PUBLIC one (https://chorusconsulting.ai/wine-diary-aws/id/
+# aws-probe/...) — share.sh re-bases CSS to that same issuer, so the pod CSS reseeds and the token it
+# mints carry the matching public webid; prove runs after that re-base.
 note "built + deployed: embedded store $D/store, API :3510, CSS/gate+issuer :13611 (fixed, non-colliding), seed 678a + mint helper"
 echo "BOX-DEPLOY OK"
