@@ -101,6 +101,13 @@ setup() {
     cid=$(aws ssm send-command --instance-ids "$iid" --document-name AWS-RunShellScript --parameters 'commands=["sudo journalctl -u wine-diary-css -n 40 --no-pager"]' --query Command.CommandId --output text 2>/dev/null)
     aws ssm wait command-executed --command-id "$cid" --instance-id "$iid" 2>/dev/null || true
     echo "=== journalctl -u wine-diary-css -n 40 ==="; aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardOutputContent --output text 2>/dev/null; echo "=== end ==="; }
+  # on the CSP-marker miss, dump what the diary ACTUALLY serves + stores, so the cause is on the log.
+  dump_csp(){ local served="$1" iid cid
+    echo "=== served CSP (public URL) ==="; echo "$served" | grep -i '^content-security-policy:' || echo "(no CSP header served)"
+    iid=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null)
+    cid=$(aws ssm send-command --instance-ids "$iid" --document-name AWS-RunShellScript --parameters 'commands=["systemctl is-active wine-diary-api; echo stored:; grep -a WINE_DIARY_HTTP_CSP /opt/wine-diary/diary.env; echo local-served:; curl -sI http://localhost:3510/ | grep -i content-security-policy"]' --query Command.CommandId --output text 2>/dev/null)
+    aws ssm wait command-executed --command-id "$cid" --instance-id "$iid" 2>/dev/null || true
+    echo "=== box diary CSP state ==="; aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardOutputContent --output text 2>/dev/null; echo "=== end ==="; }
 
   run curl -s -o /dev/null -m 15 -w '%{http_code}' "$LIB"
   [ "$output" = "200" ] || { echo "Library diary not 200 before: $output"; return 1; }
@@ -108,7 +115,7 @@ setup() {
   # public URL serves the BOX diary (box-only CSP marker + html)
   hdr=$(curl -s -D - -o "$BATS_TEST_TMPDIR/page" -m 30 "$AWS")
   { echo "$hdr" | grep -qi "content-security-policy:.*$MARK" && grep -qi '<html' "$BATS_TEST_TMPDIR/page"; } \
-    || { echo "box-up: the public URL did not serve the BOX diary (box CSP marker absent)"; echo "$hdr" | head -1; bash "$SHARE" down; return 1; }
+    || { echo "box-up: the public URL did not serve the BOX diary (box CSP marker absent)"; echo "$hdr" | head -1; dump_csp "$hdr"; bash "$SHARE" down; return 1; }
   # sign-in: OIDC discovery must be 200 through the public path (worker -> CSS). On 500, dump CSS's log.
   oc=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$OIDC")
   [ "$oc" = "200" ] || { echo "sign-in OIDC not 200 via the public path: $oc"; dump_css; bash "$SHARE" down; return 1; }
