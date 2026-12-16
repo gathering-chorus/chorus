@@ -69,12 +69,14 @@ pub fn replace_meta(html: &str, prop: &str, val: &str) -> String {
 }
 
 /// #5134 — stamp og:url and og:image for the base the page is actually shared at. Empty base: unchanged.
-pub fn template_og(body: Vec<u8>, public_base: &str) -> Vec<u8> {
-    if public_base.is_empty() { return body }
-    let Ok(s) = String::from_utf8(body) else { return Vec::new() };
+/// `None` when the body is not valid UTF-8 — it is not an HTML page to stamp, and the caller serves a 404
+/// (never a blank 200) and logs it, so a broken bundle is found, not silently emptied.
+pub fn template_og(body: Vec<u8>, public_base: &str) -> Option<Vec<u8>> {
+    if public_base.is_empty() { return Some(body) }
+    let s = String::from_utf8(body).ok()?;
     let s = replace_meta(&s, "og:url", public_base);
     let s = replace_meta(&s, "og:image", &format!("{public_base}og.png"));
-    s.into_bytes()
+    Some(s.into_bytes())
 }
 
 /// The file `path` names under `dir`, or why not. `path` is the request path without its query.
@@ -104,11 +106,18 @@ pub fn lookup(dir: &str, base: &str, public_base: &str, path: &str) -> Option<Se
         return Some(Served::Missing);
     }
     match std::fs::read(&file) {
-        // #5134 — index.html carries og: for the public base; every other file is served as-is
-        Ok(b) => {
-            let b = if rel == "index.html" { template_og(b, public_base) } else { b };
-            Some(Served::File(media_type(&file).to_string(), b))
-        }
+        // #5134 — index.html carries og: for the public base; every other file is served as-is. A page
+        // that is not valid UTF-8 cannot be stamped: served as a 404 (never a blank 200) and logged, so a
+        // broken bundle is found by its log line, not silently emptied.
+        Ok(b) if rel == "index.html" => match template_og(b, public_base) {
+            Some(b) => Some(Served::File(media_type(&file).to_string(), b)),
+            None => {
+                crate::reqlog::log("error", "static.page-not-utf8",
+                    &format!("{prefix}index.html is not valid UTF-8; serving 404, never a blank page"));
+                Some(Served::Missing)
+            }
+        },
+        Ok(b) => Some(Served::File(media_type(&file).to_string(), b)),
         Err(_) => Some(Served::Missing),
     }
 }
@@ -180,6 +189,20 @@ mod tests {
         // NEGATIVE PROOF: with the AWS base, the Library base does NOT serve, and no Library URL survives
         assert!(lookup(&dir, "/wine-diary-aws", pb, "/wine-diary/").is_none(), "/wine-diary/ must not serve under the AWS base");
         assert!(!page.contains("/wine-diary/\"") && !page.contains("/wine-diary/og.png"), "no Library og: URL left: {page}");
+    }
+
+    /// #5134 — a page that is not valid UTF-8 cannot be og:-stamped: it is served as a 404, never a blank
+    /// 200. NEGATIVE PROOF: the first `template_og` returned an empty `Served::File` here (a blank page);
+    /// this asserts `Served::Missing`, so that regression turns the test red.
+    #[test]
+    fn a_non_utf8_index_is_missing_not_a_blank_200() {
+        let d = std::env::temp_dir().join(format!("static-5134-{}-badutf8", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("index.html"), [0xff, 0xfe, 0x00]).unwrap(); // not valid UTF-8
+        let dir = d.to_string_lossy().into_owned();
+        // a non-empty public_base runs the og: stamp; the non-UTF8 page is Missing (404), never a File
+        assert!(matches!(lookup(&dir, "/wine-diary-aws", "https://h/wine-diary-aws/", "/wine-diary-aws/"), Some(Served::Missing)));
     }
 
     /// #5101 reopen AC29 — page files revalidate on every load: no max-age a browser or Cloudflare
