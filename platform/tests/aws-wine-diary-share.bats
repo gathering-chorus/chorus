@@ -116,12 +116,20 @@ setup() {
   [ "$lib0" = "200" ] && echo "ok  Library 200 (before)" || { echo "FAIL Library not 200 before: $lib0"; fail=1; }
   bash "$SHARE" up || { echo "share up failed — cannot run the public-URL checks"; return 1; }
 
-  # public URL serves the BOX diary (box-only CSP marker + html). On a miss, dump served + stored CSP.
-  hdr=$(curl -s -D - -o "$BATS_TEST_TMPDIR/page" -m 30 "$AWS")
-  if echo "$hdr" | grep -qi "content-security-policy:.*$MARK" && grep -qi '<html' "$BATS_TEST_TMPDIR/page"; then
-    echo "ok  public URL serves the BOX diary (CSP marker present)"
+  # public URL serves the BOX diary. SPLIT into independent checks so the red names the real one, and
+  # fetch the body with --compressed so a gzip/br body is decoded before the <html grep (run 6 proved
+  # the 200 + box CSP marker are present; the only miss was the <html grep on a compressed body).
+  hdr=$(curl --compressed -s -D - -o "$BATS_TEST_TMPDIR/page" -m 30 "$AWS")
+  echo "$hdr" | head -1
+  if echo "$hdr" | grep -qi "content-security-policy:.*$MARK"; then
+    echo "ok  box CSP marker present (the BOX served it)"
   else
-    echo "FAIL box CSP marker absent"; echo "$hdr" | head -1; dump_csp "$hdr"; fail=1
+    echo "FAIL box CSP marker absent"; dump_csp "$hdr"; fail=1
+  fi
+  if grep -qi '<html' "$BATS_TEST_TMPDIR/page"; then
+    echo "ok  public URL body is the diary HTML"
+  else
+    echo "FAIL public URL body is not HTML"; head -c 200 "$BATS_TEST_TMPDIR/page"; echo; fail=1
   fi
 
   # sign-in: OIDC discovery must be 200 through the public path (worker -> CSS). On a miss, dump CSS's log.
