@@ -16,7 +16,7 @@ fn template(name: &str) -> String {
 // static_files.rs: lookup takes the base + public_base, and stamps og: on index.html
 const LOOKUP_SIG: &str = "pub fn lookup(dir: &str, base: &str, public_base: &str, path: &str) -> Option<Served>";
 const BASE_PREFIX: &str = "let prefix = format!(\"{base}/\");";
-const OG_ON_INDEX: &str = "if rel == \"index.html\" { template_og(b, public_base) } else { b }";
+const OG_ON_INDEX: &str = "rel == \"index.html\" => match template_og(b, public_base)";
 const OG_STAMP: &str = "replace_meta(&s, \"og:url\", public_base)";
 // main.rs: the page fallback passes the base + public_base into lookup
 const MAIN_CALL: &str = "static_files::lookup(&s.static_dir, &s.base_path, &s.public_base, path)";
