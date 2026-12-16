@@ -110,6 +110,13 @@ pub fn run_ops(tag: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)
         &[("designing/handlers/read_label.rs", READ_LABEL), ("designing/handlers/count.rs", COUNT)], &format!("{HELPERS}{probe}"), filter, swaps)
 }
 
+/// #5134 NEGATIVE PROOF ONLY — the same fixture build, but through the pre-#5134 per-tag build lock,
+/// so two variants built at once race in the shared target (concurrent_build_isolation_5134).
+pub fn run_ops_racy(tag: &str, probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
+    crate::redeem_common::generate_and_test_racy(&format!("g5069-{tag}"), &format!("{MODEL}{OPS}"),
+        &[("designing/handlers/read_label.rs", READ_LABEL), ("designing/handlers/count.rs", COUNT)], &format!("{HELPERS}{probe}"), filter, swaps)
+}
+
 /// #5069 AC11 — the fixture where a role reads every Tasting: the Tasting shape names
 /// c:readableByRole wd:role-founder, and Principals (owned by themselves) carry holdsRole.
 pub fn roles_model() -> String {

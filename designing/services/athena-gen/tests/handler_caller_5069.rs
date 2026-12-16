@@ -67,7 +67,7 @@ const ALL: [&str; 4] = [
 ];
 
 /// NEGATIVE PROOF: the router stops setting the caller.
-const CALLER_OFF: (&str, &str, &str) = ("src/main.rs", "reads_public: self.reads_public, caller: caller.map(String::from) }", "reads_public: self.reads_public, caller: { let _ = caller; None } }");
+const CALLER_OFF: (&str, &str, &str) = ("src/main.rs", "reads_public: self.reads_public, caller: caller.map(String::from), base_segment: self.base_segment.clone() }", "reads_public: self.reads_public, caller: { let _ = caller; None }, base_segment: self.base_segment.clone() }");
 
 #[test]
 fn ac10_every_handler_is_told_who_asks_5069() {

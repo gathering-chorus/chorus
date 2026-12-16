@@ -676,9 +676,34 @@ pub fn generate_and_test(tag: &str, model: &str, probe: &str, filter: &str, swap
 /// The same, with repo files beside the model (an operation's handler, #5069 AC6): (path from
 /// the fixture root, text).
 pub fn generate_and_test_with(tag: &str, model: &str, files: &[(&str, &str)], probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
+    // #5134 — every variant shares one CARGO_TARGET_DIR (deps stay warm), so two builds running at
+    // once race in it and a mutation leaks between variants (one variant's binary serves both). The
+    // build lock is therefore GLOBAL ("build"), not per-tag: only one variant builds at a time. The
+    // per-key .out cache (read lock-free in gen_and_test_locked) keeps repeated identical requests fast.
+    gen_and_test_locked(tag, model, files, probe, filter, swaps, "build")
+}
+
+/// #5134 NEGATIVE PROOF ONLY — the pre-#5134 per-tag lock, which lets two variants build at once into
+/// the shared target and leak. No real fixture calls it; concurrent_build_isolation_5134 shows the leak.
+pub fn generate_and_test_racy(tag: &str, model: &str, files: &[(&str, &str)], probe: &str, filter: &str, swaps: &[(&str, &str, &str)]) -> String {
+    gen_and_test_locked(tag, model, files, probe, filter, swaps, tag)
+}
+
+/// #5134 — remove a fixture's generated tree and its cached outputs so the next request rebuilds.
+pub fn clear_fixture(tag: &str) {
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("athena-gen-5101-fixtures").join(tag));
+    let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("target")).join("gen-check-5101");
+    if let Ok(entries) = std::fs::read_dir(target.join("cache")) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&format!("{tag}-")) { let _ = std::fs::remove_file(e.path()); }
+        }
+    }
+}
+
+fn gen_and_test_locked(tag: &str, model: &str, files: &[(&str, &str)], probe: &str, filter: &str, swaps: &[(&str, &str, &str)], lock_scope: &str) -> String {
     // review 09:26 — one build per fixture variant per generator, shared by every test binary: a
     // stable folder per tag (cargo's fingerprints hold) and the output cached under a key of
-    // everything that decides it, behind a lock so two binaries never build the same one at once
+    // everything that decides it, behind a lock (global per #5134) so two builds never share the target at once
     use std::hash::{Hash, Hasher};
     let gen_bin = PathBuf::from(env!("CARGO_BIN_EXE_athena-gen"));
     let gen_stamp = std::fs::metadata(&gen_bin).and_then(|m| m.modified()).map(|t| format!("{t:?}")).unwrap_or_default();
@@ -698,7 +723,9 @@ pub fn generate_and_test_with(tag: &str, model: &str, files: &[(&str, &str)], pr
     let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("target")).join("gen-check-5101");
     let cache = target.join("cache");
     std::fs::create_dir_all(&cache).unwrap();
-    let (out_file, lock) = (cache.join(format!("{key}.out")), cache.join(format!("{tag}.lock")));
+    let (out_file, lock) = (cache.join(format!("{key}.out")), cache.join(format!("{lock_scope}.lock")));
+    // #5134 — a cached result returns without the lock, so cache hits never queue behind a live build
+    if let Ok(o) = std::fs::read_to_string(&out_file) { return o; }
     let mut waited = 0;
     while std::fs::create_dir(&lock).is_err() {
         if let Ok(o) = std::fs::read_to_string(&out_file) { return o; }
