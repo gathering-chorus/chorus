@@ -142,11 +142,35 @@ setup() {
     [ "$bc" = "404" ] && echo "ok  404 blocked /$p" || { echo "FAIL account path /$p not blocked (got $bc, want 404)"; fail=1; }
   done
 
+  # REPORT-ONLY (Wren 20:41): does the hidden host at the app's NATIVE base load the SPA + sign in e2e?
+  # These never set fail — they measure the alternative while the box is up, for Wren to read.
+  HID="https://wine-diary-aws.chorusconsulting.ai"
+  rc=$(curl -s --compressed -H 'Accept: text/html' -o "$BATS_TEST_TMPDIR/hid" -m 20 -w '%{http_code}' "$HID/wine-diary/" 2>/dev/null)
+  if grep -qi '<html' "$BATS_TEST_TMPDIR/hid" 2>/dev/null; then
+    echo "REPORT hidden /wine-diary/ = SPA HTML (code $rc)"
+  else
+    echo "REPORT hidden /wine-diary/ = NOT html (code $rc): $(head -c 80 "$BATS_TEST_TMPDIR/hid" 2>/dev/null | tr -d '\n')"
+  fi
+  od=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$HID/wine-diary-aws/id/.well-known/openid-configuration" 2>/dev/null)
+  echo "REPORT hidden-host OIDC discovery code = $od"
+  pid_iid=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null)
+  if bash "$ROOT/platform/scripts/aws-wine-diary-prove.sh" "$pid_iid" >"$BATS_TEST_TMPDIR/prove" 2>&1; then
+    echo "REPORT aws-probe sign-in: OK — $(grep -o 'on-box proof ok:.*' "$BATS_TEST_TMPDIR/prove" | head -1)"
+  else
+    echo "REPORT aws-probe sign-in: FAIL — $(grep -iE 'signin_code|MINT-FAIL|bottles=' "$BATS_TEST_TMPDIR/prove" | head -2 | tr '\n' ' ')"
+  fi
+
   bash "$SHARE" down
-  hdr=$(curl -s -D - -o /dev/null -m 15 "$AWS")
-  echo "$hdr" | grep -qi "content-security-policy:.*$MARK" \
-    && { echo "FAIL box-off: the public URL still serves the box diary (marker present)"; fail=1; } \
-    || echo "ok  box off (marker gone)"
+  # teardown's stop-instances is ASYNC — the box keeps serving for a bit. Poll until the public URL
+  # stops carrying the box marker (up to ~90s), THEN assert off. A curl right after `down` is too soon.
+  off=""
+  for _ in $(seq 1 30); do
+    h=$(curl -s -D - -o /dev/null -m 10 "$AWS")
+    echo "$h" | grep -qi "content-security-policy:.*$MARK" || { off=1; break; }
+    sleep 3
+  done
+  [ -n "$off" ] && echo "ok  box off (marker gone)" \
+    || { echo "FAIL box-off: the public URL still serves the box diary after teardown (marker present)"; fail=1; }
   lib1=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$LIB")
   [ "$lib1" = "200" ] && echo "ok  Library untouched (after)" || { echo "FAIL Library disturbed after teardown: $lib1"; fail=1; }
 
