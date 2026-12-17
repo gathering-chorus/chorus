@@ -163,6 +163,15 @@ pub fn handle(store: &Store, mut s: TcpStream) -> Result<(), String> {
         }
         // #4642 recovery: Jeff's go is recorded but its run never took it (dagu busy or down).
         ("POST", "/go/api/approvals/resend") => resend_go(store, &field(&json_body(), "row")),
+        // #5123: Jeff starts/stops the on-demand AWS diary box from his phone, gated by the SAME
+        // passkey as a go. Two steps like decide: challenge binds the op, then the signature over it
+        // is verified before share.sh runs. chorus-go runs as jeffbridwell, so no bot gains EC2 rights.
+        ("POST", "/go/api/box/challenge") => box_challenge(store, &field(&json_body(), "op")),
+        ("POST", "/go/api/box/decide") => {
+            let v = json_body();
+            box_decide(store, &field(&v, "op"), &field(&v, "nonce"),
+                &field(&v, "authData"), &field(&v, "clientDataJSON"), &field(&v, "signature"))
+        }
         _ => return reply(&mut s, 404, "text/plain", "not found"),
     };
     match out {
@@ -413,6 +422,61 @@ fn decide(store: &Store, row: &str, nonce: &str, decision: &str, ad: &str, cd: &
         return Err(format!("approved and recorded, but cards add failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
     }
     Ok(json!({"ok": true, "text": format!("Approved. {}", out.lines().find(|l| l.contains('#')).unwrap_or("Filed.").trim())}))
+}
+
+// ---- #5123: start/stop the on-demand AWS diary box, Jeff-only by passkey ----
+
+/// The challenge slot for a box op. Only "up" and "down" exist; anything else is refused before any
+/// challenge is minted, so a signature can only ever be asked for a real op.
+fn box_row(op: &str) -> Result<String, String> {
+    match op {
+        // dash-separated: the challenge store's safe_name rejects colons (it is a filename)
+        "up" | "down" => Ok(format!("box-wine-diary-aws-{op}")),
+        _ => Err("op must be 'up' or 'down'".into()),
+    }
+}
+
+/// Mint a one-use challenge bound to the box op (same primitive a go uses). Refuses with no passkey.
+fn box_challenge(store: &Store, op: &str) -> Result<Value, String> {
+    let pk = store.passkey()?.ok_or("no passkey registered yet: run `chorus-go register-link` on the Library")?;
+    let row = box_row(op)?;
+    let sha = action_sha(&row);
+    let nonce = store.mint_approval_challenge(&row, &sha)?;
+    Ok(json!({"ok": true, "op": op, "nonce": nonce, "rpId": pk.rp_id, "credId": pk.cred_id,
+        "challenge": b64url(&approval_challenge(&row, &sha, "approve", &nonce))}))
+}
+
+/// Verify Jeff's passkey signature over THIS op's challenge, then run share.sh up/down. The signature
+/// is the only thing an AI role or agent cannot produce; the nonce is one-use and bound to the op, so a
+/// signature for `up` can never drive `down` (or a go). share.sh runs as this process (jeffbridwell)
+/// with his AWS profile — the box control needs no new credential and the bot is granted no EC2 right.
+fn box_decide(store: &Store, op: &str, nonce: &str, ad: &str, cd: &str, sig: &str) -> Result<Value, String> {
+    let pk = store.passkey()?.ok_or("no passkey registered yet")?;
+    let row = box_row(op)?;
+    let sha = action_sha(&row);
+    let (got_row, got_sha) = store.take_approval_challenge(nonce)?; // one-use + TTL
+    if got_row != row || got_sha != sha {
+        return Err("this signature is for a different action".into());
+    }
+    let challenge = approval_challenge(&row, &sha, "approve", nonce);
+    let adb = unb64(ad).map_err(|e| format!("bad authData: {e}"))?;
+    let cdb = unb64(cd).map_err(|e| format!("bad clientDataJSON: {e}"))?;
+    let sgb = unb64(sig).map_err(|e| format!("bad signature: {e}"))?;
+    verify_assertion(&pk, &challenge, &adb, &cdb, &sgb)?; // THE gate — only Jeff's phone
+    let script = format!("{}/platform/scripts/aws-wine-diary-share.sh", chorus_home());
+    let o = Command::new(env_or("CHORUS_GO_BOX_SH", "bash"))
+        .arg(&script).arg(op)
+        .env("AWS_PROFILE", env_or("WD_AWS_PROFILE", "wine-diary-test"))
+        .env("AWS_REGION", env_or("WD_AWS_REGION", "us-east-1"))
+        .env_remove("CHORUS_ROLE").env_remove("ROLE")
+        .output().map_err(|e| format!("share.sh: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("signed, but the box {op} did not complete: {}", String::from_utf8_lossy(&o.stderr).trim()));
+    }
+    let text = if op == "up" {
+        "Box starting — the AWS diary will be at the public link shortly (it stops itself when idle)."
+    } else { "Box stopping." };
+    Ok(json!({"ok": true, "text": text}))
 }
 
 /// Jeff's decision is his own row, written as principal-jeff, only after verify_assertion passed.

@@ -5,6 +5,7 @@
 # drives the SSM-sourced credentials + the terraform-gated worker apply. The concern is named, not muted.
 # @domain: tests
 # Covers: platform/scripts/aws-wine-diary-share.sh
+# Covers: platform/scripts/aws-wine-diary-browser-signin.mjs
 # Covers: platform/terraform/wine-diary/main.tf
 # Covers: platform/terraform/wine-diary-cf/cloudflare.tf
 # Covers: platform/terraform/wine-diary-cf/worker.js
@@ -182,6 +183,33 @@ setup() {
     echo "ok  aws-probe signs in + lists the restored bottles — $(grep -o 'on-box proof ok:.*' "$BATS_TEST_TMPDIR/prove" | head -1)"
   else
     echo "FAIL aws-probe sign-in + list restored bottles: $(grep -iE 'signin_code|MINT-FAIL|bottles=' "$BATS_TEST_TMPDIR/prove" | head -2 | tr '\n' ' ')"; cat "$BATS_TEST_TMPDIR/prove"; fail=1
+  fi
+
+  # REAL-BROWSER sign-in (#5123 reopen, Jeff 07:17) — the half aws-probe's machine mint never proves:
+  # a headless browser drives the FULL OIDC redirect at the PUBLIC url and must land on the signed-in
+  # diary with the bottle list AND a rendered label image (Jeff's 12-16 phone blank page is the state
+  # this catches). The test-account password lives ONLY on the box (/opt/wine-diary/css/aws-probe.pw);
+  # read it via SSM into a shell var at run time and NEVER print/commit it (Jeff 07:14 chose the
+  # Library-browser-with-SSM-password arm over an on-box browser). offsetParent-based visibility means
+  # a blank page or a sign-in error is a RED, exactly as the hermetic negative proof above asserts.
+  if node -e "require('playwright').chromium.launch({headless:true}).then(b=>b.close()).then(()=>process.exit(0),()=>process.exit(1))" 2>/dev/null; then
+    pw_cid=$(aws ssm send-command --instance-ids "$iid" --document-name AWS-RunShellScript \
+      --parameters 'commands=["cat /opt/wine-diary/css/aws-probe.pw"]' --query Command.CommandId --output text 2>/dev/null)
+    aws ssm wait command-executed --command-id "$pw_cid" --instance-id "$iid" 2>/dev/null || true
+    wd_pw=$(aws ssm get-command-invocation --command-id "$pw_cid" --instance-id "$iid" --query StandardOutputContent --output text 2>/dev/null | tr -d '\r\n')
+    if [ -n "$wd_pw" ]; then
+      if WD_SIGNIN_EMAIL="aws-probe@wine-diary.test" WD_SIGNIN_PW="$wd_pw" WD_SIGNIN_SHOT_DIR="$BATS_TEST_TMPDIR" \
+           node "$ROOT/platform/scripts/aws-wine-diary-browser-signin.mjs" "$AWS" >"$BATS_TEST_TMPDIR/browser" 2>&1; then
+        echo "ok  real headless browser signed in + bottle list + label image rendered"
+      else
+        echo "FAIL real-browser sign-in did not reach the signed-in diary:"; sed 's/^/    /' "$BATS_TEST_TMPDIR/browser"; fail=1
+      fi
+    else
+      echo "FAIL could not read the test-account password from the box via SSM (cid=$pw_cid)"; fail=1
+    fi
+    unset wd_pw
+  else
+    echo "FAIL playwright chromium not available for the real-browser arm"; fail=1
   fi
 
   bash "$SHARE" down

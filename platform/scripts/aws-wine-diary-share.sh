@@ -156,6 +156,35 @@ systemctl enable --now cloudflared 2>/dev/null || (cloudflared tunnel run --toke
 exit 0
 EOF
 )"
+    # (5) #5123 R3: install the idle-stop timer so the box stops itself once the diary is idle, and a
+    # forgotten box never bills overnight. It calls `shutdown` — the instance's shutdown behavior is the
+    # EC2 default "stop" (terraform does not set it to terminate), so the box stops and needs no EC2
+    # right of its own. Base64'd like the shim; runs once a minute.
+    idleb64=$(base64 < "$(dirname "$0")/aws-wine-diary-idle-stop.sh" | tr -d '\n')
+    ssm_checked "$iid" "install the idle-stop timer (box stops itself when idle)" "$(cat <<EOF
+echo ${idleb64} | base64 -d > /opt/wine-diary/idle-stop.sh && chmod +x /opt/wine-diary/idle-stop.sh
+cat > /etc/systemd/system/wine-diary-idle-stop.service <<UNIT
+[Unit]
+Description=wine-diary-aws idle-stop
+[Service]
+Type=oneshot
+Environment=WD_IDLE_MIN=${WD_IDLE_MIN:-30}
+Environment=WD_MAX_MIN=${WD_MAX_MIN:-240}
+ExecStart=/bin/bash /opt/wine-diary/idle-stop.sh
+UNIT
+cat > /etc/systemd/system/wine-diary-idle-stop.timer <<UNIT
+[Unit]
+Description=run wine-diary-aws idle-stop every minute
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1min
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now wine-diary-idle-stop.timer
+EOF
+)"
     trap - EXIT   # success — leave the box UP for Jeff (teardown no longer fires on exit)
     note "public URL: $WD_PUBLIC_BASE (box $iid up; diary :3510 + CSS :13611; cloudflared tunnel from SSM token; the worker route serves the path)"
     ;;

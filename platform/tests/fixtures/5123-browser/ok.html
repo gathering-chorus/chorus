@@ -1,0 +1,15 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Wine Diary</title></head><body>
+<!-- #5123 hermetic fixture: the SIGNED-IN diary view. Every predicate clause passes:
+     #signed-in visible, #app filled with a bottle, #msg empty, and a loaded label <img>
+     (a 1x1 data-URI PNG -> complete && naturalWidth>0). The predicate must go GREEN. -->
+<section id="signed-out" hidden></section>
+<section id="signed-in">
+  <div class="msg" id="msg" hidden></div>
+  <div id="app">
+    <div class="bottle">
+      <img alt="label" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==">
+      <span>Château Test 2019</span>
+    </div>
+  </div>
+</section>
+</body></html>
