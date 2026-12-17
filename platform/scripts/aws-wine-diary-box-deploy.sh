@@ -152,7 +152,10 @@ UNIT
 sudo systemctl daemon-reload && sudo systemctl enable wine-diary-css >/dev/null 2>&1; echo css-unit-enabled" || exit 1
 # START only outside bake: in bake the image carries the enabled CSS unit but no running server and no
 # seeded pods (the seed + pods are written/seeded on a full-mode START, the live arm). Full mode starts + waits ready.
-is_bake || ssm_run "start CSS :13611 + wait ready" 'set -e; sudo rm -rf /opt/wine-diary/css/data; sudo mkdir -p /opt/wine-diary/css/data; sudo systemctl restart wine-diary-css; r=; for _ in $(seq 1 45); do code=$(curl -s -o /dev/null -m 5 -w "%{http_code}" http://127.0.0.1:13611/.account/ 2>/dev/null); [ "$code" != 000 ] && [ -n "$code" ] && { r=1; echo "css-ready http=$code"; break; }; sleep 2; done; [ -n "$r" ] || { echo CSS-NOT-READY; systemctl is-active wine-diary-css; journalctl -u wine-diary-css --no-pager 2>/dev/null | tail -25; exit 1; }' || exit 1
+# NO `set -e` here: the readiness loop's early curls fail (exit 7, conn refused while CSS boots) and
+# set -e would abort on the first one before the retry — the start-CSS exit-7 red on #5125 run 10/11.
+# The loop + the final `[ -n "$r" ] || exit 1` are the readiness gate (as the original single step did).
+is_bake || ssm_run "start CSS :13611 + wait ready" 'sudo rm -rf /opt/wine-diary/css/data; sudo mkdir -p /opt/wine-diary/css/data; sudo systemctl restart wine-diary-css; r=; for _ in $(seq 1 45); do code=$(curl -s -o /dev/null -m 5 -w "%{http_code}" http://127.0.0.1:13611/.account/ 2>/dev/null); [ "$code" != 000 ] && [ -n "$code" ] && { r=1; echo "css-ready http=$code"; break; }; sleep 2; done; [ -n "$r" ] || { echo CSS-NOT-READY; systemctl is-active wine-diary-css; journalctl -u wine-diary-css --no-pager 2>/dev/null | tail -25; exit 1; }' || exit 1
 
 # 7. point the page's baked OIDC issuer (web/dist/config.js — the BUILT bundle the server serves from
 #    STATIC_DIR) at the box CSS (:13611) so a browser logs in against the box, not chorusconsulting.ai.
