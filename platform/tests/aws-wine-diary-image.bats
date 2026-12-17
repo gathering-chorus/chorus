@@ -59,8 +59,8 @@ setup() {
 case "$1 $2" in
   "ssm send-command") echo cid-test ;;
   "ssm get-command-invocation") case "$*" in *Status*) echo Success ;; *) echo "" ;; esac ;;
-  "s3api head-object") exit 1 ;;   # the prebuilt binary is NOT cached -> a miss
-  *) echo None ;;
+  "s3api head-object") exit 1 ;;   # the prebuilt binary is NOT cached -> a miss (explicit, matches before the wildcard)
+  *) echo "unexpected aws: $1 $2" >&2; exit 1 ;;   # fail loud: nothing else should be called, and this can never silently pass head-object
 esac
 STUB
   printf '#!/usr/bin/env bash\necho "cargo $*" >> "%s/cargo-ran"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cargo"
@@ -81,7 +81,7 @@ STUB
 case "$1 $2" in
   "ssm send-command") echo cid-test ;;
   "ssm get-command-invocation") case "$*" in *Status*) echo Success ;; *) echo "" ;; esac ;;
-  *) echo None ;;
+  *) echo "unexpected aws: $1 $2" >&2; exit 1 ;;
 esac
 STUB
   printf '#!/usr/bin/env bash\necho "cargo $*" >> "%s/cargo-ran"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cargo"
@@ -110,8 +110,8 @@ case "\$1 \$2" in
       *Status*) if [ "\$(cat "$last" 2>/dev/null)" = "cache binary to S3" ]; then echo Failed; else echo Success; fi ;;
       *) echo "" ;;
     esac ;;
-  "s3api head-object") exit 1 ;;   # cache miss -> bake compiles, then tries to cache
-  *) echo None ;;
+  "s3api head-object") exit 1 ;;   # cache miss -> bake compiles, then tries to cache (explicit, before the wildcard)
+  *) echo "unexpected aws: \$1 \$2" >&2; exit 1 ;;
 esac
 STUB
   chmod +x "$BATS_TEST_TMPDIR/bin/aws"
