@@ -9,7 +9,14 @@ iid="${1:?usage: box-deploy.sh <instance-id>}"
 export AWS_PROFILE="${AWS_PROFILE:-wine-diary-test}" AWS_REGION="${AWS_REGION:-us-east-1}"
 BUCKET="${WD_BUCKET:-wine-diary-test-backups}"
 D=/opt/wine-diary/data
+# MODE (#5125 AC3): what this run provisions.
+#   bake — program + config ONLY (compile, CSP, systemd units, CSS install). NO data, NO seed, so the
+#          snapshot the wine-diary-box-image DAG takes holds no Library data and no test account. The
+#          data + the test-account seed load on a full-mode START (the live arm), never baked in.
+#   full — everything, incl. data + seed (legacy single-shot; still the default for callers that pass none).
+MODE="${WD_BOX_MODE:-full}"
 note(){ echo "box-deploy: $*"; }
+is_bake(){ [ "$MODE" = bake ]; }
 
 # ssm_run lives in the shared lib (one path, no duplicate — gate-arch #5115). $iid is set above; the
 # cargo build step passes a 480-poll (~40 min) override, everything else uses the ~10-min default.
@@ -21,21 +28,35 @@ ssm_run "ensure 2GB swap" 'test -f /swapfile || (sudo dd if=/dev/zero of=/swapfi
 # 2. toolchain (idempotent): rustup + clang/cmake for librocksdb-sys
 ssm_run "ensure build toolchain" 'command -v cargo >/dev/null || (sudo dnf -y install gcc gcc-c++ clang cmake make >/dev/null 2>&1; curl -sSf https://sh.rustup.rs | sh -s -- -y >/dev/null 2>&1); ~/.cargo/bin/cargo --version 2>/dev/null || cargo --version' || exit 1
 
-# 3. source + build (cache the binary on S3 by the source tarball's hash; a cached binary skips cargo)
+# 3. source + build (cache the binary on S3 by the DETERMINISTIC SOURCE CONTENT HASH — NOT the tarball
+#    ETag, which was non-deterministic and never hit, so every run recompiled; that was the #5123 run-16
+#    timeout. image.sh hash is the same key the AMI is tagged with, so build + image agree on "source".)
 : "${WD_SRC_KEY:?set WD_SRC_KEY to the s3 key of the uploaded source tarball (pipeline builds it)}"
 ssm_run "fetch source" "set -e; aws s3 cp s3://$BUCKET/$WD_SRC_KEY /tmp/src.tgz --region $AWS_REGION; rm -rf /opt/wine-diary; sudo mkdir -p /opt/wine-diary; sudo chown ec2-user /opt/wine-diary; tar xzf /tmp/src.tgz -C /opt/wine-diary; sed -i 's#\.\./\.\./\.\./chorus/platform/services/chorus-oidc#/opt/wine-diary/_vendor/chorus/platform/services/chorus-oidc#' /opt/wine-diary/api/Cargo.toml; ls /opt/wine-diary /opt/wine-diary/_vendor/chorus/platform/services /opt/wine-diary/_vendor/chorus/platform/api/src/sparql" || exit 1
-sha=$(aws s3api head-object --bucket "$BUCKET" --key "$WD_SRC_KEY" --query ETag --output text 2>/dev/null | tr -d '"')
+sha=$(bash "$(dirname "$0")/aws-wine-diary-image.sh" hash 2>/dev/null)
 binkey="bin/wine-diary-api-${sha:-unknown}"
 if [ -n "$sha" ] && aws s3api head-object --bucket "$BUCKET" --key "$binkey" >/dev/null 2>&1; then
-  note "cached binary $binkey — skipping build"
+  note "cached binary $binkey — skipping build (install only)"
   ssm_run "install cached binary" "aws s3 cp s3://$BUCKET/$binkey /opt/wine-diary/wine-diary-api --region $AWS_REGION; chmod +x /opt/wine-diary/wine-diary-api" || exit 1
-else
+elif is_bake; then
+  # the ONLY place the ~40-min compile runs — bake mode, in the wine-diary-box-image DAG, outside the
+  # cicd per-unit cap. It caches the binary to S3 under the content-hash key for every later start.
   ssm_run "cargo build --release -j1" 'cd /opt/wine-diary/api && CARGO_BUILD_JOBS=1 ~/.cargo/bin/cargo build --release -j1 2>&1 | tail -8; test -f target/release/wine-diary-api && cp target/release/wine-diary-api /opt/wine-diary/wine-diary-api' 480 || exit 1
   [ -n "$sha" ] && ssm_run "cache binary to S3" "aws s3 cp /opt/wine-diary/wine-diary-api s3://$BUCKET/$binkey --region $AWS_REGION" || true
+else
+  # live/start path on a cache MISS: REFUSE, never compile (#5125 AC3 — the ~40-min on-box build that
+  # timed out #5123 run-16 must never run inside a card's cicd). The DAG builds + caches it first.
+  echo "box-deploy: REFUSE — no prebuilt binary ($binkey) for this source and not in bake mode; the start path never compiles. The wine-diary-box-image DAG must build it first." >&2
+  exit 1
 fi
 
 # 4. data: fetch the latest TriG dump + photos from S3, load into the embedded (oxigraph) store,
 #    untar photos into BYTES_DIR (BQ 16:36: wine-diary-api load <dump.trig> + untar photos).
+#    BAKE SKIPS THIS (#5125): real Library data + Aubrey's/Kathy's photos + the aws-probe grant must
+#    be in the build artifact. They load on a full-mode START (the live arm).
+if is_bake; then
+  note "bake mode: skipping data load + aws-probe grant (they load at BOOT, never baked into the image)"
+else
 : "${WD_DUMP_KEY:=data/latest.trig}"; : "${WD_PHOTOS_KEY:=data/photos.tgz}"
 ssm_run "fetch data" "set -e; mkdir -p $D/store $D/bytes /opt/wine-diary/web /opt/wine-diary/backups $D; aws s3 cp s3://$BUCKET/$WD_DUMP_KEY $D/dump.trig --region $AWS_REGION; aws s3 cp s3://$BUCKET/$WD_PHOTOS_KEY /tmp/photos.tgz --region $AWS_REGION && tar xzf /tmp/photos.tgz -C $D/bytes; ls $D" || exit 1
 ssm_run "load TriG into the embedded store" "WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH=$D/store /opt/wine-diary/wine-diary-api load $D/dump.trig 2>&1 | tail -3" || exit 1
@@ -60,6 +81,7 @@ cat > /opt/wine-diary/aws-probe-grant.trig <<TRIG
 }
 TRIG
 WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH=/opt/wine-diary/data/store /opt/wine-diary/wine-diary-api load /opt/wine-diary/aws-probe-grant.trig 2>&1 | tail -2' || exit 1
+fi
 
 # the browser page (localhost) fetches the issuer (CSS :13611) CROSS-ORIGIN, so the diary's CSP
 # connect-src must allow it — live allows its own issuer the same way (connect-src ... wine-diary-id...).
@@ -95,7 +117,11 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo systemctl daemon-reload && sudo systemctl enable wine-diary-api >/dev/null 2>&1; sudo systemctl restart wine-diary-api && sleep 2 && systemctl is-active wine-diary-api' || exit 1
+sudo systemctl daemon-reload && sudo systemctl enable wine-diary-api >/dev/null 2>&1; echo diary-unit-enabled' || exit 1
+# START only outside bake: in bake the image carries the enabled unit but NOT a running service (it would
+# start with an empty store and fail is-active — #5125 run; the service starts on a full-mode START
+# (the live arm) once that run has loaded the store). In full mode start it now and verify.
+is_bake || ssm_run "start diary :3510 + verify active" 'sudo systemctl restart wine-diary-api && sleep 2 && systemctl is-active wine-diary-api' || exit 1
 
 # 6. CSS sign-in + invite gate on :13611 (the issuer — a fixed port below 49152, non-colliding with
 #    Library's live diary on :3011/:3510 so walk can forward it 1:1). The CSS file backend stores
@@ -104,8 +130,10 @@ sudo systemctl daemon-reload && sudo systemctl enable wine-diary-api >/dev/null 
 #    leaves the box) and SHIPS the reviewed mint helper (base64); then runs the server with the seed.
 : "${WD_CSS_CONFIG:=@css:config/file.json}"
 ssm_run "install community-solid-server (-g)" 'command -v node >/dev/null || sudo dnf -y install nodejs20 >/dev/null 2>&1 || true; sudo npm install -g @solid/community-server >/dev/null 2>&1 || npm install -g @solid/community-server >/dev/null 2>&1; command -v community-solid-server >/dev/null && echo css-installed' || exit 1
-# box-only member aws-probe (NOT named in people.trig, so load_at_start never overwrites it — BQ 16:48)
-ssm_run "write seed (box-only aws-probe, local WebID)" 'set -e; mkdir -p /opt/wine-diary/css; PW=$(openssl rand -hex 24); printf "%s" "$PW" > /opt/wine-diary/css/aws-probe.pw; chmod 600 /opt/wine-diary/css/aws-probe.pw; printf "[{\"email\":\"aws-probe@wine-diary.test\",\"password\":\"%s\",\"pods\":[{\"name\":\"aws-probe\"}]}]" "$PW" > /opt/wine-diary/css/seed-678a.json; chmod 600 /opt/wine-diary/css/seed-678a.json; echo seed-written' || exit 1
+# box-only member aws-probe (NOT named in people.trig, so load_at_start never overwrites it — BQ 16:48).
+# BAKE SKIPS THE SEED: the test account must not be in the build artifact; it is written on a full-mode
+# START (the live arm) and CSS seeds it on start. The CSS unit references the seed path, written then.
+is_bake || ssm_run "write seed (box-only aws-probe, local WebID)" 'set -e; mkdir -p /opt/wine-diary/css; PW=$(openssl rand -hex 24); printf "%s" "$PW" > /opt/wine-diary/css/aws-probe.pw; chmod 600 /opt/wine-diary/css/aws-probe.pw; printf "[{\"email\":\"aws-probe@wine-diary.test\",\"password\":\"%s\",\"pods\":[{\"name\":\"aws-probe\"}]}]" "$PW" > /opt/wine-diary/css/seed-678a.json; chmod 600 /opt/wine-diary/css/seed-678a.json; echo seed-written' || exit 1
 # (the aws-probe Principal + Read grant are loaded in the data phase above, before the diary service
 # holds the store LOCK — run 15 showed a post-service load fails "Resource temporarily unavailable")
 mint_b64=$(base64 < "$(dirname "$0")/wine-diary-box-mint-by-name.sh" | tr -d '\n')
@@ -121,7 +149,10 @@ WorkingDirectory=/opt/wine-diary
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo rm -rf /opt/wine-diary/css/data; sudo mkdir -p /opt/wine-diary/css/data; sudo systemctl daemon-reload && sudo systemctl enable wine-diary-css >/dev/null 2>&1; sudo systemctl restart wine-diary-css; r=; for _ in \$(seq 1 45); do code=\$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:13611/.account/ 2>/dev/null); [ \"\$code\" != 000 ] && [ -n \"\$code\" ] && { r=1; echo \"css-ready http=\$code\"; break; }; sleep 2; done; [ -n \"\$r\" ] || { echo CSS-NOT-READY; systemctl is-active wine-diary-css; journalctl -u wine-diary-css --no-pager 2>/dev/null | tail -25; exit 1; }" || exit 1
+sudo systemctl daemon-reload && sudo systemctl enable wine-diary-css >/dev/null 2>&1; echo css-unit-enabled" || exit 1
+# START only outside bake: in bake the image carries the enabled CSS unit but no running server and no
+# seeded pods (the seed + pods are written/seeded on a full-mode START, the live arm). Full mode starts + waits ready.
+is_bake || ssm_run "start CSS :13611 + wait ready" 'set -e; sudo rm -rf /opt/wine-diary/css/data; sudo mkdir -p /opt/wine-diary/css/data; sudo systemctl restart wine-diary-css; r=; for _ in $(seq 1 45); do code=$(curl -s -o /dev/null -m 5 -w "%{http_code}" http://127.0.0.1:13611/.account/ 2>/dev/null); [ "$code" != 000 ] && [ -n "$code" ] && { r=1; echo "css-ready http=$code"; break; }; sleep 2; done; [ -n "$r" ] || { echo CSS-NOT-READY; systemctl is-active wine-diary-css; journalctl -u wine-diary-css --no-pager 2>/dev/null | tail -25; exit 1; }' || exit 1
 
 # 7. point the page's baked OIDC issuer (web/dist/config.js — the BUILT bundle the server serves from
 #    STATIC_DIR) at the box CSS (:13611) so a browser logs in against the box, not chorusconsulting.ai.
