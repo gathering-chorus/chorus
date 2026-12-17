@@ -52,7 +52,7 @@ setup() {
 }
 
 @test "AC3 NEGATIVE PROOF: box-deploy in the START path (full mode) REFUSES on a cache miss, never compiles" {
-  # kills the is_bake(){ true; } mutant: full mode + cache miss must hit the REFUSE exit, not the compile.
+  # kills the is_bake(){ true; } mutant: full mode + cache miss must hit the REFUSE branch, not compile.
   mkdir -p "$BATS_TEST_TMPDIR/bin"
   cat > "$BATS_TEST_TMPDIR/bin/aws" <<'STUB'
 #!/usr/bin/env bash
@@ -67,18 +67,68 @@ STUB
   chmod +x "$BATS_TEST_TMPDIR/bin/aws" "$BATS_TEST_TMPDIR/bin/cargo"
   run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=full bash "$BOXDEPLOY" i-testbox
   [ "$status" -ne 0 ] || { echo "box-deploy PASSED a full-mode cache miss — the start path must REFUSE: $output"; return 1; }
+  # branch-specific: it must reach the REFUSE line, not die early — this is what makes the test non-vacuous.
+  [[ "$output" == *"REFUSE — no prebuilt binary"* ]] || { echo "exited non-zero but NOT via the REFUSE branch (vacuous): $output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: box-deploy compiled in the start path (is_bake mutant would survive)"; return 1; }
 }
 
+@test "AC3 NEGATIVE PROOF: box-deploy FAILS LOUD (not REFUSE) when the source hash cannot be computed" {
+  # kills the mutant that drops the hash fail-loud guards: a broken source tree must error with a HASH
+  # message, DISTINCT from a cache-miss REFUSE — so the two states cannot be confused (gate-quality #5125).
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat > "$BATS_TEST_TMPDIR/bin/aws" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "ssm send-command") echo cid-test ;;
+  "ssm get-command-invocation") case "$*" in *Status*) echo Success ;; *) echo "" ;; esac ;;
+  *) echo None ;;
+esac
+STUB
+  printf '#!/usr/bin/env bash\necho "cargo $*" >> "%s/cargo-ran"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cargo"
+  chmod +x "$BATS_TEST_TMPDIR/bin/aws" "$BATS_TEST_TMPDIR/bin/cargo"
+  # WD_SRC_DIR missing + no WD_SRC_HASH override -> image.sh hash exits non-zero -> box-deploy must catch it.
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_DIR="$BATS_TEST_TMPDIR/nope" WD_CHORUS_DIR="$ROOT" WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=full bash "$BOXDEPLOY" i-testbox
+  [ "$status" -ne 0 ] || { echo "box-deploy PASSED with an uncomputable hash: $output"; return 1; }
+  [[ "$output" == *"source content hash"* ]] || { echo "did NOT fail loud on the hash (mutant would misreport a cache miss): $output"; return 1; }
+  [[ "$output" != *"REFUSE — no prebuilt binary"* ]] || { echo "a hash failure was misreported as a cache-miss REFUSE: $output"; return 1; }
+  [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: compiled despite an uncomputable hash"; return 1; }
+}
+
+@test "AC3 NEGATIVE PROOF: box-deploy BAKE mode FAILS LOUD if the S3 cache write fails (artifact must persist)" {
+  # kills the mutant that restores `|| true` on the cache write: a failed cache must fail the build, not
+  # silently succeed with no persisted artifact. The stub fails ONLY the 'cache binary to S3' step.
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  last="$BATS_TEST_TMPDIR/last-comment"
+  cat > "$BATS_TEST_TMPDIR/bin/aws" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "ssm send-command")
+    c=""; while [ \$# -gt 0 ]; do [ "\$1" = --comment ] && c="\$2"; shift; done
+    printf '%s' "\$c" > "$last"; echo cid-test ;;
+  "ssm get-command-invocation")
+    case "\$*" in
+      *Status*) if [ "\$(cat "$last" 2>/dev/null)" = "cache binary to S3" ]; then echo Failed; else echo Success; fi ;;
+      *) echo "" ;;
+    esac ;;
+  "s3api head-object") exit 1 ;;   # cache miss -> bake compiles, then tries to cache
+  *) echo None ;;
+esac
+STUB
+  chmod +x "$BATS_TEST_TMPDIR/bin/aws"
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=bake bash "$BOXDEPLOY" i-testbox
+  [ "$status" -ne 0 ] || { echo "box-deploy bake PASSED despite a failed cache write (|| true mutant survives): $output"; return 1; }
+  [[ "$output" == *"FAILED to cache"* ]] || { echo "did NOT fail loud on the cache-write failure: $output"; return 1; }
+}
+
 @test "AC3 NEGATIVE PROOF: box-image STOPS the box when a step fails (the sole stop path fires)" {
-  # kills a removed/no-op `trap stop_box EXIT` mutant: a failure after the box starts must still stop it.
+  # kills a removed/no-op `trap stop_box EXIT` mutant: a failure AFTER the box starts must still stop it.
   mkdir -p "$BATS_TEST_TMPDIR/bin" "$BATS_TEST_TMPDIR/src" "$BATS_TEST_TMPDIR/bk"
   : > "$BATS_TEST_TMPDIR/src/f"
   ts=2026-01-01_00-00-00; : > "$BATS_TEST_TMPDIR/bk/wine-diary_$ts.trig"; : > "$BATS_TEST_TMPDIR/bk/wine-diary-bytes_$ts.tar.gz"
   calls="$BATS_TEST_TMPDIR/aws-calls"
   cat > "$BATS_TEST_TMPDIR/bin/aws" <<STUB
 #!/usr/bin/env bash
-echo "\$*" >> "$calls"
+echo "\$1 \$2" >> "$calls"
 case "\$1 \$2" in
   "ec2 describe-instances") echo i-testbox ;;
   "ec2 start-instances") exit 1 ;;   # FAIL right after the trap is armed -> box-image must stop the box
@@ -91,5 +141,8 @@ STUB
   chmod +x "$BATS_TEST_TMPDIR/bin/aws"
   run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" WD_BACKUP_DIR="$BATS_TEST_TMPDIR/bk" WD_SRC_HASH=deadbeef bash "$BOXIMG" provision-and-bake
   [ "$status" -ne 0 ] || { echo "box-image PASSED despite the start failure: $output"; return 1; }
+  # non-vacuous: the box must actually have reached start-instances (trap armed) before failing...
+  grep -q 'ec2 start-instances' "$calls" || { echo "box-image never reached start-instances — test is vacuous:"; cat "$calls" 2>/dev/null; return 1; }
+  # ...and the trap must then have STOPPED it.
   grep -q 'ec2 stop-instances' "$calls" || { echo "box-image did NOT stop the box on failure (the trap did not fire):"; cat "$calls" 2>/dev/null; return 1; }
 }
