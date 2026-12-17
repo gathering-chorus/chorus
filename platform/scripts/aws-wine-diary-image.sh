@@ -27,14 +27,19 @@ SPARQL="$CHORUS_SRC/platform/api/src/sparql"
 # Identical source -> identical hash -> the prebuilt binary resolves (a hit); changed source -> new hash
 # -> resolve refuses until the DAG builds + caches a fresh binary.
 src_hash() {
+  # a caller that already computed the hash passes WD_SRC_HASH, so a single run hashes ONCE.
+  [ -n "${WD_SRC_HASH:-}" ] && { echo "$WD_SRC_HASH"; return 0; }
   local d
   for d in "$SRC_DIR" "$OIDC" "$SPARQL"; do
     [ -d "$d" ] || { echo "src_hash: missing source dir $d" >&2; return 1; }
   done
+  # EXCLUDE build/vendor dirs at ANY depth, not just top-level: wine-diary's Rust target is nested at
+  # api/target and node_modules at web/node_modules — the old `./target/*` / `./node_modules/*` excludes
+  # missed them, so src_hash hashed the build output: ~60s AND non-deterministic (the key kept moving).
   {
-    ( cd "$SRC_DIR" && find . -type f -not -path './.git/*' -not -path './target/*' -not -path './node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
-    ( cd "$OIDC"    && find . -type f -not -path './.git/*' -not -path './target/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
-    ( cd "$SPARQL"  && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
+    ( cd "$SRC_DIR" && find . -type f -not -path '*/.git/*' -not -path '*/target/*' -not -path '*/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
+    ( cd "$OIDC"    && find . -type f -not -path '*/.git/*' -not -path '*/target/*' -not -path '*/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
+    ( cd "$SPARQL"  && find . -type f -not -path '*/.git/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
   } | shasum -a 256 | awk '{print $1}'
 }
 

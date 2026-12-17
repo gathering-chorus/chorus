@@ -21,6 +21,7 @@
 setup() {
   ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
   SHARE="$ROOT/platform/scripts/aws-wine-diary-share.sh"
+  BOX_STARTED_MARK="$BATS_FILE_TMPDIR/box-started"; rm -f "$BOX_STARTED_MARK" 2>/dev/null || true
   # The live arm self-arms by TREE (the #5115 prove-live.bats mechanism): it runs the real box proof
   # ONLY under chorus-werk/ (a card's cicd, which runs as jeffbridwell with his creds) and SKIPS on the
   # canonical tree (the nightly scope=all) so a nightly never spins a box. No pipeline env, no RUN_LIVE_AWS.
@@ -28,6 +29,15 @@ setup() {
     */chorus-werk/*) LIVE_GATE="" ;;
     *) LIVE_GATE="canonical tree ($ROOT) — the live AWS proof runs only on the card's cicd, not the nightly" ;;
   esac
+}
+
+# stop the box after the live test (pass OR fail) via a bats-called teardown — NOT an in-test
+# `trap ... EXIT`, which clobbers bats' own result recording and ATE the live arm's output on failure
+# (run 10: "Executed 7 of 8", no case reason). The marker is set by the live arm only after it starts
+# the box; the hermetic tests never set it, so teardown is a no-op for them.
+teardown() {
+  [ -f "${BOX_STARTED_MARK:-/nonexistent}" ] || return 0
+  bash "$SHARE" down >/dev/null 2>&1 || true
 }
 
 @test "AC1 hermetic: share.sh brings up the box's cloudflared tunnel, reading the token from SSM" {
@@ -138,8 +148,9 @@ setup() {
   bash "$ROOT/platform/scripts/aws-wine-diary-upload-inputs.sh" || { echo "FAIL upload-inputs"; return 1; }
   iid=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null)
   [ -n "$iid" ] && [ "$iid" != None ] || { echo "FAIL no wine-diary-test box"; return 1; }
-  # from here the box runs — guarantee teardown (down + box-off) on ANY exit of this test (Wren 15:20 #2)
-  trap 'bash "$SHARE" down >/dev/null 2>&1 || true' EXIT
+  # arm teardown() to stop the box after this test (pass OR fail). NOT an in-test `trap ... EXIT`: that
+  # clobbers bats' result recording and ate the live arm's output on failure (run 10, #5125).
+  touch "$BOX_STARTED_MARK"
   aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || true
   aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
   online=""; for _ in $(seq 1 60); do [ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$iid" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null)" = Online ] && { online=1; break; }; sleep 5; done
