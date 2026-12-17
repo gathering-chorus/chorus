@@ -212,11 +212,14 @@ ssm:cache binary to S3"
   [[ "$output" == *"skipping build (install only)"* ]] || { echo "a cache HIT did NOT take the install path: $output"; return 1; }
   [[ "$output" != *"REFUSE"* ]] || { echo "a cache HIT wrongly REFUSED (box-deploy:40 inverted?): $output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: box-deploy compiled on a cache hit"; return 1; }
-  # the S3 probe is immediately followed by the install step, and no REFUSE/compile step appears
+  # behavioural outcome (not implementation ordering): the hit was probed AND the binary was installed.
+  # Under the inverted mutant a hit REFUSEs, so neither the install step nor exit 0 appears — the asserts
+  # above already red. We assert install follows the probe (not strict adjacency — an added intermediate
+  # step is not a regression), which is the ordering the hit->install behaviour requires.
   grep -q '^s3api:head-object$' "$CALLS" || { echo "no S3 probe in the sequence:"; cat "$CALLS"; return 1; }
   grep -q '^ssm:install cached binary$' "$CALLS" || { echo "no install step after the hit:"; cat "$CALLS"; return 1; }
   local s_probe s_install
   s_probe=$(grep -n '^s3api:head-object$' "$CALLS" | head -1 | cut -d: -f1)
   s_install=$(grep -n '^ssm:install cached binary$' "$CALLS" | head -1 | cut -d: -f1)
-  [ "$s_install" -eq $((s_probe + 1)) ] || { echo "install did not immediately follow the probe:"; cat "$CALLS"; return 1; }
+  [ "$s_install" -gt "$s_probe" ] || { echo "install did not follow the probe:"; cat "$CALLS"; return 1; }
 }

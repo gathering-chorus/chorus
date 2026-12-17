@@ -38,6 +38,11 @@ ssm_run "fetch source" "set -e; aws s3 cp s3://$BUCKET/$WD_SRC_KEY /tmp/src.tgz 
 sha=$(bash "$(dirname "$0")/aws-wine-diary-image.sh" hash) || { echo "box-deploy: could not compute the source content hash (image.sh hash failed)" >&2; exit 1; }
 [ -n "$sha" ] || { echo "box-deploy: empty source content hash — refusing (no bin/wine-diary-api-unknown)" >&2; exit 1; }
 binkey="bin/wine-diary-api-$sha"
+# This condition separates HIT (install) from MISS (bake-compile, or REFUSE on the start path). BOTH
+# sides are proven in aws-wine-diary-image.bats: "START path (full mode) REFUSES on a cache miss" runs
+# with the stub head-object a MISS and reds if a miss installs/compiles; "START path INSTALLS the
+# cached binary on a HIT" runs with the stub head-object a HIT and reds if a hit refuses. Invert this
+# `if` and one of those two tests goes red — the REFUSE test is NOT the only guard on this line.
 if aws s3api head-object --bucket "$BUCKET" --key "$binkey" >/dev/null 2>&1; then
   note "cached binary $binkey — skipping build (install only)"
   ssm_run "install cached binary" "aws s3 cp s3://$BUCKET/$binkey /opt/wine-diary/wine-diary-api --region $AWS_REGION; chmod +x /opt/wine-diary/wine-diary-api" || exit 1
