@@ -10,32 +10,103 @@
 #     missing — the two states the gate must separate (#3734): the NEGATIVE PROOF.
 #   - box-deploy compiles ONLY in bake mode; the start path REFUSES on a cache miss (never compiles).
 #   - box-deploy bake mode skips the data load, so the build carries no Library data.
+#
+# ONE canonical aws stub (make_aws_stub), driven by WD_STUB_* env, closes the hollow-stub class
+# (gate-quality #5125 runs 15/16): it LOGS every aws call it is given, and FAILS LOUD (exit 1) on any
+# verb it does not expect. Every test then asserts the EXACT ordered sequence of aws calls its run
+# produced (seq_is) — so a mutant that flips a branch, drops a step, or reorders the path changes the
+# sequence and reds a test. The loud-fail default is itself EXERCISED (and so its mutant killed) by the
+# dedicated "rejects an unexpected call" test. get-command-invocation and the waiters are the poll
+# mechanism, not steps, so they are answered but not logged; send-command is logged by its --comment.
 setup() {
   ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
   IMG="$ROOT/platform/scripts/aws-wine-diary-image.sh"
   BOXDEPLOY="$ROOT/platform/scripts/aws-wine-diary-box-deploy.sh"
   BOXIMG="$ROOT/platform/scripts/aws-wine-diary-box-image.sh"
   mkdir -p "$BATS_TEST_TMPDIR/bin" "$BATS_TEST_TMPDIR/src"
+  CALLS="$BATS_TEST_TMPDIR/aws-calls"
+  LAST="$BATS_TEST_TMPDIR/last-comment"
   # cargo stub: if any path ever compiled, this marker file would appear (it must NOT, on a resolve).
   printf '#!/usr/bin/env bash\necho "cargo $*" >> "%s/cargo-ran"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cargo"
   chmod +x "$BATS_TEST_TMPDIR/bin/cargo"
+  make_aws_stub
+}
+
+# The ONE aws stub every test uses. Reads WD_STUB_* from the environment AT RUNTIME (quoted heredoc):
+#   WD_STUB_CALLS  (req) — append-log of each logged aws step
+#   WD_STUB_LAST   (req) — scratch file holding the last send-command --comment (for WD_STUB_FAIL_STEP)
+#   WD_STUB_HEAD   = hit|miss (default miss) — `s3api head-object` exit 0 (cache hit) vs exit 1 (miss)
+#   WD_STUB_FAIL_STEP   — the send-command --comment whose SSM step reports Failed (else all Success)
+#   WD_STUB_START_FAIL  = 1 — `ec2 start-instances` exits 1 (fail right after the box-image trap arms)
+make_aws_stub() {
+  cat > "$BATS_TEST_TMPDIR/bin/aws" <<'STUB'
+#!/usr/bin/env bash
+C="$WD_STUB_CALLS"; L="$WD_STUB_LAST"
+op="$1 $2"
+case "$op" in
+  "ssm send-command")
+    c=""; while [ $# -gt 0 ]; do if [ "$1" = --comment ]; then c="$2"; break; fi; shift; done
+    [ -n "$c" ] || c="send-command"
+    printf '%s\n' "ssm:$c" >> "$C"
+    printf '%s' "$c" > "$L"
+    echo cid-test ;;
+  "ssm get-command-invocation")            # the poll — answered, never logged (mechanism, not a step)
+    case "$*" in
+      *Status*)
+        if [ -n "${WD_STUB_FAIL_STEP:-}" ] && [ "$(cat "$L" 2>/dev/null)" = "$WD_STUB_FAIL_STEP" ]; then
+          echo Failed
+        else
+          echo Success
+        fi ;;
+      *) echo "" ;;
+    esac ;;
+  "ssm wait"|"ec2 wait") : ;;              # waiters — tolerated, not a step
+  "ssm describe-instance-information") printf '%s\n' "ssm:describe-instance-information" >> "$C"; echo Online ;;
+  "ec2 describe-instances") printf '%s\n' "ec2:describe-instances" >> "$C"; echo i-testbox ;;
+  "ec2 start-instances")
+    printf '%s\n' "ec2:start-instances" >> "$C"
+    [ "${WD_STUB_START_FAIL:-}" = 1 ] && exit 1
+    echo started ;;
+  "ec2 stop-instances") printf '%s\n' "ec2:stop-instances" >> "$C"; echo stopping ;;
+  "s3 cp") printf '%s\n' "s3:cp" >> "$C"; echo copied ;;
+  "s3api head-object")
+    printf '%s\n' "s3api:head-object" >> "$C"
+    [ "${WD_STUB_HEAD:-miss}" = hit ] && exit 0 || exit 1 ;;
+  *)                                       # FAIL LOUD on anything unexpected — the stub is not hollow
+    printf '%s\n' "UNEXPECTED:$op" >> "$C"
+    echo "unexpected aws call: $*" >&2
+    exit 1 ;;
+esac
+STUB
+  chmod +x "$BATS_TEST_TMPDIR/bin/aws"
+}
+
+# assert the exact ordered aws-call sequence the last run produced (prints both on mismatch).
+seq_is() {
+  local want="$1" got; got="$(cat "$CALLS" 2>/dev/null)"
+  [ "$got" = "$want" ] || {
+    echo "aws call-sequence mismatch"
+    echo "--- expected ---"; printf '%s\n' "$want"
+    echo "--- got ---"; printf '%s\n' "$got"
+    return 1
+  }
 }
 
 @test "AC3 NEGATIVE PROOF: image.sh resolve REFUSES (never compiles) when the prebuilt binary is missing" {
-  printf '#!/usr/bin/env bash\nexit 1\n' > "$BATS_TEST_TMPDIR/bin/aws"   # head-object -> not found
-  chmod +x "$BATS_TEST_TMPDIR/bin/aws"
-  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" resolve
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=miss \
+    WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" resolve
   [ "$status" -ne 0 ] || { echo "resolve PASSED with no binary — it cannot refuse: $output"; return 1; }
   [[ "$output" == *"REFUSED"* ]] || { echo "resolve did not print REFUSED: $output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: a compile ran instead of refusing"; return 1; }
+  seq_is "s3api:head-object"   # resolve asks S3 once and refuses on the miss; nothing else
 }
 
 @test "AC3: image.sh resolve PASSES when the prebuilt binary exists (the state it must separate from missing)" {
-  printf '#!/usr/bin/env bash\nexit 0\n' > "$BATS_TEST_TMPDIR/bin/aws"   # head-object -> found
-  chmod +x "$BATS_TEST_TMPDIR/bin/aws"
-  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" resolve
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=hit \
+    WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" resolve
   [ "$status" -eq 0 ] || { echo "resolve FAILED when the binary exists: $output"; return 1; }
   [[ "$output" == *"bin/wine-diary-api-"* ]] || { echo "resolve did not print the binary key: $output"; return 1; }
+  seq_is "s3api:head-object"   # same single S3 probe; the hit/miss is the only difference from the test above
 }
 
 @test "AC3: box-deploy compiles ONLY in bake mode; the start path REFUSES on a cache miss (never compiles)" {
@@ -52,97 +123,80 @@ setup() {
 }
 
 @test "AC3 NEGATIVE PROOF: box-deploy in the START path (full mode) REFUSES on a cache miss, never compiles" {
-  # kills the is_bake(){ true; } mutant: full mode + cache miss must hit the REFUSE branch, not compile.
-  mkdir -p "$BATS_TEST_TMPDIR/bin"
-  cat > "$BATS_TEST_TMPDIR/bin/aws" <<'STUB'
-#!/usr/bin/env bash
-case "$1 $2" in
-  "ssm send-command") echo cid-test ;;
-  "ssm get-command-invocation") case "$*" in *Status*) echo Success ;; *) echo "" ;; esac ;;
-  "s3api head-object") exit 1 ;;   # the prebuilt binary is NOT cached -> a miss (explicit, matches before the wildcard)
-  *) echo "unexpected aws: $1 $2" >&2; exit 1 ;;   # fail loud: nothing else should be called, and this can never silently pass head-object
-esac
-STUB
-  printf '#!/usr/bin/env bash\necho "cargo $*" >> "%s/cargo-ran"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cargo"
-  chmod +x "$BATS_TEST_TMPDIR/bin/aws" "$BATS_TEST_TMPDIR/bin/cargo"
-  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=full bash "$BOXDEPLOY" i-testbox
+  # kills the is_bake(){ true; } mutant AND the inverted `if ! head-object` mutant: full mode + a cache
+  # miss must run swap/toolchain/fetch, probe S3, then REFUSE — NOT install and NOT compile. Either
+  # mutant changes the call sequence (an install or a cargo step appears), so seq_is reds.
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=miss \
+    WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=full bash "$BOXDEPLOY" i-testbox
   [ "$status" -ne 0 ] || { echo "box-deploy PASSED a full-mode cache miss — the start path must REFUSE: $output"; return 1; }
-  # branch-specific: it must reach the REFUSE line, not die early — this is what makes the test non-vacuous.
   [[ "$output" == *"REFUSE — no prebuilt binary"* ]] || { echo "exited non-zero but NOT via the REFUSE branch (vacuous): $output"; return 1; }
-  [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: box-deploy compiled in the start path (is_bake mutant would survive)"; return 1; }
+  [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: box-deploy compiled in the start path"; return 1; }
+  seq_is "ssm:ensure 2GB swap
+ssm:ensure build toolchain
+ssm:fetch source
+s3api:head-object"
 }
 
 @test "AC3 NEGATIVE PROOF: box-deploy FAILS LOUD (not REFUSE) when the source hash cannot be computed" {
   # kills the mutant that drops the hash fail-loud guards: a broken source tree must error with a HASH
-  # message, DISTINCT from a cache-miss REFUSE — so the two states cannot be confused (gate-quality #5125).
-  mkdir -p "$BATS_TEST_TMPDIR/bin"
-  cat > "$BATS_TEST_TMPDIR/bin/aws" <<'STUB'
-#!/usr/bin/env bash
-case "$1 $2" in
-  "ssm send-command") echo cid-test ;;
-  "ssm get-command-invocation") case "$*" in *Status*) echo Success ;; *) echo "" ;; esac ;;
-  *) echo "unexpected aws: $1 $2" >&2; exit 1 ;;
-esac
-STUB
-  printf '#!/usr/bin/env bash\necho "cargo $*" >> "%s/cargo-ran"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cargo"
-  chmod +x "$BATS_TEST_TMPDIR/bin/aws" "$BATS_TEST_TMPDIR/bin/cargo"
-  # WD_SRC_DIR missing + no WD_SRC_HASH override -> image.sh hash exits non-zero -> box-deploy must catch it.
-  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_DIR="$BATS_TEST_TMPDIR/nope" WD_CHORUS_DIR="$ROOT" WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=full bash "$BOXDEPLOY" i-testbox
+  # message, DISTINCT from a cache-miss REFUSE. The hash fails AFTER fetch and BEFORE the S3 probe, so
+  # the sequence has the three SSM steps and NO head-object — a mutant that fell through to the probe
+  # would add s3api:head-object and red seq_is.
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" \
+    WD_SRC_DIR="$BATS_TEST_TMPDIR/nope" WD_CHORUS_DIR="$ROOT" WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=full bash "$BOXDEPLOY" i-testbox
   [ "$status" -ne 0 ] || { echo "box-deploy PASSED with an uncomputable hash: $output"; return 1; }
-  [[ "$output" == *"source content hash"* ]] || { echo "did NOT fail loud on the hash (mutant would misreport a cache miss): $output"; return 1; }
+  [[ "$output" == *"source content hash"* ]] || { echo "did NOT fail loud on the hash: $output"; return 1; }
   [[ "$output" != *"REFUSE — no prebuilt binary"* ]] || { echo "a hash failure was misreported as a cache-miss REFUSE: $output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: compiled despite an uncomputable hash"; return 1; }
+  seq_is "ssm:ensure 2GB swap
+ssm:ensure build toolchain
+ssm:fetch source"
 }
 
 @test "AC3 NEGATIVE PROOF: box-deploy BAKE mode FAILS LOUD if the S3 cache write fails (artifact must persist)" {
-  # kills the mutant that restores `|| true` on the cache write: a failed cache must fail the build, not
-  # silently succeed with no persisted artifact. The stub fails ONLY the 'cache binary to S3' step.
-  mkdir -p "$BATS_TEST_TMPDIR/bin"
-  last="$BATS_TEST_TMPDIR/last-comment"
-  cat > "$BATS_TEST_TMPDIR/bin/aws" <<STUB
-#!/usr/bin/env bash
-case "\$1 \$2" in
-  "ssm send-command")
-    c=""; while [ \$# -gt 0 ]; do [ "\$1" = --comment ] && c="\$2"; shift; done
-    printf '%s' "\$c" > "$last"; echo cid-test ;;
-  "ssm get-command-invocation")
-    case "\$*" in
-      *Status*) if [ "\$(cat "$last" 2>/dev/null)" = "cache binary to S3" ]; then echo Failed; else echo Success; fi ;;
-      *) echo "" ;;
-    esac ;;
-  "s3api head-object") exit 1 ;;   # cache miss -> bake compiles, then tries to cache (explicit, before the wildcard)
-  *) echo "unexpected aws: \$1 \$2" >&2; exit 1 ;;
-esac
-STUB
-  chmod +x "$BATS_TEST_TMPDIR/bin/aws"
-  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=bake bash "$BOXDEPLOY" i-testbox
+  # kills the mutant that restores `|| true` on the cache write: a failed cache must fail the build. The
+  # stub fails ONLY the 'cache binary to S3' step; the sequence proves the full bake path ran up to and
+  # including that step — a mutant that swallowed the failure would continue (unit steps appear) and the
+  # exit-status assertion would red.
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=miss \
+    WD_STUB_FAIL_STEP="cache binary to S3" \
+    WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=bake bash "$BOXDEPLOY" i-testbox
   [ "$status" -ne 0 ] || { echo "box-deploy bake PASSED despite a failed cache write (|| true mutant survives): $output"; return 1; }
   [[ "$output" == *"FAILED to cache"* ]] || { echo "did NOT fail loud on the cache-write failure: $output"; return 1; }
+  seq_is "ssm:ensure 2GB swap
+ssm:ensure build toolchain
+ssm:fetch source
+s3api:head-object
+ssm:cargo build --release -j1
+ssm:cache binary to S3"
 }
 
 @test "AC3 NEGATIVE PROOF: box-image STOPS the box when a step fails (the sole stop path fires)" {
   # kills a removed/no-op `trap stop_box EXIT` mutant: a failure AFTER the box starts must still stop it.
-  mkdir -p "$BATS_TEST_TMPDIR/bin" "$BATS_TEST_TMPDIR/src" "$BATS_TEST_TMPDIR/bk"
+  # The exact sequence pins it: upload, describe, START (fail), then the trap's teardown — describe,
+  # the ssm stop-cloudflared send, and the ec2 STOP. Remove the trap and the stop (and its teardown
+  # calls) vanish from the sequence, so seq_is reds.
+  mkdir -p "$BATS_TEST_TMPDIR/bk"
   : > "$BATS_TEST_TMPDIR/src/f"
   ts=2026-01-01_00-00-00; : > "$BATS_TEST_TMPDIR/bk/wine-diary_$ts.trig"; : > "$BATS_TEST_TMPDIR/bk/wine-diary-bytes_$ts.tar.gz"
-  calls="$BATS_TEST_TMPDIR/aws-calls"
-  cat > "$BATS_TEST_TMPDIR/bin/aws" <<STUB
-#!/usr/bin/env bash
-echo "\$1 \$2" >> "$calls"
-case "\$1 \$2" in
-  "ec2 describe-instances") echo i-testbox ;;
-  "ec2 start-instances") exit 1 ;;   # FAIL right after the trap is armed -> box-image must stop the box
-  "ssm describe-instance-information") echo Online ;;
-  "ssm send-command") echo cid ;;
-  "ssm get-command-invocation") echo Success ;;
-  *) echo None ;;
-esac
-STUB
-  chmod +x "$BATS_TEST_TMPDIR/bin/aws"
-  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" WD_BACKUP_DIR="$BATS_TEST_TMPDIR/bk" WD_SRC_HASH=deadbeef bash "$BOXIMG" provision-and-bake
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_START_FAIL=1 \
+    WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" WD_BACKUP_DIR="$BATS_TEST_TMPDIR/bk" WD_SRC_HASH=deadbeef bash "$BOXIMG" provision-and-bake
   [ "$status" -ne 0 ] || { echo "box-image PASSED despite the start failure: $output"; return 1; }
-  # non-vacuous: the box must actually have reached start-instances (trap armed) before failing...
-  grep -q 'ec2 start-instances' "$calls" || { echo "box-image never reached start-instances — test is vacuous:"; cat "$calls" 2>/dev/null; return 1; }
-  # ...and the trap must then have STOPPED it.
-  grep -q 'ec2 stop-instances' "$calls" || { echo "box-image did NOT stop the box on failure (the trap did not fire):"; cat "$calls" 2>/dev/null; return 1; }
+  grep -q '^ec2:start-instances$' "$CALLS" || { echo "box-image never reached start-instances — test is vacuous:"; cat "$CALLS" 2>/dev/null; return 1; }
+  grep -q '^ec2:stop-instances$' "$CALLS" || { echo "box-image did NOT stop the box on failure (the trap did not fire):"; cat "$CALLS" 2>/dev/null; return 1; }
+  # and stop must come strictly AFTER start (the trap fired on the start failure, not before)
+  local s_start s_stop
+  s_start=$(grep -n '^ec2:start-instances$' "$CALLS" | head -1 | cut -d: -f1)
+  s_stop=$(grep -n '^ec2:stop-instances$' "$CALLS" | tail -1 | cut -d: -f1)
+  [ "$s_stop" -gt "$s_start" ] || { echo "stop did not follow start:"; cat "$CALLS"; return 1; }
+}
+
+@test "the canonical aws stub FAILS LOUD on an unexpected call (the loud-fail default is exercised, its mutant killed)" {
+  # Without this, the stubs `*)` exit 1 is never reached by any box-deploy/box-image path, so a mutant
+  # flipping it to exit 0 (silent pass) would survive every other test (gate-quality #5125 run 16). Here
+  # the default IS exercised: a verb no script uses must exit non-zero, say so, and be logged UNEXPECTED.
+  run env WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" "$BATS_TEST_TMPDIR/bin/aws" ec2 terminate-instances --instance-ids i-x
+  [ "$status" -ne 0 ] || { echo "the stub returned 0 for an unexpected call — the loud-fail is hollow: $output"; return 1; }
+  [[ "$output" == *"unexpected aws call"* ]] || { echo "the stub did not announce the unexpected call: $output"; return 1; }
+  seq_is "UNEXPECTED:ec2 terminate-instances"
 }
