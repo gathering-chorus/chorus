@@ -151,6 +151,7 @@ teardown() {
   # arm teardown() to stop the box after this test (pass OR fail). NOT an in-test `trap ... EXIT`: that
   # clobbers bats' result recording and ate the live arm's output on failure (run 10, #5125).
   touch "$BOX_STARTED_MARK"
+  t_start=$(date +%s)   # AC3: measure start-to-ready (box start -> diary serving + sign-in) for the <300s assert
   aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || true
   aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
   online=""; for _ in $(seq 1 60); do [ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$iid" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null)" = Online ] && { online=1; break; }; sleep 5; done
@@ -187,6 +188,13 @@ teardown() {
   # sign-in: OIDC discovery must be 200 through the public path (worker -> CSS). On a miss, dump CSS's log.
   oc=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$OIDC")
   if [ "$oc" = "200" ]; then echo "ok  sign-in OIDC 200"; else echo "FAIL sign-in OIDC via the public path: $oc"; dump_css; fail=1; fi
+
+  # AC3 start-to-ready UNDER 5 MINUTES (speed is the point of this card): elapsed from box start to the
+  # diary serving + sign-in reachable must be < 300s. With no on-box compile this holds (run 12: 291s);
+  # a regression that put the compile back on the start path would blow past 300s and RED here.
+  elapsed=$(( $(date +%s) - t_start ))
+  [ "$elapsed" -lt 300 ] && echo "ok  start-to-ready ${elapsed}s < 300s (no on-box compile)" \
+    || { echo "FAIL start-to-ready ${elapsed}s >= 300s — AC3 under-5-min violated"; fail=1; }
 
   # mirror Library: account/register/reset must 404 even box-up (the 3 http_status:404 ingress rows)
   for p in "id/.account/account/" "id/.account/login/password/register/" "id/.account/login/password/forgot/"; do

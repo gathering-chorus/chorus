@@ -50,3 +50,46 @@ setup() {
   grep -q 'is_bake' "$BOXDEPLOY" || { echo "no bake-mode guard"; return 1; }
   grep -q 'skipping data load' "$BOXDEPLOY" || { echo "bake mode does not skip the data load"; return 1; }
 }
+
+@test "AC3 NEGATIVE PROOF: box-deploy in the START path (full mode) REFUSES on a cache miss, never compiles" {
+  # kills the is_bake(){ true; } mutant: full mode + cache miss must hit the REFUSE exit, not the compile.
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat > "$BATS_TEST_TMPDIR/bin/aws" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "ssm send-command") echo cid-test ;;
+  "ssm get-command-invocation") case "$*" in *Status*) echo Success ;; *) echo "" ;; esac ;;
+  "s3api head-object") exit 1 ;;   # the prebuilt binary is NOT cached -> a miss
+  *) echo None ;;
+esac
+STUB
+  printf '#!/usr/bin/env bash\necho "cargo $*" >> "%s/cargo-ran"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cargo"
+  chmod +x "$BATS_TEST_TMPDIR/bin/aws" "$BATS_TEST_TMPDIR/bin/cargo"
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=full bash "$BOXDEPLOY" i-testbox
+  [ "$status" -ne 0 ] || { echo "box-deploy PASSED a full-mode cache miss — the start path must REFUSE: $output"; return 1; }
+  [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: box-deploy compiled in the start path (is_bake mutant would survive)"; return 1; }
+}
+
+@test "AC3 NEGATIVE PROOF: box-image STOPS the box when a step fails (the sole stop path fires)" {
+  # kills a removed/no-op `trap stop_box EXIT` mutant: a failure after the box starts must still stop it.
+  mkdir -p "$BATS_TEST_TMPDIR/bin" "$BATS_TEST_TMPDIR/src" "$BATS_TEST_TMPDIR/bk"
+  : > "$BATS_TEST_TMPDIR/src/f"
+  ts=2026-01-01_00-00-00; : > "$BATS_TEST_TMPDIR/bk/wine-diary_$ts.trig"; : > "$BATS_TEST_TMPDIR/bk/wine-diary-bytes_$ts.tar.gz"
+  calls="$BATS_TEST_TMPDIR/aws-calls"
+  cat > "$BATS_TEST_TMPDIR/bin/aws" <<STUB
+#!/usr/bin/env bash
+echo "\$*" >> "$calls"
+case "\$1 \$2" in
+  "ec2 describe-instances") echo i-testbox ;;
+  "ec2 start-instances") exit 1 ;;   # FAIL right after the trap is armed -> box-image must stop the box
+  "ssm describe-instance-information") echo Online ;;
+  "ssm send-command") echo cid ;;
+  "ssm get-command-invocation") echo Success ;;
+  *) echo None ;;
+esac
+STUB
+  chmod +x "$BATS_TEST_TMPDIR/bin/aws"
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" WD_BACKUP_DIR="$BATS_TEST_TMPDIR/bk" WD_SRC_HASH=deadbeef bash "$BOXIMG" provision-and-bake
+  [ "$status" -ne 0 ] || { echo "box-image PASSED despite the start failure: $output"; return 1; }
+  grep -q 'ec2 stop-instances' "$calls" || { echo "box-image did NOT stop the box on failure (the trap did not fire):"; cat "$calls" 2>/dev/null; return 1; }
+}

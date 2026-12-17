@@ -33,8 +33,11 @@ ssm_run "ensure build toolchain" 'command -v cargo >/dev/null || (sudo dnf -y in
 #    timeout. image.sh hash is the same key the AMI is tagged with, so build + image agree on "source".)
 : "${WD_SRC_KEY:?set WD_SRC_KEY to the s3 key of the uploaded source tarball (pipeline builds it)}"
 ssm_run "fetch source" "set -e; aws s3 cp s3://$BUCKET/$WD_SRC_KEY /tmp/src.tgz --region $AWS_REGION; rm -rf /opt/wine-diary; sudo mkdir -p /opt/wine-diary; sudo chown ec2-user /opt/wine-diary; tar xzf /tmp/src.tgz -C /opt/wine-diary; sed -i 's#\.\./\.\./\.\./chorus/platform/services/chorus-oidc#/opt/wine-diary/_vendor/chorus/platform/services/chorus-oidc#' /opt/wine-diary/api/Cargo.toml; ls /opt/wine-diary /opt/wine-diary/_vendor/chorus/platform/services /opt/wine-diary/_vendor/chorus/platform/api/src/sparql" || exit 1
-sha=$(bash "$(dirname "$0")/aws-wine-diary-image.sh" hash 2>/dev/null)
-binkey="bin/wine-diary-api-${sha:-unknown}"
+# FAIL LOUD on a hash failure (gate-quality #5125): swallowing it left sha empty, binkey became
+# bin/wine-diary-api-unknown, and a broken source tree misreported as a cache miss. No silent fallback.
+sha=$(bash "$(dirname "$0")/aws-wine-diary-image.sh" hash) || { echo "box-deploy: could not compute the source content hash (image.sh hash failed)" >&2; exit 1; }
+[ -n "$sha" ] || { echo "box-deploy: empty source content hash — refusing (no bin/wine-diary-api-unknown)" >&2; exit 1; }
+binkey="bin/wine-diary-api-$sha"
 if [ -n "$sha" ] && aws s3api head-object --bucket "$BUCKET" --key "$binkey" >/dev/null 2>&1; then
   note "cached binary $binkey — skipping build (install only)"
   ssm_run "install cached binary" "aws s3 cp s3://$BUCKET/$binkey /opt/wine-diary/wine-diary-api --region $AWS_REGION; chmod +x /opt/wine-diary/wine-diary-api" || exit 1
@@ -42,7 +45,9 @@ elif is_bake; then
   # the ONLY place the ~40-min compile runs — bake mode, in the wine-diary-box-image DAG, outside the
   # cicd per-unit cap. It caches the binary to S3 under the content-hash key for every later start.
   ssm_run "cargo build --release -j1" 'cd /opt/wine-diary/api && CARGO_BUILD_JOBS=1 ~/.cargo/bin/cargo build --release -j1 2>&1 | tail -8; test -f target/release/wine-diary-api && cp target/release/wine-diary-api /opt/wine-diary/wine-diary-api' 480 || exit 1
-  [ -n "$sha" ] && ssm_run "cache binary to S3" "aws s3 cp /opt/wine-diary/wine-diary-api s3://$BUCKET/$binkey --region $AWS_REGION" || true
+  # the S3 binary IS the build artifact (bake mode) — a cache failure means it did not persist, so FAIL
+  # LOUD rather than `|| true`: a silent miss would make the next start REFUSE with no diagnostic.
+  ssm_run "cache binary to S3" "aws s3 cp /opt/wine-diary/wine-diary-api s3://$BUCKET/$binkey --region $AWS_REGION" || { echo "box-deploy: FAILED to cache the built binary to S3 — the artifact did not persist" >&2; exit 1; }
 else
   # live/start path on a cache MISS: REFUSE, never compile (#5125 AC3 — the ~40-min on-box build that
   # timed out #5123 run-16 must never run inside a card's cicd). The DAG builds + caches it first.
