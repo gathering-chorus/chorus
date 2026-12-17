@@ -25,6 +25,9 @@ case "${1:-}" in
       --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null)
     [ -n "$iid" ] && [ "$iid" != None ] || { echo "no wine-diary-test box" >&2; exit 1; }
     # the box is about to run: stop it on ANY exit of this script — the sole stop path (no DAG now).
+    # NEGATIVE PROOF: aws-wine-diary-image.bats "box-image STOPS the box when a step fails" stubs AWS,
+    # fails ec2 start-instances right after this trap arms, and asserts ec2:stop-instances IS logged —
+    # remove/no-op this trap and that test reds (no stop-instances). The suite is NOT AWS-callless.
     trap 'stop_box' EXIT INT TERM
     note "start box $iid"
     aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || { echo "box start failed" >&2; exit 1; }

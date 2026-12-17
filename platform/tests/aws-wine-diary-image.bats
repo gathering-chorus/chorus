@@ -200,3 +200,23 @@ ssm:cache binary to S3"
   [[ "$output" == *"unexpected aws call"* ]] || { echo "the stub did not announce the unexpected call: $output"; return 1; }
   seq_is "UNEXPECTED:ec2 terminate-instances"
 }
+
+@test "AC3 NEGATIVE PROOF: box-deploy START path INSTALLS the cached binary on a HIT (never refuses, never compiles)" {
+  # The hit-side partner of test 5 and the hit-side negative proof for box-deploy.sh:40. The cache
+  # condition `if aws s3api head-object` separates two states: a HIT must INSTALL, a MISS must REFUSE.
+  # Test 5 reds the mutant on the miss side (a miss wrongly installs); THIS reds it on the hit side (a
+  # hit wrongly refuses). Inverting `if` -> `if !` breaks BOTH, so the pair kills the mutant either way.
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=hit \
+    WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=full bash "$BOXDEPLOY" i-testbox
+  [ "$status" -eq 0 ] || { echo "the install path FAILED on a cache hit: $output"; return 1; }
+  [[ "$output" == *"skipping build (install only)"* ]] || { echo "a cache HIT did NOT take the install path: $output"; return 1; }
+  [[ "$output" != *"REFUSE"* ]] || { echo "a cache HIT wrongly REFUSED (box-deploy:40 inverted?): $output"; return 1; }
+  [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: box-deploy compiled on a cache hit"; return 1; }
+  # the S3 probe is immediately followed by the install step, and no REFUSE/compile step appears
+  grep -q '^s3api:head-object$' "$CALLS" || { echo "no S3 probe in the sequence:"; cat "$CALLS"; return 1; }
+  grep -q '^ssm:install cached binary$' "$CALLS" || { echo "no install step after the hit:"; cat "$CALLS"; return 1; }
+  local s_probe s_install
+  s_probe=$(grep -n '^s3api:head-object$' "$CALLS" | head -1 | cut -d: -f1)
+  s_install=$(grep -n '^ssm:install cached binary$' "$CALLS" | head -1 | cut -d: -f1)
+  [ "$s_install" -eq $((s_probe + 1)) ] || { echo "install did not immediately follow the probe:"; cat "$CALLS"; return 1; }
+}
