@@ -4,7 +4,6 @@
 # Covers: platform/scripts/aws-wine-diary-image.sh
 # Covers: platform/scripts/aws-wine-diary-box-image.sh
 # Covers: platform/scripts/aws-wine-diary-box-deploy.sh
-# Covers: platform/pipelines/wine-diary-box-image.yaml
 # #5125 AC3 — the box is BUILT ONCE per source (the S3 binary cache, content-hash keyed); a START never
 # compiles on-box. Hermetic (no AWS):
 #   - image.sh resolve PASSES when the prebuilt binary exists and REFUSES (exit 1, no compile) when it is

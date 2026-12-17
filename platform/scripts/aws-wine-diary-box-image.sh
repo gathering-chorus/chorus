@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # aws-wine-diary-box-image.sh (#5125 AC3) — BUILD ONCE per source: provision the AWS box in BAKE mode so
 # box-deploy compiles the diary and caches the binary to S3 under the DETERMINISTIC content-hash key.
-# This is the ONE place the ~40-min compile runs — OUTSIDE the cicd per-unit cap — in the
-# `wine-diary-box-image` DAG (on-demand + diary-land + nightly). Every later START (the live arm) hits
-# that S3 binary via `image.sh resolve` and never compiles (the #5123 run-16 timeout is gone).
+# This is the ONE place the ~40-min compile runs — OUTSIDE the cicd per-unit cap. It is run OUT-OF-BAND
+# with AWS access (a Jeff touch) until a generated pipeline that triggers it on diary-land + nightly
+# lands (ADR-062: a dagu pipeline must be chorus-make-generated — that is a follow-up on Wren's list).
+# Every later START (the live arm) hits that S3 binary via `image.sh resolve` and never compiles.
 #
 # No AMI / no ec2:CreateImage (Wren 2026-12-17): the artifact is the S3 binary, which the bot role can
 # already write; a bootable AMI recovery-copy is a separate IAM-gated follow-up on Wren's list. The box
-# is ALWAYS stopped on exit (a trap here PLUS the DAG's handlerOn.exit) so a failed build never bills.
+# is ALWAYS stopped on exit by the trap below, so a failed build never leaves it running and billing.
 set -uo pipefail
 export AWS_PROFILE="${AWS_PROFILE:-wine-diary-test}" AWS_REGION="${AWS_REGION:-us-east-1}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -23,7 +24,7 @@ case "${1:-}" in
     iid=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test \
       --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null)
     [ -n "$iid" ] && [ "$iid" != None ] || { echo "no wine-diary-test box" >&2; exit 1; }
-    # the box is about to run: stop it on ANY exit (defense-in-depth; the DAG handlerOn.exit also stops).
+    # the box is about to run: stop it on ANY exit of this script — the sole stop path (no DAG now).
     trap 'stop_box' EXIT INT TERM
     note "start box $iid"
     aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || { echo "box start failed" >&2; exit 1; }
