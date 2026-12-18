@@ -159,6 +159,40 @@ EOF
     trap - EXIT   # success — leave the box UP for Jeff (teardown no longer fires on exit)
     note "public URL: $WD_PUBLIC_BASE (box $iid up; diary :3510 + CSS :13611; cloudflared tunnel from SSM token; the worker route serves the path)"
     ;;
+  serve)
+    # One-command LIVE bring-up for a human to SEE the diary (Jeff, 2026-12-18). Chains the proven steps:
+    # resolve (build-once; AUTO-BAKES on a cache miss) -> upload source+data -> start the box -> box-deploy
+    # FULL (install the cached binary + data + seed, NO compile) -> `up` (re-base to the public path +
+    # tunnel) -> print the sign-in URL and the member password ON THIS TERMINAL ONLY.
+    # INTERACTIVE ONLY, never a pipeline step: it prints a password, so run it from a human shell (as
+    # jeffbridwell) in a terminal that is not captured — never where a log or the spine records stdout.
+    HERE2="$(cd "$(dirname "$0")" && pwd)"
+    member="${2:-aws-probe}"
+    bash "$HERE2/aws-wine-diary-image.sh" resolve >&2 || { echo "serve: resolve/bake failed"; exit 1; }
+    bash "$HERE2/aws-wine-diary-upload-inputs.sh" >&2 || { echo "serve: upload-inputs failed"; exit 1; }
+    iid=$(box_id); [ -n "$iid" ] && [ "$iid" != None ] || { echo "serve: no wine-diary-test box"; exit 1; }
+    aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || true
+    aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
+    ssm_wait_online "$iid" || { echo "serve: SSM agent never came Online on $iid"; exit 1; }
+    WD_SRC_KEY="${WD_SRC_KEY:-src/wine-diary-src.tgz}" WD_DUMP_KEY="${WD_DUMP_KEY:-data/latest.trig}" WD_PHOTOS_KEY="${WD_PHOTOS_KEY:-data/photos.tgz}" \
+      bash "$HERE2/aws-wine-diary-box-deploy.sh" "$iid" >&2 || { echo "serve: box-deploy (install cached binary + data) failed"; exit 1; }
+    "$0" up >&2 || { echo "serve: public bring-up (up) failed"; exit 1; }
+    # member password, SCREEN-ONLY: read the seeded .pw from the box via SSM (CSS_DIR matches
+    # wine-diary-box-mint-by-name.sh; it lives outside css/data, so the re-base wipe never removes it).
+    # Never written to a file here, never echoed to a log.
+    cid=$(aws ssm send-command --instance-ids "$iid" --document-name AWS-RunShellScript \
+      --comment "serve read member pw" \
+      --parameters commands="cat /opt/wine-diary/css/${member}.pw" \
+      --query Command.CommandId --output text 2>/dev/null) || { echo "serve: pw read dispatch failed"; exit 1; }
+    aws ssm wait command-executed --command-id "$cid" --instance-id "$iid" 2>/dev/null || true
+    pw=$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardOutputContent --output text 2>/dev/null)
+    [ -n "$pw" ] && [ "$pw" != None ] || { echo "serve: no password for member '${member}' at /opt/wine-diary/css/${member}.pw"; exit 1; }
+    printf '\n=== WINE DIARY is live — sign in (ON YOUR SCREEN ONLY; nothing is logged) ===\n'
+    printf 'URL:      %s\n' "$WD_PUBLIC_BASE"
+    printf 'Member:   %s\n' "$member"
+    printf 'Password: %s\n' "$pw"
+    printf '===========================================================================\n'
+    ;;
   down) teardown ;;
-  *) echo "usage: $0 <up|down>"; exit 2 ;;
+  *) echo "usage: $0 <up|down|serve [member]>"; exit 2 ;;
 esac
