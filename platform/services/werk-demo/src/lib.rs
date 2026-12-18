@@ -2569,9 +2569,12 @@ fn is_test_path(file: &str) -> bool {
         || file.contains("/tests/") || file.contains("/test/") || file.contains("fixture")
 }
 
-/// #5129 — a documentation path. Pure.
+/// #5129 — a documentation path. `.txt` is NOT one: it is an ambiguous extension (a code fixture
+/// such as the tests' `a.txt`, data, anything), and treating it as docs noted a real finding on
+/// `a.txt` (steps_4502). The doc signals are a markdown file or a docs/designing tree; a genuine
+/// `.txt` doc finding blocks and Jeff overrules, which is safer than over-noting a code file. Pure.
 fn is_doc_path(file: &str) -> bool {
-    file.ends_with(".md") || file.ends_with(".txt") || file.contains("/docs/") || file.contains("/designing/")
+    file.ends_with(".md") || file.contains("/docs/") || file.contains("/designing/")
 }
 
 /// #5129 — which non-blocking category covers this finding, if any; None = it BLOCKS. `prior` is
