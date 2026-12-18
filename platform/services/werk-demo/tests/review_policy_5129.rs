@@ -155,22 +155,20 @@ fn mode_c_a_body_that_literally_starts_with_a_source_label_is_not_forged() {
 
 #[test]
 fn run13_a_finding_mentioning_a_meta_phrase_midtext_keeps_its_source_and_blocks() {
-    // #5129 run 13 — is_meta_body matches ONLY a bare sentinel, and both parse_findings (label-first)
-    // and findings_with_source (source-first) tag the source before meta-detect. A real finding whose
-    // body merely CONTAINS a meta phrase must keep its source and still BLOCK — never a Meta that
-    // never blocks. NEGATIVE PROOF for the is_meta_body tightening (2462) and the ordering guards (2511).
-    // (a) parse_findings on a LABELLED finding whose body contains the strict-marker phrase mid-text:
-    let p = parse_findings("src:code src/x.rs:9 — the review names no fail-items in the spec, a real logic bug");
-    assert_eq!(p.len(), 1);
-    assert_eq!((p[0].kind, p[0].source), (Kind::Fail, Source::Code), "a labelled finding with a meta phrase mid-body stays a Fail: {p:?}");
-    assert_eq!(deterministic_breaks(&p), vec![true], "and it still blocks");
-    // (b) findings_with_source INGEST (no label; the source is the param) of the same shape:
-    let f = findings_with_source(Source::SecurityReview, "src/a.rs:1 — unmeasured risk if the token is reused");
+    // #5129 run 13 — is_meta_body must match ONLY a bare sentinel, and findings_with_source tags the
+    // source before meta-detect. A /security-review finding that merely STARTS with the word
+    // "unmeasured" (no colon — NOT the "unmeasured:" sentinel) was swallowed as Meta by the old path
+    // (is_meta_body ran first and matched starts_with("unmeasured")), losing its source and never
+    // blocking. RED on the old code (Meta/Unknown), GREEN on the fix (a blocking Fail that keeps its
+    // source) — a real negative proof, not one that passes both ways.
+    let f = findings_with_source(Source::SecurityReview, "unmeasured auth path lets the token be reused");
     assert_eq!(f.len(), 1);
-    assert_eq!((f[0].kind, f[0].source), (Kind::Fail, Source::SecurityReview), "a source-bearing finding mentioning 'unmeasured' keeps its source: {f:?}");
+    assert_eq!((f[0].kind, f[0].source), (Kind::Fail, Source::SecurityReview),
+        "a finding starting with 'unmeasured' (no colon) keeps its source and is not Meta: {f:?}");
     assert_eq!(deterministic_breaks(&f), vec![true], "and the security finding still blocks");
-    // CONTROL: a BARE sentinel IS still Meta (the check still catches genuine meta) — proving the
-    // guards distinguish the two states, not a blanket "never Meta".
+    // CONTROL: the real bare sentinel "unmeasured: …" (WITH the colon) is STILL Meta, and "no findings"
+    // too — the check distinguishes the two states, never a blanket "never Meta".
+    assert_eq!(findings_with_source(Source::Code, "unmeasured: too big to read whole: a/x.lock")[0].kind,
+        Kind::Meta, "the bare 'unmeasured:' sentinel is still Meta");
     assert_eq!(findings_with_source(Source::Code, "no findings")[0].kind, Kind::Meta, "bare 'no findings' is Meta");
-    assert_eq!(findings_with_source(Source::Code, "unmeasured: too big to read whole: a/x.lock")[0].kind, Kind::Meta, "bare 'unmeasured:' is Meta");
 }
