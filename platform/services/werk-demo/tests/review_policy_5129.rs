@@ -152,3 +152,25 @@ fn mode_c_a_body_that_literally_starts_with_a_source_label_is_not_forged() {
     assert_eq!(reparsed[0].source, Source::SecurityReview);
     assert_eq!(deterministic_breaks(&reparsed), vec![true], "the real security finding still blocks");
 }
+
+#[test]
+fn run13_a_finding_mentioning_a_meta_phrase_midtext_keeps_its_source_and_blocks() {
+    // #5129 run 13 — is_meta_body matches ONLY a bare sentinel, and both parse_findings (label-first)
+    // and findings_with_source (source-first) tag the source before meta-detect. A real finding whose
+    // body merely CONTAINS a meta phrase must keep its source and still BLOCK — never a Meta that
+    // never blocks. NEGATIVE PROOF for the is_meta_body tightening (2462) and the ordering guards (2511).
+    // (a) parse_findings on a LABELLED finding whose body contains the strict-marker phrase mid-text:
+    let p = parse_findings("src:code src/x.rs:9 — the review names no fail-items in the spec, a real logic bug");
+    assert_eq!(p.len(), 1);
+    assert_eq!((p[0].kind, p[0].source), (Kind::Fail, Source::Code), "a labelled finding with a meta phrase mid-body stays a Fail: {p:?}");
+    assert_eq!(deterministic_breaks(&p), vec![true], "and it still blocks");
+    // (b) findings_with_source INGEST (no label; the source is the param) of the same shape:
+    let f = findings_with_source(Source::SecurityReview, "src/a.rs:1 — unmeasured risk if the token is reused");
+    assert_eq!(f.len(), 1);
+    assert_eq!((f[0].kind, f[0].source), (Kind::Fail, Source::SecurityReview), "a source-bearing finding mentioning 'unmeasured' keeps its source: {f:?}");
+    assert_eq!(deterministic_breaks(&f), vec![true], "and the security finding still blocks");
+    // CONTROL: a BARE sentinel IS still Meta (the check still catches genuine meta) — proving the
+    // guards distinguish the two states, not a blanket "never Meta".
+    assert_eq!(findings_with_source(Source::Code, "no findings")[0].kind, Kind::Meta, "bare 'no findings' is Meta");
+    assert_eq!(findings_with_source(Source::Code, "unmeasured: too big to read whole: a/x.lock")[0].kind, Kind::Meta, "bare 'unmeasured:' is Meta");
+}

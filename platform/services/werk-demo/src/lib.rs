@@ -2458,10 +2458,11 @@ fn unesc_body(s: &str) -> String { s.replace(BAR_ESC, BAR) }
 /// #5129 — a non-finding line: "no findings", an unmeasured marker, or a strict "names no fail-items"
 /// marker. These are Meta — they never block and are never classified. Pure.
 fn is_meta_body(body: &str) -> bool {
-    body.is_empty() || body == "no findings" || body.starts_with("unmeasured")
-        // #5129 run 10 — anchored to the strict marker's exact tail, never a loose `contains`: a real
-        // finding whose text merely mentions "names no fail-items" must not be mis-read as Meta. In
-        // parse_findings this is reached only for an UNLABELLED segment (the label is tried first).
+    // #5129 run 13 — each arm matches ONLY a bare meta sentinel, never a real finding: "unmeasured:"
+    // carries the colon (the combine_verdicts sentinel format) so a finding merely mentioning
+    // "unmeasured" is not caught, and the strict marker is anchored to its exact tail (never a loose
+    // `contains`) so a finding that mentions "names no fail-items" mid-text is not mis-read as Meta.
+    body.is_empty() || body == "no findings" || body.starts_with("unmeasured:")
         || body.ends_with("names no fail-items: every finding fails")
 }
 
@@ -2474,9 +2475,15 @@ pub fn findings_with_source(source: Source, raw: &str) -> Vec<Finding> {
     raw.split(BAR).filter_map(|seg| {
         let seg = seg.trim();
         if seg.is_empty() { return None; }
-        if is_meta_body(seg) { return Some(Finding { source: Source::Unknown, kind: Kind::Meta, body: seg.to_string() }); }
+        // #5129 run 13 — tag the SOURCE first, meta-detect after (the parse_findings ordering class):
+        // a review's own "note:"/Fail segment keeps its known source even if the body text matches a
+        // meta marker, so a real finding is never swallowed as Meta-and-never-block. Only a bare meta
+        // sentinel ("no findings", "unmeasured: …", the strict marker) becomes Meta.
         if let Some(b) = seg.strip_prefix("note: ") {
             return Some(Finding { source, kind: Kind::Note, body: b.trim().to_string() });
+        }
+        if is_meta_body(seg) {
+            return Some(Finding { source: Source::Unknown, kind: Kind::Meta, body: seg.to_string() });
         }
         Some(Finding { source, kind: Kind::Fail, body: seg.to_string() })
     }).collect()
