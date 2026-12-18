@@ -37,6 +37,15 @@ pub fn is_closed_status(status: &str) -> bool {
     matches!(status, "Done" | "Won't Do")
 }
 
+/// #5129 run 8 — run_gone's pure verdict: a run is gone iff dagu + its config are WORKING (the
+/// run-INDEPENDENT dag query succeeded) AND dagu AFFIRMED this run is absent (its run-id query failed
+/// with "not found"). A down/misconfigured dagu (dag query fails) is never "gone", and a transient
+/// run-id failure that is NOT "not found" is never "gone" — neither can false-drop a real go. Pure
+/// and tested; inverting the dag-up condition goes red on the down-dagu case.
+pub fn run_gone_verdict(dag_query_ok: bool, run_not_found: bool) -> bool {
+    dag_query_ok && run_not_found
+}
+
 /// A challenge is good for this long after the page asked for it.
 pub const CHALLENGE_TTL_SECS: u64 = 600;
 /// A registration link is good for this long after it was made.

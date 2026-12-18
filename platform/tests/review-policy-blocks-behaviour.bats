@@ -11,5 +11,5 @@ WD="$ROOT/platform/services/werk-demo"
 @test "#5129 AC2: a behaviour finding and a named mutant both block (negative proof)" {
   run env CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$WD/target/$(id -un)" nice cargo test -q --manifest-path "$WD/Cargo.toml" --test review_policy_5129 ac2
   [ "$status" -eq 0 ] || { echo "$output" | tail -20; return 1; }
-  [[ "$output" == *"2 passed"* ]] || { echo "$output" | tail -5; return 1; }
+  [[ "$output" == *"ok. 2 passed"* ]] || { echo "$output" | tail -5; return 1; }
 }

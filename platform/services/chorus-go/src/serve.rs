@@ -351,9 +351,18 @@ fn run_gone(run: &str) -> bool {
     let dagu = env_or("CHORUS_GO_DAGU", "/opt/homebrew/bin/dagu");
     let cfg = format!("{}/platform/config/dagu.yaml", chorus_home());
     let (dag, id) = go_run(run);
-    let ran_ok = |args: &[&str]| Command::new(&dagu).args(["--config", &cfg]).args(args)
-        .env_remove("CHORUS_ROLE").env_remove("ROLE").output().map(|o| o.status.success()).unwrap_or(false);
-    ran_ok(&["status", dag]) && !ran_ok(&["status", dag, "--run-id", &id])
+    let run_dagu = |args: &[&str]| Command::new(&dagu).args(["--config", &cfg]).args(args)
+        .env_remove("CHORUS_ROLE").env_remove("ROLE").output();
+    // control: dagu + config are working (run-independent)
+    let dag_ok = run_dagu(&["status", dag]).map(|o| o.status.success()).unwrap_or(false);
+    // this run: gone only if dagu AFFIRMS "not found" — a transient non-zero exit is NOT "gone"
+    let run_not_found = match run_dagu(&["status", dag, "--run-id", &id]) {
+        Ok(o) => !o.status.success()
+            && format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+                .to_lowercase().contains("not found"),
+        Err(_) => false,
+    };
+    run_gone_verdict(dag_ok, run_not_found)
 }
 
 /// #4771 AC2 — a stale go is refused before Jeff signs and before any decision

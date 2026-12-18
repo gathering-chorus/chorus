@@ -8,7 +8,7 @@
 //! 219 go rows and Loki shows go/approval-decision rows for long-closed cards, most of them
 //! lingering. `offered` already drops superseded/answered gos; `drop_stale_gos` drops the ones
 //! nothing points at. The two facts (is_done, run_gone) are injected so the filter is proven alone.
-use chorus_go::drop_stale_gos;
+use chorus_go::{drop_stale_gos, is_closed_status, run_gone_verdict};
 use serde_json::{json, Value};
 
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -40,4 +40,24 @@ fn negative_proof_a_live_go_is_never_dropped() {
     let rows = vec![go_row(1, "a"), go_row(2, "b")];
     let out = drop_stale_gos(rows, |_| false, |_| false);
     assert_eq!(out.len(), 2, "nothing dropped when the card is live and the run is present");
+}
+
+#[test]
+fn closed_card_statuses_are_done_and_wont_do() {
+    // #5129 — the closed-column set card_is_done clears a stale go on (AC4). Pure.
+    assert!(is_closed_status("Done"));
+    assert!(is_closed_status("Won't Do"));
+    assert!(!is_closed_status("WIP"));
+    assert!(!is_closed_status("Next"));
+}
+
+#[test]
+fn run_gone_verdict_is_gone_only_when_dagu_is_up_and_the_run_is_absent() {
+    // #5129 run 8 — gone iff dagu+config work (the dag query ok) AND dagu affirmed the run not-found.
+    assert!(run_gone_verdict(true, true), "dagu up + run not-found → gone");
+    // MUTANT-KILLING: inverting the dag-up condition makes a DOWN dagu report gone (a false-drop).
+    assert!(!run_gone_verdict(false, true), "dagu DOWN → never gone");
+    // a transient run-id failure that is NOT a confirmed not-found → not gone (no false-drop).
+    assert!(!run_gone_verdict(true, false), "run-id query not a confirmed not-found → not gone");
+    assert!(!run_gone_verdict(false, false), "dagu down and no not-found → not gone");
 }

@@ -2596,19 +2596,30 @@ pub fn note_category(finding: &str) -> Option<&'static str> {
 /// Computed with no model, so identical input always classifies the same way. A /security-review or
 /// semgrep finding is NEVER a note — it always blocks (Wren 2026-12-17: a note category must not
 /// silently downgrade a real security finding). Pure over the recorded findings string.
+/// #5129 run 8 — the review label at the START of a finding segment (after an optional
+/// "[part N/M verdict] " wrapper), or None. Matching only at the start means a finding whose TEXT
+/// merely mentions a label (a /code-review finding ABOUT "gate-code:", say) does not flip the
+/// security exemption for itself and the findings after it.
+fn review_label(seg: &str) -> Option<&'static str> {
+    let s = seg.trim_start();
+    let s = s.strip_prefix('[').and_then(|r| r.split_once("] ")).map(|(_, r)| r).unwrap_or(s);
+    ["/security-review:", "semgrep:", "/code-review:", "gate-code:", "gate-arch:", "gate-quality:",
+     "dependency-cruiser:", "ac-checks:"].into_iter().find(|l| s.starts_with(l))
+}
+
 pub fn deterministic_breaks(findings: &str) -> Vec<bool> {
-    // A review's findings are contiguous in the combined string, and only the FIRST carries its label
-    // ("/security-review: …", "semgrep: …", a gate/review label); later findings of the same review
-    // are unlabelled and inherit it. Track the current review so EVERY /security-review and semgrep
-    // finding is exempted (always blocks, never a note), not only the labelled first one (run 7).
+    // A review's findings are contiguous in the combined string, and only the FIRST carries its label;
+    // later findings of the same review are unlabelled and inherit it. Track the current review by the
+    // label at the SEGMENT START (never text that merely mentions one — run 8), so EVERY
+    // /security-review and semgrep finding is exempted (always blocks, never a note), not only the
+    // labelled first one (run 7).
     let mut exempt = false;
     let mut out = Vec::new();
     for seg in findings.split(" | ") {
-        if seg.contains("/security-review:") || seg.contains("semgrep:") {
-            exempt = true;
-        } else if seg.contains("/code-review:") || seg.contains("gate-code:") || seg.contains("gate-arch:")
-            || seg.contains("gate-quality:") || seg.contains("dependency-cruiser:") || seg.contains("ac-checks:") {
-            exempt = false;
+        match review_label(seg) {
+            Some("/security-review:") | Some("semgrep:") => exempt = true,
+            Some(_) => exempt = false,
+            None => {}
         }
         if let Some(clean) = fail_segment(seg) {
             out.push(if exempt { true } else { note_category(&clean).is_none() });

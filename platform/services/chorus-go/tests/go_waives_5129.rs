@@ -7,7 +7,7 @@
 //! `round` is already bound to the land HEAD, so it cannot replay onto a different HEAD. A role
 //! may surface the request (pre-fill waives); only Jeff's signature over the go applies it. Here
 //! we pin the pure parse+guard: a waiver may name only a real review gate.
-use chorus_go::{go_action, is_closed_status};
+use chorus_go::go_action;
 
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567"; // 40 hex
 
@@ -51,13 +51,4 @@ fn a_gate_waived_twice_is_refused() {
     // #5129 run 7 — the waives list is bounded: a gate may appear at most once.
     let a = format!(r#"{{"card":5129,"run":"r1","round":"{HEAD}","waives":["code","code"]}}"#);
     assert!(go_action(&a).unwrap_err().contains("waived twice"), "a duplicate waive is refused");
-}
-
-#[test]
-fn closed_card_statuses_are_done_and_wont_do() {
-    // #5129 run 7 — the closed-column set that clears a stale go (card_is_done reads this). Pure.
-    assert!(is_closed_status("Done"));
-    assert!(is_closed_status("Won't Do"));
-    assert!(!is_closed_status("WIP"));
-    assert!(!is_closed_status("Next"));
 }
