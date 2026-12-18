@@ -145,6 +145,8 @@ pub fn handle(store: &Store, mut s: TcpStream) -> Result<(), String> {
         // #4505: Jeff's one list of asks, decided by his passkey like a go.
         ("GET", "/go/api/approvals") => pending_approvals().map(offered).and_then(|mut rows| {
             rows.extend(signed_not_sent()?);
+            // #5129 AC4 — a go ask whose card is Done or whose dagu run is gone leaves the list (#4977).
+            let rows = drop_stale_gos(rows, card_is_done, run_gone);
             Ok(json!({"ok": true, "approvals": rows}))
         }),
         ("POST", "/go/api/approvals/challenge") => approval_challenge_for(store, &field(&json_body(), "row")),
@@ -325,12 +327,57 @@ fn offered(rows: Vec<Value>) -> Vec<Value> {
     }).collect()
 }
 
+/// #5129 AC4 — the card is in a CLOSED column (it will never land, so a lingering go for it is
+/// stale): "Done" or "Won't Do" (run 6). The #4977 case is a go for a Done card. An unreadable board
+/// is NOT closed (keep the go).
+fn card_is_done(card: u64) -> bool {
+    let cards = env_or("CHORUS_GO_CARDS", &format!("{}/platform/scripts/cards", chorus_home()));
+    match Command::new(&cards).args(["view", &card.to_string(), "--json"])
+        .env_remove("CHORUS_ROLE").env_remove("ROLE").output()
+    {
+        Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout).ok()
+            .and_then(|v| v.get("status").and_then(Value::as_str).map(str::to_string))
+            .as_deref().map(is_closed_status).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// #5129 run 7 — whether the go's cicd run is gone, SOUNDLY: a run is gone only if dagu + its config
+/// are WORKING (a run-INDEPENDENT `dagu status <dag>` query exits 0) AND dagu does not know THIS run
+/// (the run-id query exits non-zero — "dag-run ID not found"). A down or misconfigured dagu fails the
+/// dag query → never "gone", so it cannot false-drop a real go (the run-6 bug). A pruned run fails
+/// only the run-id query → gone. Two cheap status calls, no model.
+fn run_gone(run: &str) -> bool {
+    let dagu = env_or("CHORUS_GO_DAGU", "/opt/homebrew/bin/dagu");
+    let cfg = format!("{}/platform/config/dagu.yaml", chorus_home());
+    let (dag, id) = go_run(run);
+    let run_dagu = |args: &[&str]| Command::new(&dagu).args(["--config", &cfg]).args(args)
+        .env_remove("CHORUS_ROLE").env_remove("ROLE").output();
+    // control: dagu + config are working (run-independent)
+    let dag_ok = run_dagu(&["status", dag]).map(|o| o.status.success()).unwrap_or(false);
+    // this run: gone only if dagu AFFIRMS "not found" — a transient non-zero exit is NOT "gone".
+    // The parse is dagu_run_not_found (pure, tested); here we only feed it dagu's real exit+output.
+    let run_not_found = match run_dagu(&["status", dag, "--run-id", &id]) {
+        Ok(o) => dagu_run_not_found(
+            o.status.success(),
+            &format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
+        ),
+        Err(_) => false,
+    };
+    run_gone_verdict(dag_ok, run_not_found)
+}
+
 /// #4771 AC2 — a stale go is refused before Jeff signs and before any decision
 /// is written or any run answered, pointing to the card's newest open go.
 fn refuse_stale_go(row: &str, action: &str) -> Result<(), String> {
     // #4771 — one go per card: a newer go row of the card supersedes this one even while
     // dagu still has this run waiting (a run that reached its go after the newer run started).
     let (card, mine) = go_action(action).map(|g| (g.card, run_started_ms(&g.run))).unwrap_or((0, None));
+    // #5129 run 6 — a go for a CLOSED card is stale: refuse before Jeff signs, so a direct
+    // challenge/decide on a stale row is stopped, not just hidden from the list.
+    if card != 0 && card_is_done(card) {
+        return Err(format!("#{card} is closed (Done / Won't Do); this go is stale and does not land"));
+    }
     let pending = pending_approvals().unwrap_or_default();
     if let Some(mine) = mine {
         if let Some((_, newer)) = pending.iter()
@@ -461,6 +508,11 @@ fn iso(secs: u64) -> String {
 /// #4642 — what the land asks (`chorus-go check <card> <round>`): Jeff's go for this card at this
 /// round, read from the door's rows and re-verified against his passkey. One go path.
 pub fn land_go(store: &Store, card: u64, round: &str) -> Result<LandGo, String> {
+    // #5129 — land-side gate-verdict enforcement is intentionally NOT added here. The demo is the
+    // enforcement point: a red review aborts its own demo pipeline step, so a red card never reaches
+    // the go. A go-page OVERRULE ({gate, patch_id, findings_digest} authority) is the #5129 reopen,
+    // not this land. land_go re-verifies only that Jeff's passkey signed THIS card's go for THIS round;
+    // it never gated on review verdicts on main, so the AC3 split removed nothing here.
     let Some(pk) = store.passkey()? else { return Ok(LandGo::NoPasskey) };
     let door = door_get("/decisions/approvals")
         .and_then(|a| door_get("/decisions/approvaldecisions").map(|d| (a, d)))

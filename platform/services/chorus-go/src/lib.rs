@@ -27,6 +27,33 @@ pub mod serve;
 
 pub type R<T> = Result<T, String>;
 
+
+/// #5129 run 7 — a card status meaning CLOSED (it will never land, so a lingering go for it is
+/// stale): "Done" or "Won't Do". Pure, so the closed-column set is testable without the board.
+pub fn is_closed_status(status: &str) -> bool {
+    matches!(status, "Done" | "Won't Do")
+}
+
+/// #5129 run 8 — run_gone's pure verdict: a run is gone iff dagu + its config are WORKING (the
+/// run-INDEPENDENT dag query succeeded) AND dagu AFFIRMED this run is absent (its run-id query failed
+/// with "not found"). A down/misconfigured dagu (dag query fails) is never "gone", and a transient
+/// run-id failure that is NOT "not found" is never "gone" — neither can false-drop a real go. Pure
+/// and tested; inverting the dag-up condition goes red on the down-dagu case.
+pub fn run_gone_verdict(dag_query_ok: bool, run_not_found: bool) -> bool {
+    dag_query_ok && run_not_found
+}
+
+/// #5129 run 9 — the pure parse of dagu's run-id status result: this run is "not found" iff the
+/// query exited NON-ZERO (`query_ok` false) AND dagu's combined output AFFIRMS absence (the
+/// "not found" marker, case-insensitive). Extracted from run_gone so the string-parse is unit-tested
+/// against real dagu output text — buried in the shell-out it had no test and the mutant survived
+/// (Wren run 9). Both conjuncts have teeth: a zero exit is never "not found" (a live run), and a
+/// non-zero exit with other text (a transient error) is never "not found" (it cannot false-drop a
+/// real go). Pure.
+pub fn dagu_run_not_found(query_ok: bool, output: &str) -> bool {
+    !query_ok && output.to_lowercase().contains("not found")
+}
+
 /// A challenge is good for this long after the page asked for it.
 pub const CHALLENGE_TTL_SECS: u64 = 600;
 /// A registration link is good for this long after it was made.
@@ -222,6 +249,31 @@ pub fn stale_go_refusal(card: u64, why: &str, newest_row: Option<&str>) -> Strin
         Some(r) => format!("#{card}: {why}: open the newest go ({r})"),
         None => format!("#{card}: {why}: its new run has not reached the go yet; wait for that demo"),
     }
+}
+
+/// #5129 AC4 — a go ask leaves the list when its card is Done (it landed another way) or its
+/// dagu run is gone (the run id no longer exists). `offered` already drops a go whose run was
+/// superseded or has been answered; this drops the ones that LINGER because nothing points at
+/// them any more — the #4977 case, a go ask for a card that is already Done. Pure over the two
+/// facts the server reads: `is_done(card)` and `run_gone(run)`. A row whose action is not a go
+/// (a card or step ask) or not parseable is kept; `run_gone` must say true only when dagu
+/// AFFIRMS the run is gone, never on an unreadable dagu (fail-safe: keep, do not drop a real go).
+pub fn drop_stale_gos(
+    rows: Vec<Value>,
+    is_done: impl Fn(u64) -> bool,
+    run_gone: impl Fn(&str) -> bool,
+) -> Vec<Value> {
+    rows.into_iter()
+        .filter(|r| {
+            if r.get("kind").and_then(Value::as_str) != Some("go") {
+                return true;
+            }
+            match go_action(r.get("action").and_then(Value::as_str).unwrap_or("")) {
+                Ok(g) => !is_done(g.card) && !run_gone(&g.run),
+                Err(_) => true,
+            }
+        })
+        .collect()
 }
 
 /// The go store: the passkey, outstanding challenges, and the signed gos.
@@ -439,8 +491,11 @@ pub struct GoAction {
 pub fn go_action(action: &str) -> R<GoAction> {
     let v: Value = serde_json::from_str(action).map_err(|_| "not a go action: not JSON".to_string())?;
     let o = v.as_object().ok_or("not a go action: not an object")?;
-    if o.len() != 3 {
-        return Err("not a go action: it carries exactly card, run and round".into());
+    // #5129 — a go action is {card, run, round} ONLY. The AC3 overrule's `waives` key was reverted (it
+    // returns on the #5129 reopen); any other key is refused here. No prod go ever carried waives — the
+    // overrule never landed — so there is no pre-revert go row to migrate.
+    if o.keys().any(|k| !matches!(k.as_str(), "card" | "run" | "round")) {
+        return Err("not a go action: it carries card, run and round".into());
     }
     let card = o.get("card").and_then(Value::as_u64).filter(|c| *c > 0).ok_or("not a go action: no card")?;
     let run = o.get("run").and_then(Value::as_str).ok_or("not a go action: no run")?;

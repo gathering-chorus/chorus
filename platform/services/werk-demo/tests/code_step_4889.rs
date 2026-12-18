@@ -28,19 +28,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
-/// a stand-in properties door: every request answers `body`
-fn door(body: &'static str) -> String {
-    use std::io::{Read, Write};
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
-    std::thread::spawn(move || for mut c in l.incoming().flatten() {
-        let mut b = [0u8; 4096];
-        let _ = c.read(&mut b);
-        let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
-    });
-    url
-}
-
 #[test]
 fn the_code_step_runs_code_review_and_security_review_and_fails_on_their_findings() {
     let home = tmp("home");
@@ -73,7 +60,6 @@ echo "$(pwd) | $*" >> "{log}"
 case "$*" in
   *"/code-review"*) if [ -f "{h}/clean" ]; then printf '```json\n[]\n```\n'; else printf 'found 1\n```json\n[{{"file":"a.rs","line":1,"summary":"b is undefined"}}]\n```\n'; fi ;;
   *"security-review skill"*) if [ -f "{h}/garbled" ]; then echo 'all good'; else printf '```json\n[]\n```\n'; fi ;;
-  *"Jeff's rule"*) if [ -f "{h}/breaksnothing" ]; then printf '```json\n[false]\n```\n'; elif [ -f "{h}/breaks" ]; then printf '```json\n[true]\n```\n'; else echo 'no answer'; fi ;;
   *) if [ -f "{h}/gatefinding" ]; then echo '{{"findings":[{{"item":7,"where":"a.rs:1","what":"too complex"}}]}}'; else echo '{{"findings":[]}}'; fi ;;
 esac
 "#, log = log.display(), h = home.display()));
@@ -81,7 +67,7 @@ esac
     // #4921 — the gate runs claude as the card's role account; the stand-in
     // runs here, so the test is that account (no sudo hop)
     std::env::set_var("USER", "chorus-silas");
-    // no properties door until the breaks rounds below: never the live one
+    // pin the properties door to a dead address so no gate reaches a live one
     std::env::set_var("OWL_URL", "http://127.0.0.1:9");
     std::env::remove_var("CHORUS_GATE_PROFILE");
     std::env::set_var("CHORUS_WERK_BASE", &base);
@@ -92,7 +78,7 @@ esac
     // a /code-review finding fails the step, named with file and line
     std::env::set_var("CHORUS_DEMO_ROUND", "r1");
     let red = run_gate_step(4889, "silas", &home, "code").unwrap();
-    assert!(red.message.contains(": fail") && red.message.contains("/code-review: a.rs:1 — b is undefined"), "{}", red.message);
+    assert!(red.message.contains(": fail") && red.message.contains("src:code-review a.rs:1 — b is undefined"), "{}", red.message);
     // B7 (Wren 16:32): a red review fails its step, so nothing after it runs
     assert_eq!(red.exit, 1, "{}", red.message);
     let calls = fs::read_to_string(&log).unwrap();
@@ -125,7 +111,7 @@ esac
     std::env::set_var("CHORUS_DEMO_ROUND", "r3");
     let bad = run_gate_step(4889, "silas", &home, "code").unwrap();
     assert_eq!(bad.exit, 1, "{}", bad.message);
-    assert!(bad.message.contains("/security-review: no findings list"), "{}", bad.message);
+    assert!(bad.message.contains("src:security no findings list"), "{}", bad.message);
 
     // #4889 bootstrap: a skill with no fail-items (main's, before this land) is strict.
     // Item 7 is a note under fail-items 1-2, and a fail when the skill names none.
@@ -143,30 +129,11 @@ esac
     let strict = run_gate_step(4889, "silas", &home, "code").unwrap();
     assert!(strict.message.contains(": fail") && strict.message.contains("names no fail-items: every finding fails"), "{}", strict.message);
 
-    // #4889 (Jeff 16:05) — a red round asks which findings break something Jeff uses, the
-    // list read from the review.breaks.jeff_uses row (a stand-in door). NEGATIVE PROOF
-    // first: with no door answering, no question is asked and the red stands
-    fs::write(home.join("breaksnothing"), "").unwrap();
-    std::env::set_var("OWL_URL", "http://127.0.0.1:9");
-    fs::write(werk.join("a.rs"), "fn a() { e2() }\n").unwrap();
-    git(&werk, &["commit", "-q", "-am", "card 4b"]);
-    std::env::set_var("CHORUS_DEMO_ROUND", "r5b");
-    let no_row = run_gate_step(4889, "silas", &home, "code").unwrap();
-    assert!(no_row.message.contains(": fail"), "{}", no_row.message);
-    std::env::set_var("OWL_URL", door(r#"{"data":[{"propertyKey":"review.breaks.jeff_uses","propertyScope":"global","propertyValue":"his messages"}]}"#));
-    // breaks nothing → the finding is a note on his go page and the gate passes
-    fs::write(werk.join("a.rs"), "fn a() { f() }\n").unwrap();
-    git(&werk, &["commit", "-q", "-am", "card 5"]);
-    std::env::set_var("CHORUS_DEMO_ROUND", "r6");
-    let shipped = run_gate_step(4889, "silas", &home, "code").unwrap();
-    assert!(shipped.message.contains(": pass") && shipped.message.contains("note: a.rs:1 — item 7"), "{}", shipped.message);
-    assert_eq!(shipped.exit, 0, "notes only goes on to the go page");
-    // NEGATIVE PROOF: a finding that breaks something Jeff uses still blocks
-    fs::remove_file(home.join("breaksnothing")).unwrap();
-    fs::write(home.join("breaks"), "").unwrap();
-    fs::write(werk.join("a.rs"), "fn a() { g() }\n").unwrap();
-    git(&werk, &["commit", "-q", "-am", "card 6"]);
-    std::env::set_var("CHORUS_DEMO_ROUND", "r7");
-    let blocked = run_gate_step(4889, "silas", &home, "code").unwrap();
-    assert!(blocked.message.contains(": fail") && !blocked.message.contains("note: a.rs:1 — item 7"), "{}", blocked.message);
+    // #5129 — the per-round breaks-question (classify_breaks + the review.breaks.jeff_uses door,
+    // the model answering [false]→note / [true]→block) is REMOVED. Whether a red review finding is
+    // a note or a block is now a pure deterministic function (note_category): "too complex" is no
+    // non-blocking category, so it BLOCKS, and a reviewer can no longer flip a line note→block run
+    // to run (the #5125 doom-loop). That behaviour, including a note category passing and a
+    // behaviour/mutant finding blocking, is proven in tests/review_policy_5129.rs. r1 above already
+    // shows a red review fails the step; r4/r5 show a fail-items note vs a strict fail.
 }

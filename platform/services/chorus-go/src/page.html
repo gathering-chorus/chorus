@@ -77,7 +77,10 @@ async function approvalsPage() {
     const act = document.createElement("div"); act.className = "meta"; act.textContent = a.action;
     if (a.kind === "go") {
       // #4771: say which run and round in words, not the raw action JSON
-      try { const g = JSON.parse(a.action); act.textContent = `run ${String(g.run).slice(0, 8)} · round ${String(g.round).slice(0, 9)}`; } catch (e) {}
+      try {
+        const g = JSON.parse(a.action);
+        act.textContent = `run ${String(g.run).slice(0, 8)} · round ${String(g.round).slice(0, 9)}`;
+      } catch (e) {}
     }
     const row = document.createElement("div"); row.className = "row";
     const yes = document.createElement("button"); yes.className = "go"; yes.textContent = "Approve";

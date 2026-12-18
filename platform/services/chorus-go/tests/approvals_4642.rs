@@ -105,6 +105,18 @@ fn negative_proof_go_and_card_actions_never_cross_replay() {
 }
 
 #[test]
+fn run17_a_go_carrying_the_reverted_waives_key_is_rejected() {
+    // #5129 — the AC3 overrule's `waives` key was reverted; go_action accepts {card,run,round} ONLY.
+    // Negative proof (#3734) that ISOLATES the key check from the round check: a go with a VALID round
+    // but an extra `waives` key is refused. (The cross-replay case above pairs an extra key with a bad
+    // round, so it never proves the key path on its own.)
+    assert!(go_action(&format!(r#"{{"card":4642,"run":"r1","round":"{HEAD}","waives":["code"]}}"#))
+        .unwrap_err().contains("not a go action"), "a go carrying the reverted waives key is rejected");
+    assert_eq!(go_action(&format!(r#"{{"card":4642,"run":"r1","round":"{HEAD}"}}"#)).unwrap().card, 4642,
+        "the valid card/run/round shape still parses");
+}
+
+#[test]
 fn negative_proof_the_land_refuses_a_go_row_its_signature_does_not_back() {
     let (store, mut phone) = registered("go-land");
     let r = go_row(&go_json(4642, HEAD), Some(HEAD));
