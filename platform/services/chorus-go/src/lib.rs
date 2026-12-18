@@ -432,16 +432,14 @@ pub fn review_clearance(verdicts: &[Verdict], gates: &[&str], waives: &std::coll
     if blocks.is_empty() { Ok(()) } else { Err(format!("review not clear: {}", blocks.join("; "))) }
 }
 
-/// #5129 S3 — the land's review step over the fixed verdict store. With Jeff's verified go: the
-/// verdicts its signed run stored, waived only by the waives inside that signed action. With no
-/// passkey (`go` None): the verdicts at this patch, and NO waiver at all, so a red, missing or
-/// unmeasured review blocks (Silas 12-18, hole #1). A go replayed onto another run finds none of
-/// that run's verdicts and blocks.
+/// #5129 S3 — the land's review step over the fixed verdict store: the verdicts at the patch being
+/// merged (werk-merge's patch_id of HEAD), waived only by the waives inside Jeff's verified go. With
+/// no passkey (`go` None) there is NO waiver at all, so a red, missing or unmeasured review blocks
+/// (Silas 12-18, hole #1). A waiver signed over another patch's findings digests other bytes and
+/// blocks. Keyed by patch, not run: a rerun skips gates already passed at the patch (run 3 review).
 pub fn land_reviews(verdicts: &Store, card: u64, patch: &str, go: Option<&GoAction>) -> R<()> {
-    match go {
-        Some(g) => review_clearance(&verdicts.verdicts_for_run(card, &g.run), &REVIEW_GATES, &g.waives, patch),
-        None => review_clearance(&verdicts.verdicts(card, patch), &REVIEW_GATES, &Default::default(), patch),
-    }
+    let none = std::collections::BTreeMap::new();
+    review_clearance(&verdicts.verdicts(card, patch), &REVIEW_GATES, go.map(|g| &g.waives).unwrap_or(&none), patch)
 }
 
 /// #5129 S2 — what the go page shows Jeff before he signs, and whether it may be signed at all.
@@ -471,56 +469,42 @@ pub fn shown_digest(reds: &[Value]) -> String {
     findings_digest(&refs)
 }
 
-/// The file a verdict lives in: `<card>-<patch_id>-<gate>.json`. Anything outside [A-Za-z0-9_] in
-/// the patch or gate becomes `_`, so no name can step out of `verdicts/`. Pure.
+/// The file a verdict lives in: `<card>-<patch_id>-<gate>.json` — the ONE name rule, werk-demo's
+/// writer's (shared/verdict_store.rs), so the two sides cannot drift. Pure.
 pub fn verdict_file_name(card: u64, patch_id: &str, gate: &str) -> String {
-    format!("{}{}.json", verdict_prefix(card, patch_id), file_safe(gate))
-}
-
-fn file_safe(s: &str) -> String {
-    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
-}
-
-fn verdict_prefix(card: u64, patch_id: &str) -> String {
-    format!("{card}-{}-", file_safe(patch_id))
+    verdict_store::verdict_store_name(card, patch_id, gate)
 }
 
 impl Store {
-    /// #5129 S1 — every gate verdict recorded for this card at this patch. A file counts only when
-    /// its body agrees with its slot (same patch_id, gate named in the file name), so a file copied
-    /// or renamed from another patch never stands in for this one.
-    pub fn verdicts(&self, card: u64, patch_id: &str) -> Vec<Verdict> {
-        let prefix = verdict_prefix(card, patch_id);
-        let Ok(rd) = fs::read_dir(self.dir.join("verdicts")) else { return Vec::new() };
-        let mut out = Vec::new();
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if !name.starts_with(&prefix) || !name.ends_with(".json") { continue; }
-            let Some(v) = read_json(&e.path()) else { continue };
-            let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-            let vd = Verdict { gate: s("gate"), result: s("result"), findings: s("findings"), patch_id: s("patch_id"), run_id: s("run_id") };
-            if vd.patch_id != patch_id || name != verdict_file_name(card, patch_id, &vd.gate) { continue; }
-            out.push(vd);
-        }
-        out
-    }
-
-    /// #5129 S3 — every gate verdict for this card written by this run (the run Jeff's go signed).
-    /// The file must agree with its slot (name rebuilt from the body), so a renamed file never counts.
-    pub fn verdicts_for_run(&self, card: u64, run: &str) -> Vec<Verdict> {
+    /// Every stored verdict for this card whose body agrees with its file name (a file copied or
+    /// renamed into another slot never counts).
+    fn card_verdicts(&self, card: u64) -> Vec<Verdict> {
         let prefix = format!("{card}-");
         let Ok(rd) = fs::read_dir(self.dir.join("verdicts")) else { return Vec::new() };
-        let mut out = Vec::new();
-        for e in rd.flatten() {
+        rd.flatten().filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
-            if !name.starts_with(&prefix) || !name.ends_with(".json") { continue; }
-            let Some(v) = read_json(&e.path()) else { continue };
+            if !name.starts_with(&prefix) || !name.ends_with(".json") { return None; }
+            let v = read_json(&e.path())?;
             let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
             let vd = Verdict { gate: s("gate"), result: s("result"), findings: s("findings"), patch_id: s("patch_id"), run_id: s("run_id") };
-            if run.is_empty() || vd.run_id != run || name != verdict_file_name(card, &vd.patch_id, &vd.gate) { continue; }
-            out.push(vd);
+            (name == verdict_file_name(card, &vd.patch_id, &vd.gate)).then_some(vd)
+        }).collect()
+    }
+
+    /// #5129 S1 — every gate verdict recorded for this card at this patch.
+    pub fn verdicts(&self, card: u64, patch_id: &str) -> Vec<Verdict> {
+        self.card_verdicts(card).into_iter().filter(|v| !patch_id.is_empty() && v.patch_id == patch_id).collect()
+    }
+
+    /// #5129 S2 — the verdicts a go's run reviewed, for the go page: the patch this run stored a
+    /// verdict at, then every verdict at that patch. A rerun skips a gate that already passed at the
+    /// patch, so the set is keyed by patch, never by run (code review, run 3).
+    pub fn verdicts_for_run(&self, card: u64, run: &str) -> Vec<Verdict> {
+        let all = self.card_verdicts(card);
+        match all.iter().find(|v| !run.is_empty() && v.run_id == run) {
+            Some(v) => { let p = v.patch_id.clone(); all.into_iter().filter(|x| x.patch_id == p).collect() }
+            None => Vec::new(),
         }
-        out
     }
 }
 

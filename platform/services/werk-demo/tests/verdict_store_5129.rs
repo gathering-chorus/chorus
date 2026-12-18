@@ -63,10 +63,12 @@ fn the_store_location_ignores_env_a_role_could_set() {
     // NEGATIVE PROOF (Silas 16:02): CHORUS_GO_DIR or HOME pointed at a dir the role wrote must not
     // move the store. The answer comes from the directory service for the effective account.
     let honest = fixed_go_store_dir().unwrap();
+    let home = std::env::var_os("HOME");
     std::env::set_var("CHORUS_GO_DIR", "/tmp/forged-go");
     std::env::set_var("HOME", "/tmp/forged-home");
     let after = fixed_go_store_dir().unwrap();
     std::env::remove_var("CHORUS_GO_DIR");
+    match home { Some(h) => std::env::set_var("HOME", h), None => std::env::remove_var("HOME") }
     assert_eq!(after, honest);
     assert!(!after.starts_with("/tmp/forged-go") && !after.starts_with("/tmp/forged-home"), "{after:?}");
     assert!(after.ends_with(".chorus/go") && after.is_absolute(), "{after:?}");

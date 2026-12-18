@@ -513,15 +513,18 @@ fn a_red_review_is_shown_on_the_go_and_signs_only_as_shown_5129() {
     assert!(row.get("blocked").is_none(), "{row}");
     let shown = row["shown"].as_str().unwrap().to_string();
     assert!(!shown.is_empty());
-    // NEGATIVE PROOF: nothing echoed, or a stale view, opens no challenge
+    // NEGATIVE PROOF: nothing echoed (a stale view) mints no approve challenge; decline stays open
     let (c, b) = http(&srv.addr, "POST", "/go/api/approvals/challenge", &json!({"row": "approval-go-4771-new"}).to_string());
-    assert_eq!(c, 403, "{b}");
-    assert!(b["text"].as_str().unwrap().contains("changed since this page showed them"), "{b}");
+    assert_eq!(c, 200, "{b}");
+    assert!(b.get("challengeApprove").is_none() && b["challengeDecline"].is_string(), "{b}");
+    assert!(b["approveBlocked"].as_str().unwrap().contains("changed since this page showed them"), "{b}");
     let (c, b) = http(&srv.addr, "POST", "/go/api/approvals/challenge", &json!({"row": "approval-go-4771-new", "shown": shown}).to_string());
     assert_eq!(c, 200, "signs exactly what was shown: {b}");
-    // NEGATIVE PROOF: the stored finding changes after the page showed it
+    assert!(b["challengeApprove"].is_string(), "{b}");
+    // NEGATIVE PROOF: the stored finding changes after the page showed it: no approve, decline still open
     verdicts::write_verdict(&w.root.join("go"), 4771, "code", "fail", "a different finding", "p1", NEW_RUN).unwrap();
     let (c, b) = http(&srv.addr, "POST", "/go/api/approvals/challenge", &json!({"row": "approval-go-4771-new", "shown": shown}).to_string());
-    assert_eq!(c, 403, "{b}");
-    assert!(b["text"].as_str().unwrap().contains("cannot land"), "the waiver no longer covers it: {b}");
+    assert_eq!(c, 200, "{b}");
+    assert!(b.get("challengeApprove").is_none(), "{b}");
+    assert!(b["approveBlocked"].as_str().unwrap().contains("cannot land"), "the waiver no longer covers it: {b}");
 }

@@ -428,25 +428,30 @@ fn approval_challenge_for(store: &Store, row: &str, shown: &str) -> Result<Value
     let pk = store.passkey()?.ok_or("no passkey registered yet: run `chorus-go register-link` on the Library")?;
     let r = row_now(row)?;
     if r.state != "pending" { return Err("this ask was already decided".into()); }
+    let mut approve_block: Option<String> = None;
     if r.kind == "go" {
         refuse_stale_go(row, &r.action)?;
         let g = go_action(&r.action)?;
         if r.round_now.as_deref() != Some(g.round.as_str()) {
             return Err(format!("this go is for round {}; the demo moved on, so wait for the new one", short(&g.round)));
         }
-        // #5129 S2 — never ask Jeff to sign a go the land would refuse on its reviews, and only
-        // when the reviews he was shown are still the stored ones (one read here, digested here)
+        // #5129 S2 — never let Jeff sign an approve the land would refuse on its reviews, nor one over
+        // reviews other than the ones he was shown (one read here, digested here). A decline stays
+        // open: a go that cannot land can still be cleared (code review, run 3).
         let (reds, blocked) = go_overrule(store, &g);
-        if let Some(why) = blocked { return Err(format!("this go cannot land: {why}")); }
-        if shown_digest(&reds) != shown {
-            return Err("the review results changed since this page showed them; reload before signing".into());
-        }
+        approve_block = blocked.map(|why| format!("this go cannot land: {why}")).or_else(|| (shown_digest(&reds) != shown)
+            .then(|| "the review results changed since this page showed them; reload before signing".to_string()));
     }
     let sha = action_sha(&r.action);
     let nonce = store.mint_approval_challenge(row, &sha)?;
-    Ok(json!({"ok": true, "row": row, "nonce": nonce, "rpId": pk.rp_id, "credId": pk.cred_id,
-        "challengeApprove": b64url(&approval_challenge(row, &sha, "approve", &nonce)),
-        "challengeDecline": b64url(&approval_challenge(row, &sha, "decline", &nonce))}))
+    let mut out = json!({"ok": true, "row": row, "nonce": nonce, "rpId": pk.rp_id, "credId": pk.cred_id,
+        "challengeDecline": b64url(&approval_challenge(row, &sha, "decline", &nonce))});
+    match approve_block {
+        // no approve challenge is minted, so no approve can be signed
+        Some(why) => out["approveBlocked"] = json!(why),
+        None => out["challengeApprove"] = json!(b64url(&approval_challenge(row, &sha, "approve", &nonce))),
+    }
+    Ok(out)
 }
 
 fn decide(store: &Store, row: &str, nonce: &str, decision: &str, ad: &str, cd: &str, sig: &str) -> Result<Value, String> {
@@ -535,9 +540,9 @@ fn iso(secs: u64) -> String {
 
 /// #4642 — what the land asks (`chorus-go check <card> <round> <patch>`): Jeff's go for this card at
 /// this round, read from the door's rows and re-verified against his passkey. One go path.
-/// #5129 S3 — then the reviews: the verdicts the signed run stored (in the FIXED store, never an env
-/// path), every one at `patch` (werk-merge's patch_id of the HEAD it merges), each gate passed or
-/// waived inside Jeff's signed go (review_clearance). No passkey: a red, missing or unmeasured
+/// #5129 S3 — then the reviews: the verdicts stored at `patch` (werk-merge's patch_id of the HEAD it
+/// merges) in the FIXED store (never an env path), each gate passed or waived inside Jeff's signed go
+/// (review_clearance). No passkey: a red, missing or unmeasured
 /// review still blocks; only a signed go can carry a waiver (Silas 12-18, hole #1).
 pub fn land_go(store: &Store, card: u64, round: &str, patch: &str) -> Result<LandGo, String> {
     let verdicts = Store { dir: fixed_go_store_dir()? };

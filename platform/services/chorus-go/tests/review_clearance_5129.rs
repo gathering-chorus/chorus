@@ -150,12 +150,25 @@ mod store_side {
     }
 
     #[test]
-    fn a_signed_waiver_lands_its_own_run_and_blocks_when_replayed_onto_another() {
+    fn a_signed_waiver_lands_its_patch_and_blocks_when_replayed_onto_another_patch() {
         let s = store_with(&[("code", "fail", RED), ("arch", "pass", ""), ("quality", "pass", "")]);
         let w = waive("code", RED);
         assert_eq!(land_reviews(&s, 5129, "p1", Some(&go("run1", w.clone()))), Ok(()));
-        // NEGATIVE PROOF: the same waiver on another run's go finds none of that run's verdicts
-        assert!(land_reviews(&s, 5129, "p1", Some(&go("run2", w))).unwrap_err().contains("no stored verdict"));
+        // NEGATIVE PROOF: the same waiver on a land of other content finds no verdict at that patch
+        assert!(land_reviews(&s, 5129, "p2", Some(&go("run1", w))).unwrap_err().contains("no stored verdict"));
+    }
+
+    #[test]
+    fn a_rerun_that_skipped_gates_already_passed_at_the_patch_still_lands() {
+        // code review, run 3 — werk-demo skips a gate that passed at this patch, so a rerun's go owns
+        // only some of the files; the land keys on the patch, never the run
+        let d = std::env::temp_dir().join(format!("chorus-go-rerun-{}", std::process::id()));
+        writer::write_verdict(&d, 5129, "arch", "pass", "", "p1", "run1").unwrap();
+        writer::write_verdict(&d, 5129, "quality", "pass", "", "p1", "run1").unwrap();
+        writer::write_verdict(&d, 5129, "code", "fail", RED, "p1", "run2").unwrap();
+        let s = Store { dir: d };
+        assert_eq!(land_reviews(&s, 5129, "p1", Some(&go("run2", waive("code", RED)))), Ok(()));
+        assert_eq!(s.verdicts_for_run(5129, "run2").len(), 3, "the go page sees the whole patch's set");
     }
 }
 

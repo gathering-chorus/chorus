@@ -1131,7 +1131,8 @@ pub fn may_post_go(by: &str, owner: &str) -> bool { !owner.is_empty() && by == o
 
 /// #4875 (Kade 09:40) — what the owner is told when the navigator's vouch completes the set. Pure.
 pub fn owner_post_nudge(card: u64) -> String {
-    format!("#{card}: both vouched and every gate passed. Run `werk-demo vouch {card} owner …` to post the go to Jeff.")
+    // #5129 — a red gate now reaches Jeff marked RED for his overrule, so "has a result", not "passed"
+    format!("#{card}: both vouched and every gate has a result. Run `werk-demo vouch {card} owner …` to post the go to Jeff.")
 }
 
 /// #4875 (Kade ba6102a8f; Jeff 09-09 "i NEVER want to be asked for go on a card with unfinished
@@ -2285,8 +2286,13 @@ fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
     // rebase that left it behind, reads the whole branch (Kade 10:07).
     let head = run_in_dir(&werk, "git", &["rev-parse", "HEAD"]).map(|h| h.trim().to_string()).unwrap_or_default();
     let prior = last_reviewed(&fs::read_to_string(home.join("ops/logs/werk-demo.jsonl")).unwrap_or_default(), card, gate);
+    // #5129 (Jeff 12-18: "why cant we get rid of the bogus findings") — a round reads from the last
+    // reviewed commit only when that commit is this branch's own: one that main already holds (a
+    // round from before a rebase onto a landed card) would make main's landed work look like this
+    // card's change. Then the round reads the whole branch.
     let since = prior.as_ref().map(|(c, _)| c.clone())
-        .filter(|c| !c.is_empty() && run_in_dir(&werk, "git", &["merge-base", "--is-ancestor", c, "HEAD"]).is_ok());
+        .filter(|c| !c.is_empty() && run_in_dir(&werk, "git", &["merge-base", "--is-ancestor", c, "HEAD"]).is_ok())
+        .filter(|c| run_in_dir(&werk, "git", &["merge-base", "--is-ancestor", c, "origin/main"]).is_err());
     let range = since.as_ref().map(|c| format!("{c}..HEAD")).unwrap_or_else(|| "origin/main...HEAD".to_string());
     let delta_files: Option<Vec<String>> = since.as_ref().map(|c| {
         run_in_dir(&werk, "git", &["diff", "--name-only", &format!("{c}..HEAD")]).unwrap_or_default()
@@ -2365,6 +2371,10 @@ fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
     // prior is the recorded string; strip policy lines, then PARSE back to typed Findings so the
     // ledger's carry recovers each finding's source as a field, never re-derives it (#5129 mode a).
     let prior_findings = prior.as_ref().map(|(_, f)| parse_findings(&without_policies(f)));
+    // #5129 — a carried finding must be about this card: one on a file the branch does not change
+    // (another card's work, or a file since reverted) is dropped, never carried red forever.
+    let branch_files = changed_paths(&werk).unwrap_or_default();
+    let prior_findings = prior_findings.map(|p| prior_in_branch(p, &branch_files));
     (result, findings) = apply_ledger(&result, &findings, prior_findings.as_deref(), delta_files.as_deref());
     // #5129 — only a finding that BLOCKS fails the gate; every other finding is a note on
     // Jeff's go page and ships, and he can overrule a block there. Which is which is a PURE
@@ -2588,6 +2598,17 @@ pub fn finding_key(seg: &str) -> (u32, String) {
     let head = seg.split(" — ").next().unwrap_or(seg);
     let file = head.split(':').next().unwrap_or(head).trim().to_string();
     (item, file)
+}
+
+/// #5129 (Jeff 12-18, the stale carry) — the prior round's findings that may carry: those whose file
+/// this branch changes. A finding on a file outside the branch (main's landed work that an old
+/// review range swept in) is dropped. A finding with no file (a bare carried fragment, a Meta line)
+/// is kept only if it names a branch file, so a fragment can never block forever. Pure.
+pub fn prior_in_branch(prior: Vec<Finding>, branch_files: &[String]) -> Vec<Finding> {
+    prior.into_iter().filter(|f| {
+        let (_, file) = finding_key(&f.body);
+        branch_files.iter().any(|b| *b == file)
+    }).collect()
 }
 
 /// #5129 — a recorded multi-part review PASS segment ("[part N/N pass] …"), not a finding. Lets the
@@ -3407,7 +3428,10 @@ pub fn run_demo() -> R<DemoOutcome> {
         let argv: Vec<&str> = a.iter().map(String::as_str).collect();
         let _ = run(&hook_shim(), &argv);
         jsonl(&home, &owner, card, &run_id, "demo.go.asked", &format!(",\"round\":\"{}\",\"patch_id\":\"{}\"", round, patch));
-        return Ok(DemoOutcome { message: format!("#{card}: both vouched — every gate passed; the go is on Jeff's list and he has one message."), exit: 0 });
+        let red_note = if waives.is_empty() { String::new() } else {
+            format!(" (RED for Jeff to overrule: {})", waives.iter().map(|(g, _)| g.as_str()).collect::<Vec<_>>().join(", "))
+        };
+        return Ok(DemoOutcome { message: format!("#{card}: both vouched — every gate has a result{red_note}; the go is on Jeff's list and he has one message."), exit: 0 });
     }
 
     if first == "gate" {

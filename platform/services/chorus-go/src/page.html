@@ -115,20 +115,23 @@ async function approvalsPage() {
       };
       continue;
     }
+    // #5129 — a go that cannot land keeps Approve off after any retry; Decline stays open
+    const reenable = () => { yes.disabled = !!a.blocked; no.disabled = false; };
     const decide = async (decision) => {
       yes.disabled = no.disabled = true; note.textContent = "Waiting for Face ID…";
       try {
         // #5129 S2 — echo back the digest of the reds shown, so a go signs only what Jeff saw
         const ch = await post("/go/api/approvals/challenge", { row: a.row, shown: a.shown || "" });
-        if (ch.ok === false) { note.textContent = ch.text; return; }
+        if (ch.ok === false) { note.textContent = ch.text; reenable(); return; }
+        if (decision === "approve" && !ch.challengeApprove) { note.textContent = ch.approveBlocked || "This go cannot be approved."; a.blocked = a.blocked || true; reenable(); return; }
         const cred = await navigator.credentials.get({ publicKey: {
           challenge: unb64(decision === "approve" ? ch.challengeApprove : ch.challengeDecline), rpId: ch.rpId,
           allowCredentials: [{ type: "public-key", id: unb64(ch.credId) }], userVerification: "required", timeout: 60000 } });
         const res = await post("/go/api/approvals/decide", { row: a.row, nonce: ch.nonce, decision,
           authData: b64(cred.response.authenticatorData), clientDataJSON: b64(cred.response.clientDataJSON), signature: b64(cred.response.signature) });
         note.textContent = res.text;
-        if (res.ok === false) { yes.disabled = no.disabled = false; }
-      } catch (e) { note.textContent = `Not sent: ${e.message || e}`; yes.disabled = no.disabled = false; }
+        if (res.ok === false) { reenable(); }
+      } catch (e) { note.textContent = `Not sent: ${e.message || e}`; reenable(); }
     };
     yes.onclick = () => decide("approve");
     no.onclick = () => decide("decline");
