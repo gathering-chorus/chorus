@@ -80,15 +80,6 @@ async function approvalsPage() {
       try {
         const g = JSON.parse(a.action);
         act.textContent = `run ${String(g.run).slice(0, 8)} · round ${String(g.round).slice(0, 9)}`;
-        // #5129 AC3 — Jeff must SEE which red reviews this go overrules before he signs, never blind.
-        // #5129 run 6 — show only string gate names (the server validated them against REVIEW_GATES
-        // when it parsed the go); never trust client-parsed JSON entries to be strings.
-        const gates = Array.isArray(g.waives) ? g.waives.filter((x) => typeof x === "string") : [];
-        if (gates.length) {
-          const w = document.createElement("div"); w.className = "meta"; w.style.color = "var(--no)"; w.style.fontWeight = "700";
-          w.textContent = `⚠ This go OVERRULES red review(s): ${gates.join(", ")}. Each gate stays red in the record; your signature waives it for this round.`;
-          act.appendChild(w);
-        }
       } catch (e) {}
     }
     const row = document.createElement("div"); row.className = "row";

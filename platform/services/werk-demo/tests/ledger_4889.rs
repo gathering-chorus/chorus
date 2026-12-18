@@ -13,7 +13,8 @@ use werk_demo::{apply_ledger, finding_key, last_reviewed, parse_findings, serial
 // recorded format: each finding led by its `src:<name>` label; a carried finding keeps it.
 const PRIOR: &str = "src:arch src/a.rs:10 — item 2 — a reaches into b | src:arch src/b.rs:4 — item 3 — two paths | src:arch note: src/c.rs:1 — item 6 — naming";
 
-fn files(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+mod common;
+use common::files;
 fn p(s: &str) -> Vec<Finding> { parse_findings(s) }
 fn prior() -> Vec<Finding> { parse_findings(PRIOR) }
 

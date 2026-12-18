@@ -27,14 +27,6 @@ pub mod serve;
 
 pub type R<T> = Result<T, String>;
 
-// #5129 — the review gate set, shared with werk-demo (single source of truth, REVIEW_GATES);
-// go_action validates a signed go's waives against it. ADR-032: shared by include!, not a dep.
-include!("../../shared/review_gates.rs");
-
-// #5129 AC3 — the demo.gate.result witness parse, shared with werk-demo (one format, one parser):
-// `gate_satisfied_at` lets the land honour Jeff's go `waives` against the recorded gate verdicts,
-// keyed commit==HEAD. ADR-032: shared by include!, not a dep.
-include!("../../shared/gate_witness.rs");
 
 /// #5129 run 7 — a card status meaning CLOSED (it will never land, so a lingering go for it is
 /// stale): "Done" or "Won't Do". Pure, so the closed-column set is testable without the board.
@@ -487,32 +479,20 @@ pub struct ApprovalRow {
 }
 
 /// #4642 — what a go row asks for: one card's cicd run, at one round (the werk HEAD the demo showed).
-/// #5129 AC3 — a go may also WAIVE named red review gates for this round: Jeff's one signed go is
-/// the overrule (DEC-048, one authority — never a separate overrule row). The gate stays red in its
-/// record; the go waives it, scoped to this round. `round` is already bound to the land HEAD
-/// (signedRound==HEAD, #4642), so a waiver cannot replay onto a different HEAD. Empty = an ordinary
-/// go that waives nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GoAction {
     pub card: u64,
     pub run: String,
     pub round: String,
-    pub waives: Vec<String>,
 }
-
-// #5129 — the review gate set is SHARED (platform/services/shared/review_gates.rs, REVIEW_GATES),
-// included by both werk-demo (REQUIRED_GATES) and chorus-go: one source of truth, no second list to
-// diverge. go_action validates a signed go's waives against it, so a go can never waive a name that
-// is not a real review gate (run 4 arch + run 6 code review).
 
 /// A go row's action is a JSON object {card, run, round} and nothing else. A cards-add argv
 /// (an array) is refused here, as a go object is refused by cards_add_argv: they never cross-replay.
 pub fn go_action(action: &str) -> R<GoAction> {
     let v: Value = serde_json::from_str(action).map_err(|_| "not a go action: not JSON".to_string())?;
     let o = v.as_object().ok_or("not a go action: not an object")?;
-    // #5129 AC3 — card/run/round, plus an OPTIONAL waives array; any other key is not a go action.
-    if o.keys().any(|k| !matches!(k.as_str(), "card" | "run" | "round" | "waives")) {
-        return Err("not a go action: it carries card, run, round and an optional waives".into());
+    if o.keys().any(|k| !matches!(k.as_str(), "card" | "run" | "round")) {
+        return Err("not a go action: it carries card, run and round".into());
     }
     let card = o.get("card").and_then(Value::as_u64).filter(|c| *c > 0).ok_or("not a go action: no card")?;
     let run = o.get("run").and_then(Value::as_str).ok_or("not a go action: no run")?;
@@ -523,30 +503,7 @@ pub fn go_action(action: &str) -> R<GoAction> {
     if round.len() != 40 || !round.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err("not a go action: the round is not a full commit".into());
     }
-    // #5129 AC3 — each waived gate must be a real review gate; a waiver naming anything else is
-    // refused here, so a forged waiver cannot name a gate that does not exist.
-    let waives = match o.get("waives") {
-        None => Vec::new(),
-        Some(w) => {
-            let arr = w.as_array().ok_or("not a go action: waives is an array of gate names")?;
-            let mut gates = Vec::with_capacity(arr.len());
-            for g in arr {
-                let name = g.as_str().ok_or("not a go action: each waived gate is a string")?;
-                // validate against the SHARED REVIEW_GATES (one source with werk-demo's REQUIRED_GATES,
-                // included — not a second list), so a signed go cannot waive a name that is not a real
-                // review gate (e.g. "land").
-                if !REVIEW_GATES.contains(&name) {
-                    return Err(format!("not a go action: '{name}' is not a review gate"));
-                }
-                if gates.iter().any(|g| g == name) {
-                    return Err(format!("not a go action: '{name}' is waived twice"));
-                }
-                gates.push(name.to_string());
-            }
-            gates
-        }
-    };
-    Ok(GoAction { card, run: run.to_string(), round: round.to_string(), waives })
+    Ok(GoAction { card, run: run.to_string(), round: round.to_string() })
 }
 
 /// What a verified decision hands the server to record (and, on approve, replay).
@@ -687,7 +644,7 @@ pub fn approval_key(s: &str) -> &str {
 /// `approvals` and `decisions` are the door's /decisions/approvals and /approvaldecisions rows.
 /// The action is read from the Approval row the decision decides, never from the decision; only a
 /// decision owned by principal-jeff counts; the signature is re-verified (check_go_decision).
-pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value], card: u64, round: &str) -> R<GoAction> {
+pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value], card: u64, round: &str) -> R<()> {
     let s = |v: &Value, k: &str| -> String {
         match v.get(k) {
             Some(Value::String(x)) => x.clone(),
@@ -709,7 +666,7 @@ pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value],
             }
             let proof: Value = serde_json::from_str(&s(d, "passkeyProof")).unwrap_or(Value::Null);
             match check_go_decision(pk, &row, &action, &s(d, "approvalVerdict"), &proof, card, round) {
-                Ok(()) => return Ok(g),
+                Ok(()) => return Ok(()),
                 Err(e) => last = e,
             }
         }
@@ -720,7 +677,7 @@ pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value],
 /// #4642 break-glass — Jeff's go from chorus-go's own 0700 store, for when the door has no row
 /// (his identity could not be minted to write it). The passkey re-verify is the authority here
 /// exactly as on the door path: a forged, edited or foreign record is refused.
-pub fn land_go_from_local(pk: &Passkey, store: &Store, card: u64, round: &str) -> R<GoAction> {
+pub fn land_go_from_local(pk: &Passkey, store: &Store, card: u64, round: &str) -> R<()> {
     let mut last = format!("no locally recorded go for #{card} at round {}", short(round));
     let Ok(rd) = fs::read_dir(store.dir.join("approvals")) else { return Err(last) };
     for e in rd.flatten() {
@@ -737,7 +694,7 @@ pub fn land_go_from_local(pk: &Passkey, store: &Store, card: u64, round: &str) -
             continue;
         }
         match check_go_decision(pk, &f("row"), &action, &f("decision"), &v, card, round) {
-            Ok(()) => return Ok(g),
+            Ok(()) => return Ok(()),
             Err(e) => last = e,
         }
     }

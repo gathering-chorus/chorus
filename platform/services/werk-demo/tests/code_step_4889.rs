@@ -79,11 +79,8 @@ esac
     std::env::set_var("CHORUS_DEMO_ROUND", "r1");
     let red = run_gate_step(4889, "silas", &home, "code").unwrap();
     assert!(red.message.contains(": fail") && red.message.contains("src:code-review a.rs:1 — b is undefined"), "{}", red.message);
-    // #5129 AC3 (reverses #4889 B7): a red REVIEW records red but does NOT abort the DAG — it exits 0,
-    // the run reaches Jeff's go, which presents the red as waivable; the LAND blocks it unless the
-    // signed go waives that gate (proven in chorus-go tests/land_waiver_5129.rs). Only an unrun/error
-    // gate keeps the step non-zero (the no-findings-list case below still exits 1).
-    assert_eq!(red.exit, 0, "a red review records red and continues to the go — the land enforces: {}", red.message);
+    // B7 (Wren 16:32): a red review fails its step, so nothing after it runs
+    assert_eq!(red.exit, 1, "{}", red.message);
     let calls = fs::read_to_string(&log).unwrap();
     let w = werk.canonicalize().unwrap();
     assert!(calls.lines().any(|l| l.starts_with(&format!("{} |", w.display())) && l.contains(&format!("/code-review medium --max-findings all {main}...HEAD"))),

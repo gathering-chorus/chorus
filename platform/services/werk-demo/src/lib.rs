@@ -31,10 +31,6 @@ include!("../../shared/failure_class.rs");
 include!("../../shared/target_werk.rs");
 // #5129 — the review gate set, shared with chorus-go (single source of truth: REVIEW_GATES).
 include!("../../shared/review_gates.rs");
-// #5129 AC3 — the demo.gate.result witness parse, shared with chorus-go (one format, one parser):
-// the in-run carry (last_reviewed) and the land (chorus-go's waiver check) read gate verdicts
-// through the SAME fn, so they cannot diverge. ADR-032: shared by include!, not a dep.
-include!("../../shared/gate_witness.rs");
 
 /// #4522 (Kade 10:18/10:28) — a check built for the chorus tree (dependency-cruiser over its TS
 /// packages, policy-validate against chorus baselines) on another repo's werk: None for a chorus
@@ -1132,23 +1128,6 @@ pub fn vouch_missing(witness: &str, card: u64, round: &str, patch: &str, owner: 
     missing
 }
 
-/// #5129 AC3 — split vouch_missing's list into what still BLOCKS and the failed review gates a go
-/// may WAIVE. Only "<gate> fail" for a REQUIRED_GATE is waivable — Jeff overrules a failed review
-/// (DEC-048, his signature on the go). A gate that did NOT run ("<gate> -" or "<gate> error") and
-/// every non-gate miss (a missing vouch, an unfinished AC) still blocks: you cannot waive a review
-/// that never ran, and the owner/navigator vouch is never waived. Pure.
-pub fn partition_waivable(missing: &[String]) -> (Vec<String>, Vec<String>) {
-    let mut blocking = Vec::new();
-    let mut waivable = Vec::new();
-    for m in missing {
-        match REQUIRED_GATES.iter().find(|g| *m == format!("{g} fail")) {
-            Some(g) => waivable.push((*g).to_string()),
-            None => blocking.push(m.clone()),
-        }
-    }
-    (blocking, waivable)
-}
-
 /// #4875 (Kade b1c438aeb (1)) — the go already reached Jeff for this round: a later vouch must
 /// not post a second row or send a second message. Pure.
 pub fn go_already_asked(witness: &str, card: u64, round: &str, patch: &str) -> bool {
@@ -1227,29 +1206,13 @@ fn json_str(s: &str) -> String {
 /// #4642 — the go row the demo posts: kind go, its action exactly {card, run, round} with the
 /// werk's full 40-hex HEAD (the land compares full HEADs). Pure.
 pub fn go_approval_body(card: u64, run: &str, round_full: &str, title: &str) -> Result<String, String> {
-    go_approval_body_waiving(card, run, round_full, title, &[])
-}
-
-/// #5129 AC3 — the go row, optionally WAIVING named red review gates for this round. The waiver
-/// rides the go (one signed act, DEC-048); chorus-go's go_action parses `waives` and only Jeff's
-/// signature over this action applies it. An empty `waives` is the ordinary go, byte-identical to
-/// before (go_approval_body delegates here with none), so a no-waiver go and its signature are
-/// unchanged. Pure.
-pub fn go_approval_body_waiving(card: u64, run: &str, round_full: &str, title: &str, waives: &[String]) -> Result<String, String> {
     if run.is_empty() || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Err(format!("no go row: the run id '{run}' is not an id"));
     }
     if round_full.len() != 40 || !round_full.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(format!("no go row: '{round_full}' is not the werk's full HEAD"));
     }
-    // #5129 — the waiver is part of the signed action; empty adds nothing (the 3-key go stands).
-    let waives_json = if waives.is_empty() {
-        String::new()
-    } else {
-        let list: Vec<String> = waives.iter().map(|g| json_str(g)).collect();
-        format!(",\"waives\":[{}]", list.join(","))
-    };
-    let action = format!("{{\"card\":{card},\"run\":\"{run}\",\"round\":\"{round_full}\"{waives_json}}}");
+    let action = format!("{{\"card\":{card},\"run\":\"{run}\",\"round\":\"{round_full}\"}}");
     // #4771: the card title already starts "#<card> " — never "#4771 #4771 …"
     let title = title.strip_prefix(&format!("#{card} ")).unwrap_or(title);
     let subject = format!("#{card} {title}");
@@ -1511,13 +1474,14 @@ pub fn run_gate_step(card: u64, role: &str, home: &Path, gate: &str) -> R<DemoOu
     let trace = run_trace();
     emit_spine(home, "demo.gates.running", role, card, &trace);
     run_one_gate(home, role, card, gate, &round);
-    let out = step_outcome(&what, card, recorded(&read_witness(home)));
-    // #5129 AC3 — a red REVIEW records red but does NOT abort the DAG (restoring #3263: the gate
-    // informs, Jeff's go decides). The run reaches announce and Jeff's go, which presents each red
-    // review gate as waivable (page.html); the LAND then blocks a red gate UNLESS this round's signed
-    // go waives it (chorus-go land_go, keyed commit==HEAD). This reverses #4889 B7 — the block moves
-    // from "demo aborts on red" to "land refuses an unwaived red". A gate that could not RUN is still
-    // "error"/missing (step_outcome exit 1; announce_step refuses) — only a real verdict continues.
+    let mut out = step_outcome(&what, card, recorded(&read_witness(home)));
+    // #4889 B7 (Wren 16:32: run 14's three red reviews reached the go step) — a red review
+    // fails its step, so dagu runs nothing after it: the owner wakes, Jeff never sees it.
+    // Under Jeff's 16:05 rule a round of notes only is a pass, and goes on.
+    // #5129 — demo-abort-on-red KEPT (Silas 2026-12-18): with reds blocked at the gate they never
+    // reach the go, so the overrule's authority holes (F1-F4) are out of scope. The go-page overrule
+    // moves to its own card with a {gate, patch_id, findings_digest} signed-waiver design.
+    if out.exit == 0 && recorded(&read_witness(home)).is_some_and(|(r, _)| r == "fail") { out.exit = 1; }
     Ok(out)
 }
 
@@ -2407,9 +2371,14 @@ fn review_base(werk: &str, since: Option<&str>) -> Result<String, String> {
 /// #4889 — the last recorded result of `gate` for `card` that names its commit:
 /// (commit, findings). Pure over the witness text.
 pub fn last_reviewed(witness: &str, card: u64, gate: &str) -> Option<(String, String)> {
-    // #5129 — single-sourced through the shared gate-witness parser (the SAME fn chorus-go's land
-    // waiver check reads), so the in-run carry and the land can never diverge on the format.
-    gate_verdict_at(witness, card, gate).map(|(_result, commit, findings)| (commit, findings))
+    let card_key = format!("\"card_id\":{},", card);
+    let gate_key = format!("\"gate\":\"{}\"", gate);
+    witness.lines().rev()
+        .filter(|l| l.contains("\"event\":\"demo.gate.result\"") && l.contains(&card_key) && l.contains(&gate_key))
+        .find_map(|l| {
+            let c = extract_json_str(l, "commit")?;
+            (!c.is_empty()).then(|| (c, extract_json_str(l, "findings").unwrap_or_default()))
+        })
 }
 
 /// #5129 (Silas 2026-12-18) — the REVIEW SOURCE of a finding, a typed field carried per finding
@@ -2490,7 +2459,10 @@ fn unesc_body(s: &str) -> String { s.replace(BAR_ESC, BAR) }
 /// marker. These are Meta — they never block and are never classified. Pure.
 fn is_meta_body(body: &str) -> bool {
     body.is_empty() || body == "no findings" || body.starts_with("unmeasured")
-        || body.contains("names no fail-items")
+        // #5129 run 10 — anchored to the strict marker's exact tail, never a loose `contains`: a real
+        // finding whose text merely mentions "names no fail-items" must not be mis-read as Meta. In
+        // parse_findings this is reached only for an UNLABELLED segment (the label is tried first).
+        || body.ends_with("names no fail-items: every finding fails")
 }
 
 /// #5129 — INGEST a review's raw `" | "`-joined findings string into typed Findings, tagging every
@@ -2534,11 +2506,17 @@ pub fn parse_findings(recorded: &str) -> Vec<Finding> {
     recorded.split(BAR).filter_map(|seg| {
         let seg = seg.trim();
         if seg.is_empty() { return None; }
-        if is_meta_body(seg) { return Some(Finding { source: Source::Unknown, kind: Kind::Meta, body: unesc_body(seg) }); }
-        let (source, rest) = match seg.split_once(' ') {
-            Some((tok, rest)) if Source::parse(tok).is_some() => (Source::parse(tok).unwrap(), rest.trim()),
-            _ => (Source::Unknown, seg),
+        // #5129 run 10 — try the source LABEL first. A real finding is led by a reserved `src:<name>`
+        // token (consumed once); a labelled segment is NEVER Meta, so a finding whose body contains a
+        // meta phrase ("… names no fail-items …") is not swallowed as Meta (never-blocks). is_meta_body
+        // is reached only for an UNLABELLED segment — closing the meta-first misclassification.
+        let (source, rest, labelled) = match seg.split_once(' ') {
+            Some((tok, rest)) if Source::parse(tok).is_some() => (Source::parse(tok).unwrap(), rest.trim(), true),
+            _ => (Source::Unknown, seg, false),
         };
+        if !labelled && is_meta_body(seg) {
+            return Some(Finding { source: Source::Unknown, kind: Kind::Meta, body: unesc_body(seg) });
+        }
         if let Some(b) = rest.strip_prefix("note: ") {
             return Some(Finding { source, kind: Kind::Note, body: unesc_body(b.trim()) });
         }
@@ -3344,14 +3322,8 @@ pub fn run_demo() -> R<DemoOutcome> {
         let cv = run(&bp, &["ac", &card.to_string()]).unwrap_or_default();
         let mut missing = vouch_missing(&witness, card, &round, &patch, &owner);
         missing.extend(ac_unfinished(&cv));
-        // #5129 AC3 — a failed review is waivable: Jeff overrules it by signing the go (the go
-        // carries `waives`, the gate stays red in its record). Anything else in `missing` — a gate
-        // that never ran, a missing owner/navigator vouch, an unfinished AC — still blocks.
-        // #5129 — a failed review is waivable (Jeff overrules by signing the go); anything else in
-        // `missing` (a not-run gate, a missing owner/navigator vouch, an open AC) still blocks.
-        let (blocking, waivable) = partition_waivable(&missing);
-        if !blocking.is_empty() {
-            return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; not sent to Jeff yet — missing: {}", blocking.join(", ")), exit: 0 });
+        if !missing.is_empty() {
+            return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; not sent to Jeff yet — missing: {}", missing.join(", ")), exit: 0 });
         }
         // Kade 09:36 — the go row is posted as the owner, so only the owner's own call posts it
         if !may_post_go(&by, &owner) {
@@ -3362,20 +3334,15 @@ pub fn run_demo() -> R<DemoOutcome> {
             return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; everything is in — {owner} was told to post the go with their own vouch"), exit: 0 });
         }
         let head = tested_head(&home, card, &run_id).ok_or_else(|| format!("no go row: no push of #{card} recorded for run {run_id}"))?;
-        // #5129 AC3 — the role only SURFACES the waiver (pre-fills the failed gates); Jeff's
-        // signature over this go is what applies it (DEC-048).
-        go_approval_body_waiving(card, &run_id, &head, &go_row_title(&home, card), &waivable)
+        go_approval_body(card, &run_id, &head, &go_row_title(&home, card))
             .and_then(|body| post_go_approval(&home, &owner, &body))
             .map_err(|why| format!("vouches complete but the go row was refused: {why}"))?;
-        // #5129 AC3 — Jeff sees exactly which red reviews his go overrules; each gate stays red.
-        let overrule = if waivable.is_empty() { String::new() } else { format!(" · overruling red review(s): {} (each gate stays red in the record)", waivable.join(", ")) };
-        let msg = format!("{}{overrule}", jeff_go_message(&witness, card, &round, &patch, &owner, &approvals_link(), &ac_checklist(&cv)));
+        let msg = jeff_go_message(&witness, card, &round, &patch, &owner, &approvals_link(), &ac_checklist(&cv));
         let a = nudge_send_args(&owner, "jeff", &msg);
         let argv: Vec<&str> = a.iter().map(String::as_str).collect();
         let _ = run(&hook_shim(), &argv);
         jsonl(&home, &owner, card, &run_id, "demo.go.asked", &format!(",\"round\":\"{}\",\"patch_id\":\"{}\"", round, patch));
-        let tail = if waivable.is_empty() { "every gate passed".to_string() } else { format!("overruling red: {}", waivable.join(", ")) };
-        return Ok(DemoOutcome { message: format!("#{card}: both vouched — {tail}; the go is on Jeff's list and he has one message."), exit: 0 });
+        return Ok(DemoOutcome { message: format!("#{card}: both vouched — every gate passed; the go is on Jeff's list and he has one message."), exit: 0 });
     }
 
     if first == "gate" {

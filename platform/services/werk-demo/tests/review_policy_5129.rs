@@ -13,10 +13,11 @@
 //! three exemption-soundness modes (carried loses its label; a batched clean first part drops the
 //! label for the rest; a body that contains a label forges a segment) are all one bug, closed by
 //! carrying Source as a field. Three fixtures below, each red against the specific mutant (#3734).
-use werk_demo::{apply_breaks, apply_ledger, deterministic_breaks, note_category, open_findings,
-    parse_findings, serialize_findings, Finding, Kind, Source};
+use werk_demo::{apply_breaks, apply_ledger, combine_verdicts, deterministic_breaks, findings_with_source,
+    note_category, open_findings, parse_findings, serialize_findings, Finding, Kind, Source};
 
-fn files(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+mod common;
+use common::files;
 
 // AC1 — the real record this card exists for: #5126's gate-code block (ops/logs/werk-demo.jsonl
 // line 57292), 10/10 tests green, every open finding a wording/comment/test-housekeeping nit. In the
@@ -106,20 +107,24 @@ fn mode_a_a_carried_security_finding_still_blocks() {
 
 #[test]
 fn mode_b_a_batched_clean_first_part_does_not_drop_the_security_label() {
-    // MODE B: the gate's own review passes ("no findings"), and a LATER part (semgrep/security) raises
-    // findings. The old per-part label sat on the first part only, so a clean first part dropped it and
-    // the real findings lost their source. Now each part's Findings carry their own source as a field.
-    let gate_clean = parse_findings("no findings");        // gate-code model review: nothing
-    let security = vec![
-        Finding { source: Source::SecurityReview, kind: Kind::Fail, body: "src/a.rs:1 — the comment is misleading".to_string() },
-        Finding { source: Source::SecurityReview, kind: Kind::Fail, body: "src/b.rs:2 — wording hides a missing auth check".to_string() },
-    ];
-    // simulate the combine: a clean first part, a security second part (part >= 2).
-    let combined: Vec<Finding> = gate_clean.into_iter().chain(security).collect();
-    // round-trip through the recorded string, then classify.
+    // MODE B: the gate's own model review passes (a clean FIRST part, "no findings"); /security-review
+    // is a LATER part (part >= 2) that raises findings. The old per-part label sat on the first part
+    // only, so a clean first part dropped the source for the rest. Build each part the way run_one_gate
+    // does — findings_with_source assigns the source per part — and COMBINE them, so the carry goes
+    // through the real combine → serialize → parse path. (Run 10: the old fixture set Source directly
+    // and parsed an empty "no findings", so it proved nothing and the revert-the-carry mutant survived.)
+    let clean_first = ("pass".to_string(), findings_with_source(Source::Code, "no findings"));
+    let security_part = ("fail".to_string(), findings_with_source(
+        Source::SecurityReview,
+        "src/a.rs:1 — the comment is misleading | src/b.rs:2 — wording hides a missing auth check"));
+    let (_r, combined) = combine_verdicts(&[clean_first, security_part], &[]);
     let reparsed = parse_findings(&serialize_findings(&combined));
     let breaks = deterministic_breaks(&reparsed);
     assert_eq!(breaks, vec![true, true], "every security finding blocks even behind a clean first part: {breaks:?}");
+    // the revert-the-carry mutant dies here: if Source were not carried through combine, note_category's
+    // "comment"/"wording" markers would downgrade these to notes → breaks != [true, true].
+    assert!(reparsed.iter().filter(|f| f.is_fail()).all(|f| f.source == Source::SecurityReview),
+        "the security source survived the clean-first-part batch: {reparsed:?}");
 }
 
 #[test]
