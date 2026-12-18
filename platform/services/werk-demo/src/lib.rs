@@ -31,6 +31,10 @@ include!("../../shared/failure_class.rs");
 include!("../../shared/target_werk.rs");
 // #5129 — the review gate set (shared/review_gates.rs; chorus-go re-adds as a consumer on the #5129 overrule reopen).
 include!("../../shared/review_gates.rs");
+// #5129 S1 — the verdict of record goes to chorus-go's 0700 store (shared/verdict_store.rs).
+include!("../../shared/verdict_store.rs");
+// #5129 S3 — the one patch-id rule, shared with werk-merge.
+include!("../../shared/patch_id.rs");
 
 /// #4522 (Kade 10:18/10:28) — a check built for the chorus tree (dependency-cruiser over its TS
 /// packages, policy-validate against chorus baselines) on another repo's werk: None for a chorus
@@ -332,43 +336,8 @@ pub fn patch_id_for_card(werk_base: &str, role: &str, card: u64) -> String {
     String::new()
 }
 
-/// `git patch-id --stable` of `merge-base(origin/main,HEAD)..HEAD`. The `diff |
-/// patch-id` pipe runs via `bash -c` (subprocess only). Empty on any failure.
-fn git_patch_id(werk: &str) -> String {
-    if !Path::new(werk).is_dir() { return String::new(); }
-    let base = std::process::Command::new("git")
-        .args(["-C", werk, "merge-base", "origin/main", "HEAD"])
-        .output().ok().filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    if base.is_empty() { return String::new(); }
-    // `git diff | git patch-id` wired NATIVELY through std Stdio — no `bash -c`.
-    // An atomic verb must not depend on a shell on the runtime PATH (#3459: the
-    // shell-wrap broke lands in the daemon env; ADR-032 §1 — git subprocess, no shell).
-    let mut diff = match std::process::Command::new("git")
-        .args(["-C", werk, "diff", &format!("{}..HEAD", base)])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(_) => return String::new(),
-    };
-    let diff_stdout = match diff.stdout.take() {
-        Some(s) => s,
-        None => return String::new(),
-    };
-    let pid = std::process::Command::new("git")
-        .args(["patch-id", "--stable"])
-        .stdin(diff_stdout)
-        .output().ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.split_whitespace().next().map(|t| t.to_string()))
-        .unwrap_or_default();
-    let _ = diff.wait();
-    pid
-}
+// #5129 S3 — `git_patch_id` moved to shared/patch_id.rs (included above): werk-merge computes
+// the same patch for the land, so the two sides cannot drift.
 
 /// A witness line matches the current round iff it carries this round's key.
 /// Pre-#3365 records have NO round field and therefore match nothing — old
@@ -1107,7 +1076,9 @@ pub fn vouch_missing(witness: &str, card: u64, round: &str, patch: &str, owner: 
         let r = witness.lines().rev().find(|l| l.contains("\"event\":\"demo.gate.result\"")
                 && l.contains(&card_key) && l.contains(&gate_key) && line_keyed(l, round, patch))
             .and_then(|l| json_str_after(l, "result")).unwrap_or_else(|| "-".to_string());
-        (r != "pass").then(|| format!("{g} {r}"))
+        // #5129 S2 — a red ("fail") review goes to Jeff marked RED for his overrule; only a review
+        // with no result or one that could not run ("error") holds the go back
+        (r != "pass" && r != "fail").then(|| format!("{g} {r}"))
     }).collect();
     let own = vouch_of(witness, card, round, patch, "owner", None)
         .filter(|l| json_str_after(l, "role").as_deref() == Some(owner));
@@ -1181,6 +1152,12 @@ pub fn jeff_go_message(witness: &str, card: u64, round: &str, patch: &str, owner
     let g = |l: &str, k: &str| json_str_after(l, k).unwrap_or_default();
     let not_proven = { let t = g(o, "not_proven"); if t.trim().is_empty() { "nothing named".to_string() } else { t } };
     let ac = if ac.trim().is_empty() { String::new() } else { format!("\n{ac}\n") };
+    // #5129 S2 — a red review reaches Jeff named, never quietly: his go overrules it
+    let reds: Vec<String> = red_reviews(witness, card, round, patch).into_iter().map(|(g, _)| g).collect();
+    let ac = if reds.is_empty() { ac } else {
+        format!("{ac}\nRED review{}: {} — your go overrules {}; the findings are on the go page\n",
+                if reds.len() > 1 { "s" } else { "" }, reds.join(", "), if reds.len() > 1 { "them" } else { "it" })
+    };
     format!("#{card} ready for your go — shown: {} · proven: {} · not proven: {not_proven}{ac} · {owner}: I'd click go · {}: I'd click go ({}) · decide: {link}",
             g(o, "shown"), g(o, "proven"), g(n, "role"), g(n, "why"))
 }
@@ -1206,18 +1183,59 @@ fn json_str(s: &str) -> String {
 /// #4642 — the go row the demo posts: kind go, its action exactly {card, run, round} with the
 /// werk's full 40-hex HEAD (the land compares full HEADs). Pure.
 pub fn go_approval_body(card: u64, run: &str, round_full: &str, title: &str) -> Result<String, String> {
+    go_approval_body_waiving(card, run, round_full, title, &[])
+}
+
+/// #5129 S2 — the red reviews of this round (gate, findings as recorded), in REQUIRED_GATES
+/// order. The findings are the sanitized string record_gate_at wrote to BOTH the log and the
+/// verdict store, so a digest of them equals the stored verdict's. Pure.
+pub fn red_reviews(witness: &str, card: u64, round: &str, patch: &str) -> Vec<(String, String)> {
+    REQUIRED_GATES.iter().filter_map(|g| {
+        step_result(witness, card, "demo.gate.result", "gate", g, "result", "findings", round, patch)
+            .filter(|(r, _)| r == "fail").map(|(_, f)| (g.to_string(), f))
+    }).collect()
+}
+
+/// #5129 S2 — the go row whose signed action also waives each red review: `waives` is
+/// {gate: findings digest} (64 lowercase hex, from `chorus-go digest`). Jeff's passkey signs the
+/// whole action, so the waiver is his only if he signs it; a wrong digest only blocks the land. Pure.
+pub fn go_approval_body_waiving(card: u64, run: &str, round_full: &str, title: &str, waives: &[(String, String)]) -> Result<String, String> {
+    for (g, d) in waives {
+        if !REQUIRED_GATES.contains(&g.as_str()) || d.len() != 64 || !d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(format!("no go row: the waiver for '{g}' is not a review gate's findings digest"));
+        }
+    }
     if run.is_empty() || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Err(format!("no go row: the run id '{run}' is not an id"));
     }
     if round_full.len() != 40 || !round_full.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(format!("no go row: '{round_full}' is not the werk's full HEAD"));
     }
-    let action = format!("{{\"card\":{card},\"run\":\"{run}\",\"round\":\"{round_full}\"}}");
+    let waived = if waives.is_empty() { String::new() } else {
+        format!(",\"waives\":{{{}}}", waives.iter().map(|(g, d)| format!("\"{g}\":\"{d}\"")).collect::<Vec<_>>().join(","))
+    };
+    let action = format!("{{\"card\":{card},\"run\":\"{run}\",\"round\":\"{round_full}\"{waived}}}");
     // #4771: the card title already starts "#<card> " — never "#4771 #4771 …"
     let title = title.strip_prefix(&format!("#{card} ")).unwrap_or(title);
     let subject = format!("#{card} {title}");
     Ok(format!("{{\"name\":\"go-{card}-{run}\",\"label\":{},\"approvalKind\":\"go\",\"approvalSubject\":{},\"approvalAction\":{}}}",
         json_str(&format!("go #{card}")), json_str(&subject), json_str(&action)))
+}
+
+/// #5129 S2 — `chorus-go digest <gate>` with the findings on stdin: the ONE digest function, never
+/// a copy here (werk-demo stays zero-dependency). CHORUS_GO_BIN names the binary (tests). A digest
+/// that cannot be made posts no go row: loud, never a go without its waiver.
+pub fn findings_digest_via_chorus_go(gate: &str, findings: &str) -> Result<String, String> {
+    use std::io::Write as _;
+    let bin = env::var("CHORUS_GO_BIN").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "chorus-go".to_string());
+    let mut child = Command::new(&bin).args(["digest", gate])
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().map_err(|e| format!("cannot run {bin} digest: {e}"))?;
+    child.stdin.take().ok_or("chorus-go digest: no stdin")?.write_all(findings.as_bytes()).map_err(|e| e.to_string())?;
+    let o = child.wait_with_output().map_err(|e| e.to_string())?;
+    let d = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    if o.status.success() && d.len() == 64 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) { Ok(d) }
+    else { Err(format!("{bin} digest {gate} gave no digest: {}", String::from_utf8_lossy(&o.stderr).trim())) }
 }
 
 /// #4771 — the full sha run `trace` pushed for `card`, from werk-push's record (the last
@@ -1474,15 +1492,11 @@ pub fn run_gate_step(card: u64, role: &str, home: &Path, gate: &str) -> R<DemoOu
     let trace = run_trace();
     emit_spine(home, "demo.gates.running", role, card, &trace);
     run_one_gate(home, role, card, gate, &round);
-    let mut out = step_outcome(&what, card, recorded(&read_witness(home)));
-    // #4889 B7 (Wren 16:32: run 14's three red reviews reached the go step) — a red review
-    // fails its step, so dagu runs nothing after it: the owner wakes, Jeff never sees it.
-    // Under Jeff's 16:05 rule a round of notes only is a pass, and goes on.
-    // #5129 — demo-abort-on-red KEPT (Silas 2026-12-18): with reds blocked at the gate they never
-    // reach the go, so the overrule's authority holes (F1-F4) are out of scope. The go-page overrule
-    // moves to its own card with a {gate, patch_id, findings_digest} signed-waiver design.
-    if out.exit == 0 && recorded(&read_witness(home)).is_some_and(|(r, _)| r == "fail") { out.exit = 1; }
-    Ok(out)
+    // #5129 S2 (Jeff: "human override"; Silas 12-18) — a RED review no longer aborts the demo: it
+    // reaches Jeff's go marked RED, and lands only if his signed go waives exactly its stored
+    // findings (chorus-go land_reviews; this lands together with that refusal). An ERROR review
+    // (could not run) still fails its step: a broken review never reaches the go.
+    Ok(step_outcome(&what, card, recorded(&read_witness(home))))
 }
 
 
@@ -1683,6 +1697,21 @@ fn record_gate_at(home: &Path, role: &str, card: u64, gate: &str, result: &str, 
     jsonl(home, role, card, &trace, "demo.gate.result",
           &format!(",\"gate\":\"{}\",\"result\":\"{}\",\"round\":\"{}\",\"patch_id\":\"{}\",\"commit\":\"{}\",\"findings\":\"{}\"", gate, result, round, pid, commit, f));
     emit_spine(home, "demo.gate.result", role, card, &trace);
+    // #5129 S1 — the verdict of record, every gate, red AND green: chorus-go's 0700 store, which
+    // only the pipeline's account can write. The jsonl line above is a log. A verdict that cannot
+    // be stored is loud; the land treats a missing verdict as blocking, never as a pass (Silas 16:01).
+    // WERK_DEMO_VERDICT_DIR redirects only this WRITE (tests keep the real store clean). The land
+    // never reads an env path, so a redirected verdict is one the land cannot find: it blocks.
+    let store = match env::var("WERK_DEMO_VERDICT_DIR").ok().filter(|d| !d.is_empty()) {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => fixed_go_store_dir(),
+    };
+    if let Err(e) = store.and_then(|d| write_verdict(&d, card, gate, result, &f, &pid, &trace)) {
+        jsonl(home, role, card, &trace, "demo.refused", &format!("{},\"gate\":\"{}\",\"why\":{}", fail_extra("verdict-unstored"), gate, json_str(&e)));
+        // the registered refusal event: an unstored verdict is one the land will refuse
+        emit_spine_reason(home, "demo.refused", role, card, &trace, &format!("verdict-unstored-{gate}"));
+        eprintln!("werk-demo: verdict for gate {gate} not stored: {e}");
+    }
 }
 
 // === AC1 (#3443) — werk-demo RUNS the 5 gates itself via headless `claude -p`,
@@ -3365,7 +3394,12 @@ pub fn run_demo() -> R<DemoOutcome> {
             return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; everything is in — {owner} was told to post the go with their own vouch"), exit: 0 });
         }
         let head = tested_head(&home, card, &run_id).ok_or_else(|| format!("no go row: no push of #{card} recorded for run {run_id}"))?;
-        go_approval_body(card, &run_id, &head, &go_row_title(&home, card))
+        // #5129 S2 — each red review's waiver, digested by chorus-go's one findings_digest
+        let waives = red_reviews(&witness, card, &round, &patch).into_iter()
+            .map(|(g, f)| findings_digest_via_chorus_go(&g, &f).map(|d| (g, d)))
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(|why| format!("vouches complete but the go row was not posted: {why}"))?;
+        go_approval_body_waiving(card, &run_id, &head, &go_row_title(&home, card), &waives)
             .and_then(|body| post_go_approval(&home, &owner, &body))
             .map_err(|why| format!("vouches complete but the go row was refused: {why}"))?;
         let msg = jeff_go_message(&witness, card, &round, &patch, &owner, &approvals_link(), &ac_checklist(&cv));

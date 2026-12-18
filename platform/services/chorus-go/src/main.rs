@@ -42,11 +42,22 @@ fn main() {
         Some("check") => {
             let card = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
             let round = args.get(2).cloned().unwrap_or_default();
-            match chorus_go::serve::land_go(&store, card, &round) {
+            // #5129 S3 — werk-merge passes the patch_id of the HEAD it merges; every verdict must be at it
+            let patch = args.get(3).cloned().unwrap_or_default();
+            match chorus_go::serve::land_go(&store, card, &round, &patch) {
                 Ok(LandGo::Signed) => { println!("chorus-go: #{card} round {} — go signed by Jeff's passkey", short(&round)); 0 }
                 Ok(LandGo::NoPasskey) => { println!("chorus-go: no passkey registered — the go is not signed yet (#4710)"); 0 }
                 Err(e) => { eprintln!("chorus-go: refused: {e}"); 1 }
             }
+        }
+        // #5129 S2 — the one findings digest, for werk-demo's go row: `chorus-go digest <gate>` with the
+        // gate's findings on stdin. Pure; a wrong digest in a row only blocks its land, never passes it.
+        Some("digest") => {
+            let gate = args.get(1).cloned().unwrap_or_default();
+            let mut findings = String::new();
+            if gate.is_empty() || std::io::Read::read_to_string(&mut std::io::stdin(), &mut findings).is_err() {
+                eprintln!("usage: chorus-go digest <gate>  (findings on stdin)"); 2
+            } else { println!("{}", findings_digest(&[(gate.as_str(), findings.as_str())])); 0 }
         }
         Some("check-step") => {
             let (dag, run, step) = (args.get(1).cloned().unwrap_or_default(), args.get(2).cloned().unwrap_or_default(), args.get(3).cloned().unwrap_or_default());
@@ -55,7 +66,7 @@ fn main() {
                 Err(e) => { eprintln!("chorus-go: refused: {e}"); 1 }
             }
         }
-        _ => { eprintln!("usage: chorus-go serve | register-link | check <card> <round> | check-step <dag> <run> <step>"); 2 }
+        _ => { eprintln!("usage: chorus-go serve | register-link | check <card> <round> <patch> | check-step <dag> <run> <step>"); 2 }
     };
     std::process::exit(code);
 }

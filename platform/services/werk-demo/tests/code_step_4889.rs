@@ -74,13 +74,20 @@ esac
     std::env::set_var("CHORUS_MEM_FLOOR_DISABLE", "1");
     std::env::set_var("CHORUS_TRACE_ID", "t4889");
     std::env::set_var("CHORUS_HOOK_SHIM", "/nonexistent/chorus-hook-shim-4889");
+    // #5129 — the verdict store write goes to a scratch dir, never the real store
+    let verdicts = tmp("verdicts");
+    std::env::set_var("WERK_DEMO_VERDICT_DIR", &verdicts);
 
-    // a /code-review finding fails the step, named with file and line
+    // a /code-review finding makes the review red, named with file and line
     std::env::set_var("CHORUS_DEMO_ROUND", "r1");
     let red = run_gate_step(4889, "silas", &home, "code").unwrap();
     assert!(red.message.contains(": fail") && red.message.contains("src:code-review a.rs:1 — b is undefined"), "{}", red.message);
-    // B7 (Wren 16:32): a red review fails its step, so nothing after it runs
-    assert_eq!(red.exit, 1, "{}", red.message);
+    // #5129 S2 — a red review no longer aborts the demo: it goes on to Jeff's go marked RED,
+    // and lands only on his signed waiver (chorus-go land_reviews). Was B7's exit 1.
+    assert_eq!(red.exit, 0, "a red review reaches the go: {}", red.message);
+    let stored = fs::read_to_string(verdicts.join("verdicts").join(format!("4889-{}-code.json",
+        werk_demo::current_patch_id("silas", 4889)))).unwrap();
+    assert!(stored.contains("\"result\":\"fail\"") && stored.contains("b is undefined"), "the red is stored for the land: {stored}");
     let calls = fs::read_to_string(&log).unwrap();
     let w = werk.canonicalize().unwrap();
     assert!(calls.lines().any(|l| l.starts_with(&format!("{} |", w.display())) && l.contains(&format!("/code-review medium --max-findings all {main}...HEAD"))),
@@ -110,6 +117,7 @@ esac
     git(&werk, &["commit", "-q", "-am", "card 2"]);
     std::env::set_var("CHORUS_DEMO_ROUND", "r3");
     let bad = run_gate_step(4889, "silas", &home, "code").unwrap();
+    // #5129 NEGATIVE PROOF (Silas 16:10): an ERROR review still fails its step: a broken review never reaches the go
     assert_eq!(bad.exit, 1, "{}", bad.message);
     assert!(bad.message.contains("src:security no findings list"), "{}", bad.message);
 

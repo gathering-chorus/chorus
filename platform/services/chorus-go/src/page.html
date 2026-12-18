@@ -22,6 +22,10 @@ button { flex:1; font:inherit; font-weight:700; font-size:1.25rem; padding:18px 
 button.go { background:var(--go); } button.no { background:var(--no); } button.reg { background:var(--go); }
 button:disabled { opacity:.45; }
 #msg { min-height:1.5em; font-weight:600; }
+/* #5129 S2 — a red review this go overrules: its gate and the stored findings, word for word */
+.red { border-left:4px solid var(--no); padding:8px 10px; border-radius:6px; background:color-mix(in srgb, var(--no) 10%, transparent); }
+.red b { color:var(--no); }
+.red .f { font-size:.92rem; white-space:pre-wrap; overflow-wrap:anywhere; }
 </style>
 </head>
 <body>
@@ -86,8 +90,17 @@ async function approvalsPage() {
     const yes = document.createElement("button"); yes.className = "go"; yes.textContent = "Approve";
     const no = document.createElement("button"); no.className = "no"; no.textContent = "Decline";
     const note = document.createElement("div"); note.className = "meta";
-    row.append(yes, no); card.append(t, m, act, row, note); $("asks").append(card);
+    // #5129 S2 — each red review this go overrules, with the stored findings (text only, never HTML)
+    const reds = (a.reds || []).map((r) => {
+      const box = document.createElement("div"); box.className = "red";
+      const h = document.createElement("b"); h.textContent = `${r.gate} review: RED`;
+      const f = document.createElement("div"); f.className = "f"; f.textContent = r.findings;
+      box.append(h, f); return box;
+    });
+    if (reds.length) { yes.textContent = `Go, overruling ${reds.length} red review${reds.length > 1 ? "s" : ""}`; }
+    row.append(yes, no); card.append(t, m, act, ...reds, row, note); $("asks").append(card);
     if (a.state && a.state !== "signed-not-sent") { note.textContent = a.state; }
+    if (a.blocked) { yes.disabled = true; note.textContent = `This go cannot land: ${a.blocked}`; }
     if (a.state === "signed-not-sent") {
       // #4642: Jeff's go is recorded but its run never took it. Re-sending needs no new Face ID:
       // the server re-verifies the signature it recorded, as the land will.
@@ -105,7 +118,8 @@ async function approvalsPage() {
     const decide = async (decision) => {
       yes.disabled = no.disabled = true; note.textContent = "Waiting for Face ID…";
       try {
-        const ch = await post("/go/api/approvals/challenge", { row: a.row });
+        // #5129 S2 — echo back the digest of the reds shown, so a go signs only what Jeff saw
+        const ch = await post("/go/api/approvals/challenge", { row: a.row, shown: a.shown || "" });
         if (ch.ok === false) { note.textContent = ch.text; return; }
         const cred = await navigator.credentials.get({ publicKey: {
           challenge: unb64(decision === "approve" ? ch.challengeApprove : ch.challengeDecline), rpId: ch.rpId,

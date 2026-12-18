@@ -85,6 +85,8 @@ fn each_step_exits_by_what_it_recorded() {
     std::env::set_var("CHORUS_DEMO_ROUND", "r4502");
     std::env::set_var("CHORUS_TRACE_ID", "t4502");
     std::env::set_var("CHORUS_HOOK_SHIM", "/nonexistent/chorus-hook-shim-4515");
+    // #5129 — the verdict store write goes to a scratch dir, never the real store
+    std::env::set_var("WERK_DEMO_VERDICT_DIR", tmp("verdicts"));
 
     // NEGATIVE PROOF: the model fails → the gate records "error" → exit 1, named
     fs::write(&fail_flag, "").unwrap();
@@ -99,6 +101,8 @@ fn each_step_exits_by_what_it_recorded() {
     fs::write(home.join("red"), "").unwrap();
     let red = run_gate_step(4502, "wren", &home, "code").unwrap();
     assert!(red.message.contains(": fail"), "{}", red.message);
+    // #5129 S2 — a red verdict exits 0: it informs, and Jeff's signed go decides (an error is exit 1 above)
+    assert_eq!(red.exit, 0, "{}", red.message);
     fs::remove_file(home.join("red")).unwrap();
     // #4889 (Jeff 11-05 10:06) — at the same commit the finding carries forward: a re-run
     // never clears a red by the reviewer changing its mind

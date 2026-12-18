@@ -39,6 +39,7 @@ include!("../../shared/crate_dirs.rs"); // #5060 AC3 crate_rel_dir
 include!("../../shared/crate_bins.rs"); // #5060 AC3 build_inputs
 include!("../../shared/pkg_json.rs"); // #5060 AC3 ts_build_inputs
 include!("../../shared/target_werk.rs"); // #4522 a target repo's werk
+include!("../../shared/patch_id.rs"); // #5129 S3 the patch every review verdict must be at
 
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
@@ -557,9 +558,11 @@ pub fn merge_atomic(card: u64, role: &str, home: &Path, werk_base: &Path, accept
 /// #4710 — ask chorus-go (subprocess, like git and gh: this verb has no deps)
 /// whether Jeff's passkey signed this card's go for this round. A missing
 /// chorus-go refuses: a guard whose checker is gone must not pass.
-pub fn go_check(card: u64, round: &str) -> R<String> {
+/// #5129 S3 — and passes `patch`, the patch_id of the HEAD being merged: chorus-go requires every
+/// stored review verdict to be at exactly that patch (Silas 16:03, "thread P to werk-merge").
+pub fn go_check(card: u64, round: &str, patch: &str) -> R<String> {
     let bin = std::env::var("CHORUS_GO_BIN").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "chorus-go".to_string());
-    let out = std::process::Command::new(&bin).args(["check", &card.to_string(), round]).output()
+    let out = std::process::Command::new(&bin).args(["check", &card.to_string(), round, patch]).output()
         .map_err(|e| format!("go-unsigned: cannot run {} to check Jeff's signed go ({}) — refusing to merge (#4710)", bin, e))?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().to_string();
     if out.status.success() { Ok(text) } else { Err(format!("go-unsigned: {}", text)) }
@@ -632,7 +635,9 @@ fn merge_steps(card: u64, role: &str, home: &Path, werk_base: &Path, atomic: boo
     // her; the step cannot tell who answered it. chorus-go re-verifies the go
     // Jeff's passkey signed for this card and this round (the werk HEAD). With
     // no passkey registered it says so and the land goes on as before.
-    let go = go_check(card, &head_sha)
+    // #5129 S3 — the patch of what this land merges; the reviews must be of exactly this
+    let patch = git_patch_id(&werk_s);
+    let go = go_check(card, &head_sha, &patch)
         .map_err(|e| { jsonl(home, role, card, &trace, "merge.refused", &fail_extra("go-unsigned")); e })?;
     jsonl(home, role, card, &trace, "merge.go.checked", &format!(",\"go\":\"{}\"", go.replace('"', "'")));
 

@@ -73,3 +73,32 @@ fn the_go_row_names_the_card_once() {
     let b = go_approval_body(4771, "r1", HEAD, "Fix go automation").unwrap();
     assert!(b.contains(r##""approvalSubject":"#4771 Fix go automation""##), "{b}");
 }
+
+/// #5129 S2 — a go over red reviews carries {gate: findings digest} inside the action Jeff signs,
+/// and the digest comes from chorus-go's one findings_digest (`chorus-go digest`), never a copy.
+/// NEGATIVE PROOFS: a non-gate key, a malformed digest, and a chorus-go that gives no digest post no row.
+#[test]
+fn a_red_go_row_waives_each_red_gate_by_its_findings_digest_5129() {
+    use werk_demo::{findings_digest_via_chorus_go, go_approval_body_waiving};
+    let d = "a".repeat(64);
+    let b = go_approval_body_waiving(5129, "r1", HEAD, "t", &[("code".into(), d.clone())]).unwrap();
+    let want = format!(r#"\"round\":\"{HEAD}\",\"waives\":{{\"code\":\"{d}\"}}}}""#);
+    assert!(b.contains(&want), "{b}\nwant {want}");
+    assert!(!go_approval_body(5129, "r1", HEAD, "t").unwrap().contains("waives"), "an all-green go waives nothing");
+    for (g, d) in [("land", "a".repeat(64)), ("code", "short".to_string()), ("code", "A".repeat(64))] {
+        assert!(go_approval_body_waiving(5129, "r1", HEAD, "t", &[(g.into(), d.clone())]).is_err(), "{g} {d}");
+    }
+    // the digest is chorus-go's: a stand-in that echoes a fixed digest for its args and stdin
+    let dir = std::env::temp_dir().join(format!("wd-digest-5129-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("chorus-go");
+    std::fs::write(&bin, format!("#!/bin/sh\n[ \"$1\" = digest ] && [ \"$2\" = code ] && [ \"$(cat)\" = 'the finding' ] && echo {d} && exit 0\nexit 3\n")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("CHORUS_GO_BIN", &bin);
+    assert_eq!(findings_digest_via_chorus_go("code", "the finding").unwrap(), d);
+    assert!(findings_digest_via_chorus_go("code", "another finding").is_err(), "no digest, no row");
+    std::env::set_var("CHORUS_GO_BIN", "/nonexistent/chorus-go");
+    assert!(findings_digest_via_chorus_go("code", "the finding").is_err());
+    std::env::remove_var("CHORUS_GO_BIN");
+}

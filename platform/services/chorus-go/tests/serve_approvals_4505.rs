@@ -1,6 +1,6 @@
 // @test-type: unit — hermetic: serve::handle on a loopback port, a scratch go store, a software P-256 key for the phone, and a fake door (curl), identity mint and cards that only record; no real row or card is written.
 // @domain: security
-// @card: #4505
+// @card: #4505 #5129
 // @owner: wren
 //! #4505 — the approvals routes end to end: Jeff's one list, a challenge per ask,
 //! his passkey decision written as his own row, and an approved `cards add`
@@ -302,8 +302,14 @@ fn two_go_world(tag: &str) -> World {
         go("approval-go-4771-old", OLD_RUN, "2026-11-02T17:32:00-05:00"),
         go("approval-go-4771-new", NEW_RUN, "2026-11-02T22:31:00Z")]}).to_string()).unwrap();
     std::fs::write(w.root.join("decisions.json"), json!({"data": []}).to_string()).unwrap();
+    // #5129 S2 — the newest run's demo stored its review results (all green here). One file per
+    // card, patch and gate: a later run of the same patch replaces an earlier run's result.
+    for g in ["code", "arch", "quality"] {
+        verdicts::write_verdict(&w.root.join("go"), 4771, g, "pass", "no findings", "p1", NEW_RUN).unwrap();
+    }
     w
 }
+mod verdicts { include!("../../shared/verdict_store.rs"); }
 fn supersede(w: &World, run: &str) {
     // go_run asks cicd-go for go-<run> first; both ids read Aborted
     std::fs::write(w.root.join("aborted"), format!("{run}\ngo-{run}\n")).unwrap();
@@ -333,7 +339,10 @@ fn negative_proof_a_decide_racing_the_supersede_writes_nothing_and_answers_no_ru
     let w = two_go_world("stale-decide");
     let srv = serve(&w, &p);
     std::env::set_var("CHORUS_WERK_BASE", w.root.join("werk"));
-    // Jeff opens the old go while it is the card's only one…
+    // Jeff opens the old go while it is the card's only one (its run's reviews are the stored ones)…
+    for g in ["code", "arch", "quality"] {
+        verdicts::write_verdict(&w.root.join("go"), 4771, g, "pass", "no findings", "p1", OLD_RUN).unwrap();
+    }
     let both = std::fs::read_to_string(w.root.join("approvals.json")).unwrap();
     let only_old: Value = serde_json::from_str(&both).unwrap();
     let only_old = json!({"data": [only_old["data"][0].clone()]});
@@ -476,4 +485,43 @@ fn the_land_reads_a_prefixed_decision_from_the_door_4771() {
     let (c, b) = http(&srv.addr, "POST", "/go/api/approvals/resend", &json!({"row": row}).to_string());
     assert_eq!(c, 200, "{b}");
     assert!(w.read("dagu.log").contains("decision=go"), "{}", w.read("dagu.log"));
+}
+
+/// #5129 S2 — a go over a RED review: the list shows the red gate with the stored findings and the
+/// digest of what it showed; the challenge opens only with that digest echoed back (what Jeff saw is
+/// what he signs, Silas 16:10). NEGATIVE PROOFS: findings that changed after the page showed them,
+/// and a go whose signed waiver doesn't cover the red, are refused before any Face ID.
+#[test]
+fn a_red_review_is_shown_on_the_go_and_signs_only_as_shown_5129() {
+    let p = Phone::new();
+    let w = two_go_world("red-5129");
+    let red = "src:code a.rs:1 — item 2 — the loop never ends";
+    verdicts::write_verdict(&w.root.join("go"), 4771, "code", "fail", red, "p1", NEW_RUN).unwrap();
+    // the row's action carries the waiver for exactly that finding
+    let a: Value = serde_json::from_str(&w.read("approvals.json")).unwrap();
+    let mut a = a; let act: Value = serde_json::from_str(a["data"][1]["approvalAction"].as_str().unwrap()).unwrap();
+    let mut act = act; act["waives"] = json!({"code": findings_digest(&[("code", red)])});
+    a["data"][1]["approvalAction"] = json!(act.to_string());
+    std::fs::write(w.root.join("approvals.json"), a.to_string()).unwrap();
+    let srv = serve(&w, &p);
+    std::env::set_var("CHORUS_WERK_BASE", w.root.join("werk"));
+    let (c, b) = http(&srv.addr, "GET", "/go/api/approvals", "");
+    assert_eq!(c, 200, "{b}");
+    let row = b["approvals"].as_array().unwrap().iter().find(|r| r["row"] == "approval-go-4771-new").cloned().unwrap();
+    assert_eq!(row["reds"][0]["gate"], "code");
+    assert_eq!(row["reds"][0]["findings"], red, "the page shows the stored bytes");
+    assert!(row.get("blocked").is_none(), "{row}");
+    let shown = row["shown"].as_str().unwrap().to_string();
+    assert!(!shown.is_empty());
+    // NEGATIVE PROOF: nothing echoed, or a stale view, opens no challenge
+    let (c, b) = http(&srv.addr, "POST", "/go/api/approvals/challenge", &json!({"row": "approval-go-4771-new"}).to_string());
+    assert_eq!(c, 403, "{b}");
+    assert!(b["text"].as_str().unwrap().contains("changed since this page showed them"), "{b}");
+    let (c, b) = http(&srv.addr, "POST", "/go/api/approvals/challenge", &json!({"row": "approval-go-4771-new", "shown": shown}).to_string());
+    assert_eq!(c, 200, "signs exactly what was shown: {b}");
+    // NEGATIVE PROOF: the stored finding changes after the page showed it
+    verdicts::write_verdict(&w.root.join("go"), 4771, "code", "fail", "a different finding", "p1", NEW_RUN).unwrap();
+    let (c, b) = http(&srv.addr, "POST", "/go/api/approvals/challenge", &json!({"row": "approval-go-4771-new", "shown": shown}).to_string());
+    assert_eq!(c, 403, "{b}");
+    assert!(b["text"].as_str().unwrap().contains("cannot land"), "the waiver no longer covers it: {b}");
 }

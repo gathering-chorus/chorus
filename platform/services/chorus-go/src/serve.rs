@@ -147,9 +147,10 @@ pub fn handle(store: &Store, mut s: TcpStream) -> Result<(), String> {
             rows.extend(signed_not_sent()?);
             // #5129 AC4 — a go ask whose card is Done or whose dagu run is gone leaves the list (#4977).
             let rows = drop_stale_gos(rows, card_is_done, run_gone);
-            Ok(json!({"ok": true, "approvals": rows}))
+            // #5129 S2 — each go shows the red reviews it overrules, from the stored verdicts
+            Ok(json!({"ok": true, "approvals": rows.into_iter().map(|r| with_overrule(store, r)).collect::<Vec<_>>()}))
         }),
-        ("POST", "/go/api/approvals/challenge") => approval_challenge_for(store, &field(&json_body(), "row")),
+        ("POST", "/go/api/approvals/challenge") => { let v = json_body(); approval_challenge_for(store, &field(&v, "row"), &field(&v, "shown")) }
         ("POST", "/go/api/approvals/decide") => {
             let v = json_body();
             decide(store, &field(&v, "row"), &field(&v, "nonce"), &field(&v, "decision"),
@@ -403,7 +404,27 @@ fn refuse_stale_go(row: &str, action: &str) -> Result<(), String> {
     Err(stale_go_refusal(card, &why, newest.as_deref()))
 }
 
-fn approval_challenge_for(store: &Store, row: &str) -> Result<Value, String> {
+/// #5129 S2 — the go's overrule, read from this server's store (in prod the same ~/.chorus/go the
+/// land reads from the fixed home) for its signed run: the red reviews it waives (gate + stored
+/// findings) and why it cannot be signed, if the land would refuse. The page is a guard for Jeff,
+/// not the enforcement: if the two stores ever differ, the land refuses, never passes.
+fn go_overrule(store: &Store, g: &GoAction) -> (Vec<Value>, Option<String>) {
+    overrule_view(&store.verdicts_for_run(g.card, &g.run), &g.waives)
+}
+
+/// A go row on Jeff's list carries `reds` (what his go overrules) and `blocked` (why it can't land).
+fn with_overrule(store: &Store, mut r: Value) -> Value {
+    if s_of(&r, "kind") != "go" { return r; }
+    if let Ok(g) = go_action(&s_of(&r, "action")) {
+        let (reds, blocked) = go_overrule(store, &g);
+        r["shown"] = json!(shown_digest(&reds));
+        r["reds"] = json!(reds);
+        if let Some(b) = blocked { r["blocked"] = json!(b); }
+    }
+    r
+}
+
+fn approval_challenge_for(store: &Store, row: &str, shown: &str) -> Result<Value, String> {
     let pk = store.passkey()?.ok_or("no passkey registered yet: run `chorus-go register-link` on the Library")?;
     let r = row_now(row)?;
     if r.state != "pending" { return Err("this ask was already decided".into()); }
@@ -412,6 +433,13 @@ fn approval_challenge_for(store: &Store, row: &str) -> Result<Value, String> {
         let g = go_action(&r.action)?;
         if r.round_now.as_deref() != Some(g.round.as_str()) {
             return Err(format!("this go is for round {}; the demo moved on, so wait for the new one", short(&g.round)));
+        }
+        // #5129 S2 — never ask Jeff to sign a go the land would refuse on its reviews, and only
+        // when the reviews he was shown are still the stored ones (one read here, digested here)
+        let (reds, blocked) = go_overrule(store, &g);
+        if let Some(why) = blocked { return Err(format!("this go cannot land: {why}")); }
+        if shown_digest(&reds) != shown {
+            return Err("the review results changed since this page showed them; reload before signing".into());
         }
     }
     let sha = action_sha(&r.action);
@@ -505,26 +533,30 @@ fn iso(secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-/// #4642 — what the land asks (`chorus-go check <card> <round>`): Jeff's go for this card at this
-/// round, read from the door's rows and re-verified against his passkey. One go path.
-pub fn land_go(store: &Store, card: u64, round: &str) -> Result<LandGo, String> {
-    // #5129 — land-side gate-verdict enforcement is intentionally NOT added here. The demo is the
-    // enforcement point: a red review aborts its own demo pipeline step, so a red card never reaches
-    // the go. A go-page OVERRULE ({gate, patch_id, findings_digest} authority) is the #5129 reopen,
-    // not this land. land_go re-verifies only that Jeff's passkey signed THIS card's go for THIS round;
-    // it never gated on review verdicts on main, so the AC3 split removed nothing here.
-    let Some(pk) = store.passkey()? else { return Ok(LandGo::NoPasskey) };
+/// #4642 — what the land asks (`chorus-go check <card> <round> <patch>`): Jeff's go for this card at
+/// this round, read from the door's rows and re-verified against his passkey. One go path.
+/// #5129 S3 — then the reviews: the verdicts the signed run stored (in the FIXED store, never an env
+/// path), every one at `patch` (werk-merge's patch_id of the HEAD it merges), each gate passed or
+/// waived inside Jeff's signed go (review_clearance). No passkey: a red, missing or unmeasured
+/// review still blocks; only a signed go can carry a waiver (Silas 12-18, hole #1).
+pub fn land_go(store: &Store, card: u64, round: &str, patch: &str) -> Result<LandGo, String> {
+    let verdicts = Store { dir: fixed_go_store_dir()? };
+    let Some(pk) = store.passkey()? else {
+        land_reviews(&verdicts, card, patch, None)?;
+        return Ok(LandGo::NoPasskey);
+    };
     let door = door_get("/decisions/approvals")
         .and_then(|a| door_get("/decisions/approvaldecisions").map(|d| (a, d)))
         .and_then(|(a, d)| land_go_from_rows(&pk, &a, &d, card, round));
-    match door {
-        Ok(()) => Ok(LandGo::Signed),
-        // break-glass (Silas 19:27): the door has no row (a failed mint) or cannot answer; the
-        // signed record chorus-go wrote before the door POST still lands, re-verified.
+    // break-glass (Silas 19:27): the door has no row (a failed mint) or cannot answer; the
+    // signed record chorus-go wrote before the door POST still lands, re-verified.
+    let go = match door {
+        Ok(g) => g,
         Err(door_why) => land_go_from_local(&pk, store, card, round)
-            .map(|_| LandGo::Signed)
-            .map_err(|local_why| format!("{door_why}; {local_why} (#4642)")),
-    }
+            .map_err(|local_why| format!("{door_why}; {local_why} (#4642)"))?,
+    };
+    land_reviews(&verdicts, card, patch, Some(&go))?;
+    Ok(LandGo::Signed)
 }
 
 /// Go rows Jeff approved whose run still waits at its go step: his decision is recorded, the run

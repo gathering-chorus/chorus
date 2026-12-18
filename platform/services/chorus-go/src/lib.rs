@@ -25,6 +25,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod serve;
 
+// #5129 AC3 — the one findings digest an overrule waiver signs; werk-demo includes the same file.
+include!("../../shared/review_digest.rs");
+// #5129 — the review gate set (the waivable gates) and the fixed verdict store location, shared
+// with werk-demo (ADR-032 include, no cross-crate dep).
+include!("../../shared/review_gates.rs");
+#[allow(dead_code)]
+mod verdict_store { include!("../../shared/verdict_store.rs"); }
+pub use verdict_store::fixed_go_store_dir;
+
 pub type R<T> = Result<T, String>;
 
 
@@ -374,6 +383,147 @@ impl Store {
     }
 }
 
+/// #5129 S1 — one review gate's verdict of record for one card at one patch. Written by the
+/// pipeline (werk-demo run-gate, as the account dagu runs under) into this store's 0700
+/// `verdicts/` dir, which no role account can write. The role-appendable werk-demo.jsonl is a log,
+/// never read for a verdict (Silas 12-18, ruling 1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Verdict {
+    pub gate: String,
+    pub result: String,
+    pub findings: String,
+    pub patch_id: String,
+    pub run_id: String,
+}
+
+/// #5129 AC3 — the land's review rule (Silas 12-18 guardrails). Clear only when: every expected
+/// gate has exactly one stored verdict; all verdicts are at one patch; each gate passed, or failed
+/// and Jeff's signed `waives[gate]` equals the digest of that gate's STORED findings. A missing
+/// verdict, an "error" (unmeasured) gate, or a waiver keyed by anything but a review gate blocks.
+/// Pure: the caller reads the verdicts from the fixed store and the waives from the signed go.
+pub fn review_clearance(verdicts: &[Verdict], gates: &[&str], waives: &std::collections::BTreeMap<String, String>, patch: &str) -> R<()> {
+    if let Some(k) = waives.keys().find(|k| !gates.contains(&k.as_str())) {
+        return Err(format!("a waiver for '{k}' is refused: only review gates {gates:?} can be waived"));
+    }
+    let mut blocks = Vec::new();
+    for g in gates {
+        let mine: Vec<&Verdict> = verdicts.iter().filter(|v| v.gate == *g).collect();
+        let v = match mine.as_slice() {
+            [] => { blocks.push(format!("{g}: no stored verdict")); continue }
+            [one] => *one,
+            _ => { blocks.push(format!("{g}: {} stored verdicts for one gate", mine.len())); continue }
+        };
+        match v.result.as_str() {
+            "pass" => {}
+            "fail" => match waives.get(*g) {
+                Some(d) if *d == findings_digest(&[(g, v.findings.as_str())]) => {}
+                Some(_) => blocks.push(format!("{g}: red, and the waiver signed other findings than the stored ones")),
+                None => blocks.push(format!("{g}: red, not waived")),
+            },
+            other => blocks.push(format!("{g}: {other} (unmeasured), never waivable")),
+        }
+    }
+    // Silas 16:03 — every verdict at THE patch the land is merging (werk-merge passes patch_id(HEAD)),
+    // never just "one patch": an empty patch matches nothing.
+    if patch.is_empty() { blocks.push("no patch to bind the verdicts to".into()); }
+    for v in verdicts.iter().filter(|v| v.patch_id != patch) {
+        blocks.push(format!("{}: verdict is for patch {}, not the merged {}", v.gate, short(&v.patch_id), short(patch)));
+    }
+    if blocks.is_empty() { Ok(()) } else { Err(format!("review not clear: {}", blocks.join("; "))) }
+}
+
+/// #5129 S3 — the land's review step over the fixed verdict store. With Jeff's verified go: the
+/// verdicts its signed run stored, waived only by the waives inside that signed action. With no
+/// passkey (`go` None): the verdicts at this patch, and NO waiver at all, so a red, missing or
+/// unmeasured review blocks (Silas 12-18, hole #1). A go replayed onto another run finds none of
+/// that run's verdicts and blocks.
+pub fn land_reviews(verdicts: &Store, card: u64, patch: &str, go: Option<&GoAction>) -> R<()> {
+    match go {
+        Some(g) => review_clearance(&verdicts.verdicts_for_run(card, &g.run), &REVIEW_GATES, &g.waives, patch),
+        None => review_clearance(&verdicts.verdicts(card, patch), &REVIEW_GATES, &Default::default(), patch),
+    }
+}
+
+/// #5129 S2 — what the go page shows Jeff before he signs, and whether it may be signed at all.
+/// Each red gate with its STORED findings (the exact bytes the land digests: guardrail 1), and
+/// whether the go row's signed waiver covers them. Refusal = the land's own rule over the same
+/// verdicts (review_clearance at their patch), so the page never lets Jeff sign a go the land would
+/// refuse, and never shows him findings other than the ones he is waiving. Pure.
+pub fn overrule_view(verdicts: &[Verdict], waives: &std::collections::BTreeMap<String, String>) -> (Vec<Value>, Option<String>) {
+    let reds = verdicts.iter().filter(|v| v.result == "fail").map(|v| {
+        let covered = waives.get(&v.gate) == Some(&findings_digest(&[(v.gate.as_str(), v.findings.as_str())]));
+        json!({"gate": v.gate, "findings": v.findings, "waived": covered})
+    }).collect();
+    let patch = verdicts.first().map(|v| v.patch_id.as_str()).unwrap_or("");
+    (reds, review_clearance(verdicts, &REVIEW_GATES, waives, patch).err())
+}
+
+/// #5129 S2 (Silas 16:10, guardrail 1) — one digest of everything the page showed as red: the
+/// page sends it back with the challenge, and the server refuses unless a fresh read of the store
+/// gives the same, so what Jeff saw == what he signs == what is stored. Pure over `overrule_view`'s reds.
+pub fn shown_digest(reds: &[Value]) -> String {
+    // no red shown is "" (nothing waived), so an all-green go needs nothing echoed back
+    if reds.is_empty() { return String::new(); }
+    let pairs: Vec<(String, String)> = reds.iter().map(|r| (
+        r.get("gate").and_then(Value::as_str).unwrap_or("").to_string(),
+        r.get("findings").and_then(Value::as_str).unwrap_or("").to_string())).collect();
+    let refs: Vec<(&str, &str)> = pairs.iter().map(|(g, f)| (g.as_str(), f.as_str())).collect();
+    findings_digest(&refs)
+}
+
+/// The file a verdict lives in: `<card>-<patch_id>-<gate>.json`. Anything outside [A-Za-z0-9_] in
+/// the patch or gate becomes `_`, so no name can step out of `verdicts/`. Pure.
+pub fn verdict_file_name(card: u64, patch_id: &str, gate: &str) -> String {
+    format!("{}{}.json", verdict_prefix(card, patch_id), file_safe(gate))
+}
+
+fn file_safe(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
+}
+
+fn verdict_prefix(card: u64, patch_id: &str) -> String {
+    format!("{card}-{}-", file_safe(patch_id))
+}
+
+impl Store {
+    /// #5129 S1 — every gate verdict recorded for this card at this patch. A file counts only when
+    /// its body agrees with its slot (same patch_id, gate named in the file name), so a file copied
+    /// or renamed from another patch never stands in for this one.
+    pub fn verdicts(&self, card: u64, patch_id: &str) -> Vec<Verdict> {
+        let prefix = verdict_prefix(card, patch_id);
+        let Ok(rd) = fs::read_dir(self.dir.join("verdicts")) else { return Vec::new() };
+        let mut out = Vec::new();
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if !name.starts_with(&prefix) || !name.ends_with(".json") { continue; }
+            let Some(v) = read_json(&e.path()) else { continue };
+            let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let vd = Verdict { gate: s("gate"), result: s("result"), findings: s("findings"), patch_id: s("patch_id"), run_id: s("run_id") };
+            if vd.patch_id != patch_id || name != verdict_file_name(card, patch_id, &vd.gate) { continue; }
+            out.push(vd);
+        }
+        out
+    }
+
+    /// #5129 S3 — every gate verdict for this card written by this run (the run Jeff's go signed).
+    /// The file must agree with its slot (name rebuilt from the body), so a renamed file never counts.
+    pub fn verdicts_for_run(&self, card: u64, run: &str) -> Vec<Verdict> {
+        let prefix = format!("{card}-");
+        let Ok(rd) = fs::read_dir(self.dir.join("verdicts")) else { return Vec::new() };
+        let mut out = Vec::new();
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if !name.starts_with(&prefix) || !name.ends_with(".json") { continue; }
+            let Some(v) = read_json(&e.path()) else { continue };
+            let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let vd = Verdict { gate: s("gate"), result: s("result"), findings: s("findings"), patch_id: s("patch_id"), run_id: s("run_id") };
+            if run.is_empty() || vd.run_id != run || name != verdict_file_name(card, &vd.patch_id, &vd.gate) { continue; }
+            out.push(vd);
+        }
+        out
+    }
+}
+
 /// Register a passkey from the browser's create() answer. The public key is the
 /// SPKI the browser hands back (AuthenticatorAttestationResponse.getPublicKey()).
 pub fn register(store: &Store, token: &str, cred_id: &str, spki: &str, client_data_json: &[u8], rp_id: &str, origin: &str) -> R<Passkey> {
@@ -484,6 +634,9 @@ pub struct GoAction {
     pub card: u64,
     pub run: String,
     pub round: String,
+    /// #5129 AC3 — Jeff's overrule: {review gate: findings_digest of that gate's stored findings}.
+    /// Inside the signed action, so the passkey signature and the single-use nonce cover it.
+    pub waives: std::collections::BTreeMap<String, String>,
 }
 
 /// A go row's action is a JSON object {card, run, round} and nothing else. A cards-add argv
@@ -491,11 +644,23 @@ pub struct GoAction {
 pub fn go_action(action: &str) -> R<GoAction> {
     let v: Value = serde_json::from_str(action).map_err(|_| "not a go action: not JSON".to_string())?;
     let o = v.as_object().ok_or("not a go action: not an object")?;
-    // #5129 — a go action is {card, run, round} ONLY. The AC3 overrule's `waives` key was reverted (it
-    // returns on the #5129 reopen); any other key is refused here. No prod go ever carried waives — the
-    // overrule never landed — so there is no pre-revert go row to migrate.
-    if o.keys().any(|k| !matches!(k.as_str(), "card" | "run" | "round")) {
-        return Err("not a go action: it carries card, run and round".into());
+    // #5129 — a go action is {card, run, round} plus, on an overrule, `waives`: an object of
+    // {review gate: 64-hex findings digest}. Any other key, a non-gate waiver key ("land"), or a
+    // malformed digest is refused here, before anything is signed (Silas 12-18, guardrail 2).
+    if o.keys().any(|k| !matches!(k.as_str(), "card" | "run" | "round" | "waives")) {
+        return Err("not a go action: it carries card, run, round and, on an overrule, waives".into());
+    }
+    let mut waives = std::collections::BTreeMap::new();
+    if let Some(w) = o.get("waives") {
+        let w = w.as_object().ok_or("not a go action: waives is not an object of gate to digest")?;
+        for (g, d) in w {
+            if !REVIEW_GATES.contains(&g.as_str()) {
+                return Err(format!("not a go action: '{g}' is not a review gate and cannot be waived"));
+            }
+            let d = d.as_str().filter(|d| d.len() == 64 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                .ok_or_else(|| format!("not a go action: the waiver for {g} is not a findings digest"))?;
+            waives.insert(g.clone(), d.to_string());
+        }
     }
     let card = o.get("card").and_then(Value::as_u64).filter(|c| *c > 0).ok_or("not a go action: no card")?;
     let run = o.get("run").and_then(Value::as_str).ok_or("not a go action: no run")?;
@@ -506,7 +671,7 @@ pub fn go_action(action: &str) -> R<GoAction> {
     if round.len() != 40 || !round.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err("not a go action: the round is not a full commit".into());
     }
-    Ok(GoAction { card, run: run.to_string(), round: round.to_string() })
+    Ok(GoAction { card, run: run.to_string(), round: round.to_string(), waives })
 }
 
 /// What a verified decision hands the server to record (and, on approve, replay).
@@ -647,7 +812,7 @@ pub fn approval_key(s: &str) -> &str {
 /// `approvals` and `decisions` are the door's /decisions/approvals and /approvaldecisions rows.
 /// The action is read from the Approval row the decision decides, never from the decision; only a
 /// decision owned by principal-jeff counts; the signature is re-verified (check_go_decision).
-pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value], card: u64, round: &str) -> R<()> {
+pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value], card: u64, round: &str) -> R<GoAction> {
     let s = |v: &Value, k: &str| -> String {
         match v.get(k) {
             Some(Value::String(x)) => x.clone(),
@@ -669,7 +834,7 @@ pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value],
             }
             let proof: Value = serde_json::from_str(&s(d, "passkeyProof")).unwrap_or(Value::Null);
             match check_go_decision(pk, &row, &action, &s(d, "approvalVerdict"), &proof, card, round) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(g),
                 Err(e) => last = e,
             }
         }
@@ -680,7 +845,7 @@ pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value],
 /// #4642 break-glass — Jeff's go from chorus-go's own 0700 store, for when the door has no row
 /// (his identity could not be minted to write it). The passkey re-verify is the authority here
 /// exactly as on the door path: a forged, edited or foreign record is refused.
-pub fn land_go_from_local(pk: &Passkey, store: &Store, card: u64, round: &str) -> R<()> {
+pub fn land_go_from_local(pk: &Passkey, store: &Store, card: u64, round: &str) -> R<GoAction> {
     let mut last = format!("no locally recorded go for #{card} at round {}", short(round));
     let Ok(rd) = fs::read_dir(store.dir.join("approvals")) else { return Err(last) };
     for e in rd.flatten() {
@@ -697,7 +862,7 @@ pub fn land_go_from_local(pk: &Passkey, store: &Store, card: u64, round: &str) -
             continue;
         }
         match check_go_decision(pk, &f("row"), &action, &f("decision"), &v, card, round) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(g),
             Err(e) => last = e,
         }
     }

@@ -27,11 +27,8 @@ fn all_gates_green_and_both_vouches_leave_nothing_missing() {
     }
 }
 
-#[test]
-fn negative_proof_a_red_gate_blocks_the_go() {
-    let w = gates("fail") + &owner() + &nav();
-    assert!(vouch_missing(&w, 7, R, P, "wren").iter().any(|m| m.contains("code fail")));
-}
+// #5129 S2 — a red gate no longer blocks the go: it reaches Jeff marked RED. That proof, and the
+// negative proof that an errored gate still blocks, live in tests/red_reaches_go_5129.rs.
 
 #[test]
 fn negative_proof_no_navigator_vouch_blocks_the_go() {
