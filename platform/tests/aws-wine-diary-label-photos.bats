@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # @test-type: unit — a stub curl serves a fake copy; no network, no AWS.
-# @domain: infra
+# @domain: tests
 # @card: #5123
 # @owner: wren
 # Covers: platform/scripts/aws-wine-diary-label-photos.sh

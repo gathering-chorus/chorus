@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # @test-type: unit — a stub curl answers for two fake copies; no network.
-# @domain: infra
+# @domain: tests
 # @card: #5123
 # @owner: wren
 # Covers: platform/scripts/aws-wine-diary-parity.sh

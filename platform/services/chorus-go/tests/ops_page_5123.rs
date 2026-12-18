@@ -1,5 +1,5 @@
 // @test-type: unit — pure: the Wine Diary operations page's side-by-side view. No AWS, no network.
-// @domain: infra
+// @domain: security
 // @card: #5123
 // @owner: wren
 //! #5123 R5 (Jeff 17:37: "i need to see same behavior and data to prove all works") — Library and AWS

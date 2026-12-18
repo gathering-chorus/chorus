@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # @test-type: unit — the pure stop/stay decision; no box, no AWS.
-# @domain: infra
+# @domain: tests
 # @card: #5123
 # @owner: wren
 # Covers: platform/scripts/aws-wine-diary-idle-stop.sh

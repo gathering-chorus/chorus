@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # @test-type: unit — node runs the pure verdict over fixture page facts; no browser, no network.
-# @domain: infra
+# @domain: tests
 # @card: #5123
 # @owner: wren
 # Covers: platform/scripts/aws-wine-diary-browser-signin.mjs
