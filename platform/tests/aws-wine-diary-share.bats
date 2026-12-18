@@ -21,6 +21,7 @@
 setup() {
   ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
   SHARE="$ROOT/platform/scripts/aws-wine-diary-share.sh"
+  BOX_STARTED_MARK="$BATS_FILE_TMPDIR/box-started"; rm -f "$BOX_STARTED_MARK" 2>/dev/null || true
   # The live arm self-arms by TREE (the #5115 prove-live.bats mechanism): it runs the real box proof
   # ONLY under chorus-werk/ (a card's cicd, which runs as jeffbridwell with his creds) and SKIPS on the
   # canonical tree (the nightly scope=all) so a nightly never spins a box. No pipeline env, no RUN_LIVE_AWS.
@@ -28,6 +29,15 @@ setup() {
     */chorus-werk/*) LIVE_GATE="" ;;
     *) LIVE_GATE="canonical tree ($ROOT) — the live AWS proof runs only on the card's cicd, not the nightly" ;;
   esac
+}
+
+# stop the box after the live test (pass OR fail) via a bats-called teardown — NOT an in-test
+# `trap ... EXIT`, which clobbers bats' own result recording and ATE the live arm's output on failure
+# (run 10: "Executed 7 of 8", no case reason). The marker is set by the live arm only after it starts
+# the box; the hermetic tests never set it, so teardown is a no-op for them.
+teardown() {
+  [ -f "${BOX_STARTED_MARK:-/nonexistent}" ] || return 0
+  bash "$SHARE" down >/dev/null 2>&1 || true
 }
 
 @test "AC1 hermetic: share.sh brings up the box's cloudflared tunnel, reading the token from SSM" {
@@ -129,19 +139,34 @@ setup() {
   # reaches the cicd checkout — a self-apply would refuse. The box-ONLY CSP marker asserted below proves
   # the public path reaches the box through whatever worker is live, so a stale worker still fails the run.
 
-  # (1) build the CURRENT diary (#5133 base-aware, from wine-diary main) onto the box + restore the data
-  # — what the retired #5115 prove-live proved. Upload the inputs, start the box, wait SSM, then deploy.
+  # (1) BUILT ONCE PER SOURCE (#5125 AC3, auto-bake): the diary is compiled ONCE per source and cached to
+  # S3; a START never compiles on-box (the ~40-min build that timed out #5123 run-16 is gone from the
+  # start path). image.sh resolve GATES on the S3 binary for THIS source: on a HIT it returns at once; on
+  # a MISS it triggers the one-time bake (box-image provision-and-bake — compile + cache, its own box
+  # lifecycle, box stopped on exit), then returns the HIT. So a source change is GREEN the first run (just
+  # slower once), never red-by-design. This GATE runs FIRST — before the box start below — for two reasons:
+  # the bake owns the box while it runs, and the one-time bake must NOT count against the <300s
+  # start-to-ready AC measured from t_start.
+  built=$(bash "$ROOT/platform/scripts/aws-wine-diary-image.sh" resolve 2>&1) \
+    || { echo "FAIL resolve/bake the binary for the current source (the bake failed; the start path never compiles): $built"; return 1; }
+  echo "ok  built once per source ($built)"
+  # START (no on-box compile): upload current source + data, start the box, then box-deploy FULL installs
+  # the cached binary (content-hash HIT) + loads data + grant + seed and starts CSS/diary. box-deploy
+  # still REFUSES on a cache miss (never compiles) — the resolve GATE above has already ensured the hit.
+  # No AMI — the build artifact is the S3 binary (a bootable AMI recovery-copy is a separate follow-up).
   bash "$ROOT/platform/scripts/aws-wine-diary-upload-inputs.sh" || { echo "FAIL upload-inputs"; return 1; }
   iid=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null)
   [ -n "$iid" ] && [ "$iid" != None ] || { echo "FAIL no wine-diary-test box"; return 1; }
-  # from here the box runs — guarantee teardown (down + box-off) on ANY exit of this test (Wren 15:20 #2)
-  trap 'bash "$SHARE" down >/dev/null 2>&1 || true' EXIT
+  # arm teardown() to stop the box after this test (pass OR fail). NOT an in-test `trap ... EXIT`: that
+  # clobbers bats' result recording and ate the live arm's output on failure (run 10, #5125).
+  touch "$BOX_STARTED_MARK"
+  t_start=$(date +%s)   # AC3: measure start-to-ready (box start -> diary serving + sign-in) for the <300s assert
   aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || true
   aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
   online=""; for _ in $(seq 1 60); do [ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$iid" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null)" = Online ] && { online=1; break; }; sleep 5; done
   [ -n "$online" ] || { echo "FAIL SSM agent never came Online on $iid"; return 1; }
   WD_SRC_KEY="${WD_SRC_KEY:-src/wine-diary-src.tgz}" WD_DUMP_KEY="${WD_DUMP_KEY:-data/latest.trig}" WD_PHOTOS_KEY="${WD_PHOTOS_KEY:-data/photos.tgz}" \
-    bash "$ROOT/platform/scripts/aws-wine-diary-box-deploy.sh" "$iid" || { echo "FAIL box-deploy (#5133 build onto the box)"; return 1; }
+    bash "$ROOT/platform/scripts/aws-wine-diary-box-deploy.sh" "$iid" || { echo "FAIL box-deploy (start: install cached binary + data + seed, no compile)"; return 1; }
 
   # (2) re-base the box to the public path (issuer/CSP/base + CSS shim) and bring up the tunnel
   bash "$SHARE" up || { echo "share up failed — cannot run the public-URL checks"; return 1; }
@@ -165,6 +190,13 @@ setup() {
   # sign-in: OIDC discovery must be 200 through the public path (worker -> CSS). On a miss, dump CSS's log.
   oc=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$OIDC")
   if [ "$oc" = "200" ]; then echo "ok  sign-in OIDC 200"; else echo "FAIL sign-in OIDC via the public path: $oc"; dump_css; fail=1; fi
+
+  # AC3 start-to-ready UNDER 5 MINUTES (speed is the point of this card): elapsed from box start to the
+  # diary serving + sign-in reachable must be < 300s. With no on-box compile this holds (run 12: 291s);
+  # a regression that put the compile back on the start path would blow past 300s and RED here.
+  elapsed=$(( $(date +%s) - t_start ))
+  [ "$elapsed" -lt 300 ] && echo "ok  start-to-ready ${elapsed}s < 300s (no on-box compile)" \
+    || { echo "FAIL start-to-ready ${elapsed}s >= 300s — AC3 under-5-min violated"; fail=1; }
 
   # mirror Library: account/register/reset must 404 even box-up (the 3 http_status:404 ingress rows)
   for p in "id/.account/account/" "id/.account/login/password/register/" "id/.account/login/password/forgot/"; do
