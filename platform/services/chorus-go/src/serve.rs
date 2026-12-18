@@ -355,11 +355,13 @@ fn run_gone(run: &str) -> bool {
         .env_remove("CHORUS_ROLE").env_remove("ROLE").output();
     // control: dagu + config are working (run-independent)
     let dag_ok = run_dagu(&["status", dag]).map(|o| o.status.success()).unwrap_or(false);
-    // this run: gone only if dagu AFFIRMS "not found" — a transient non-zero exit is NOT "gone"
+    // this run: gone only if dagu AFFIRMS "not found" — a transient non-zero exit is NOT "gone".
+    // The parse is dagu_run_not_found (pure, tested); here we only feed it dagu's real exit+output.
     let run_not_found = match run_dagu(&["status", dag, "--run-id", &id]) {
-        Ok(o) => !o.status.success()
-            && format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
-                .to_lowercase().contains("not found"),
+        Ok(o) => dagu_run_not_found(
+            o.status.success(),
+            &format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
+        ),
         Err(_) => false,
     };
     run_gone_verdict(dag_ok, run_not_found)
@@ -510,14 +512,31 @@ pub fn land_go(store: &Store, card: u64, round: &str) -> Result<LandGo, String> 
     let door = door_get("/decisions/approvals")
         .and_then(|a| door_get("/decisions/approvaldecisions").map(|d| (a, d)))
         .and_then(|(a, d)| land_go_from_rows(&pk, &a, &d, card, round));
-    match door {
-        Ok(()) => Ok(LandGo::Signed),
-        // break-glass (Silas 19:27): the door has no row (a failed mint) or cannot answer; the
-        // signed record chorus-go wrote before the door POST still lands, re-verified.
+    // the signed go for this card at this round, with its `waives` (the door's rows, else the
+    // break-glass local record Silas 19:27: a failed mint left no door row, the signed record stands).
+    let g = match door {
+        Ok(g) => g,
         Err(door_why) => land_go_from_local(&pk, store, card, round)
-            .map(|_| LandGo::Signed)
-            .map_err(|local_why| format!("{door_why}; {local_why} (#4642)")),
+            .map_err(|local_why| format!("{door_why}; {local_why} (#4642)"))?,
+    };
+    // #5129 AC3 — the go is signed; now every review gate must be GREEN at this land HEAD, or RED and
+    // WAIVED by THIS go. A red gate the go does not waive blocks the land; an unrun/error gate is
+    // never satisfied (you cannot waive a review that produced no verdict at the landed tree). The
+    // verdicts are the demo.gate.result witness under CHORUS_HOME (the durable single source),
+    // keyed commit==round==HEAD — the triple-bind: re-sliced work records a new verdict, so a stale
+    // waiver is void for free. Without this check `waives` was dead UI (parsed, shown, never applied).
+    let witness = std::fs::read_to_string(
+        std::path::Path::new(&chorus_home()).join("ops/logs/werk-demo.jsonl")).unwrap_or_default();
+    let unsatisfied: Vec<&str> = REVIEW_GATES.iter().copied()
+        .filter(|gate| !gate_satisfied_at(&witness, card, gate, round, &g.waives))
+        .collect();
+    if !unsatisfied.is_empty() {
+        return Err(format!(
+            "#{card} round {} — the go is signed, but review gate(s) are red and not waived by it: {}. \
+             Jeff waives each red gate on the go page, or the red is fixed and re-demoed (#5129 AC3).",
+            short(round), unsatisfied.join(", ")));
     }
+    Ok(LandGo::Signed)
 }
 
 /// Go rows Jeff approved whose run still waits at its go step: his decision is recorded, the run

@@ -31,6 +31,10 @@ include!("../../shared/failure_class.rs");
 include!("../../shared/target_werk.rs");
 // #5129 — the review gate set, shared with chorus-go (single source of truth: REVIEW_GATES).
 include!("../../shared/review_gates.rs");
+// #5129 AC3 — the demo.gate.result witness parse, shared with chorus-go (one format, one parser):
+// the in-run carry (last_reviewed) and the land (chorus-go's waiver check) read gate verdicts
+// through the SAME fn, so they cannot diverge. ADR-032: shared by include!, not a dep.
+include!("../../shared/gate_witness.rs");
 
 /// #4522 (Kade 10:18/10:28) — a check built for the chorus tree (dependency-cruiser over its TS
 /// packages, policy-validate against chorus baselines) on another repo's werk: None for a chorus
@@ -1507,11 +1511,13 @@ pub fn run_gate_step(card: u64, role: &str, home: &Path, gate: &str) -> R<DemoOu
     let trace = run_trace();
     emit_spine(home, "demo.gates.running", role, card, &trace);
     run_one_gate(home, role, card, gate, &round);
-    let mut out = step_outcome(&what, card, recorded(&read_witness(home)));
-    // #4889 B7 (Wren 16:32: run 14's three red reviews reached the go step) — a red review
-    // fails its step, so dagu runs nothing after it: the owner wakes, Jeff never sees it.
-    // Under Jeff's 16:05 rule a round of notes only is a pass, and goes on.
-    if out.exit == 0 && recorded(&read_witness(home)).is_some_and(|(r, _)| r == "fail") { out.exit = 1; }
+    let out = step_outcome(&what, card, recorded(&read_witness(home)));
+    // #5129 AC3 — a red REVIEW records red but does NOT abort the DAG (restoring #3263: the gate
+    // informs, Jeff's go decides). The run reaches announce and Jeff's go, which presents each red
+    // review gate as waivable (page.html); the LAND then blocks a red gate UNLESS this round's signed
+    // go waives it (chorus-go land_go, keyed commit==HEAD). This reverses #4889 B7 — the block moves
+    // from "demo aborts on red" to "land refuses an unwaived red". A gate that could not RUN is still
+    // "error"/missing (step_outcome exit 1; announce_step refuses) — only a real verdict continues.
     Ok(out)
 }
 
@@ -2304,18 +2310,24 @@ fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
     // what cannot be read whole is unmeasured, never a pass (the 60k cut was hollow).
     let (batches, unread) = diff_batches(&diff, DIFF_BATCH_CAP);
     let n = batches.len();
-    let mut parts: Vec<(String, String)> = Vec::new();
+    // #5129 — each batch is the gate's own model review; its source is the gate itself. Build typed
+    // Findings here (source assigned once, from the review's identity), never a label on a re-combined
+    // blob.
+    let gate_source = Source::of_gate(gate);
+    let mut parts: Vec<(String, Vec<Finding>)> = Vec::new();
     for (i, batch) in batches.iter().enumerate() {
         let part = if n > 1 { format!(" (part {} of {})", i + 1, n) } else { String::new() };
         let ctx = format!(
             "CARD #{}\n{}\n\n=== BRANCH DIFF ({}){} ===\n{}",
             card, card_view, range, part, batch
         );
-        parts.push(review_once(&sys, &ctx, round, &fail_on, role));
+        let (r, f) = review_once(&sys, &ctx, round, &fail_on, role);
+        parts.push((r, findings_with_source(gate_source, &f)));
     }
     let (mut result, mut findings) = combine_verdicts(&parts, &unread);
     if strict {
-        findings = format!("{} names no fail-items: every finding fails | {}", skill.display(), findings);
+        findings.insert(0, Finding { source: Source::Unknown, kind: Kind::Meta,
+            body: format!("{} names no fail-items: every finding fails", skill.display()) });
     }
     // #4889 (Jeff 19:04, "fine do that"): the code review IS Claude Code's /code-review,
     // with /security-review beside it; gate-code adds only what they do not read, whether
@@ -2327,7 +2339,7 @@ fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
     if gate == "quality" {
         let rules = Path::new(home).join("platform/quality/semgrep");
         let (r, f) = review_config_present(&rules).unwrap_or_else(|| semgrep_review(&werk, &rules, since.as_deref()));
-        (result, findings) = combine_verdicts(&[(result.clone(), format!("gate-quality: {}", findings)), (r, format!("semgrep: {}", f))], &[]);
+        (result, findings) = combine_verdicts(&[(result.clone(), findings), (r, findings_with_source(Source::Semgrep, &f))], &[]);
     }
     // #4889 (Jeff 19:04) — dependency-cruiser in the architecture review: the TS packages'
     // boundaries (platform/quality/depcruise/boundaries.cjs) hold on the whole tree
@@ -2336,26 +2348,30 @@ fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
         let (r, f) = chorus_only_check(&werk_kind(Path::new(&werk), home), "note:")
             .or_else(|| review_config_present(&cfg))
             .unwrap_or_else(|| depcruise_review(&werk, &cfg));
-        (result, findings) = combine_verdicts(&[(result.clone(), format!("gate-arch: {}", findings)), (r, format!("dependency-cruiser: {}", f))], &[]);
+        (result, findings) = combine_verdicts(&[(result.clone(), findings), (r, findings_with_source(Source::DepCruise, &f))], &[]);
     }
     if gate == "code" {
-        let mut all = vec![(result.clone(), format!("gate-code: {}", findings))];
+        let mut all = vec![(result.clone(), findings)];
         for skill in BUILTIN_CODE_REVIEWS {
             let (r, f) = builtin_review(skill, &werk, since.as_deref(), role);
-            all.push((r, format!("/{}: {}", skill, f)));
+            // /security-review NEVER becomes a note; /code-review is a code finding.
+            let src = if skill == "security-review" { Source::SecurityReview } else { Source::CodeReview };
+            all.push((r, findings_with_source(src, &f)));
         }
         // #4889 AC8 — an AC whose check is an unrelated test fails the code review
         let head_of = |p: &str| fs::read_to_string(Path::new(&werk).join(p)).ok()
             .map(|s| s.lines().take(15).collect::<Vec<_>>().join("\n"));
         let unrelated = unrelated_checks(&card_view, card, head_of);
-        all.push(if unrelated.is_empty() { ("pass".to_string(), "ac-checks: no findings".to_string()) }
-                 else { ("fail".to_string(), format!("ac-checks: {}", unrelated.join(" | "))) });
+        all.push(if unrelated.is_empty() { ("pass".to_string(), Vec::new()) }
+                 else { ("fail".to_string(), unrelated.iter().map(|u| Finding { source: Source::AcChecks, kind: Kind::Fail, body: u.clone() }).collect()) });
         (result, findings) = combine_verdicts(&all, &[]);
     }
     // #4889 — the findings ledger: an earlier round's open finding carries forward until a
     // later diff touches its file and does not raise it again (Kade 10:07). There is no
     // waiver: a finding leaves only by a fix (Kade 10:24 — a self-asserted settle is forgeable).
-    let prior_findings = prior.as_ref().map(|(_, f)| without_policies(f));
+    // prior is the recorded string; strip policy lines, then PARSE back to typed Findings so the
+    // ledger's carry recovers each finding's source as a field, never re-derives it (#5129 mode a).
+    let prior_findings = prior.as_ref().map(|(_, f)| parse_findings(&without_policies(f)));
     (result, findings) = apply_ledger(&result, &findings, prior_findings.as_deref(), delta_files.as_deref());
     // #5129 — only a finding that BLOCKS fails the gate; every other finding is a note on
     // Jeff's go page and ships, and he can overrule a block there. Which is which is a PURE
@@ -2369,8 +2385,12 @@ fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
         let breaks = deterministic_breaks(&findings);
         (result, findings) = apply_breaks(&result, &findings, Some(&breaks));
     }
+    // #5129 — serialize the typed Findings to the recorded string ONCE (source label per finding);
+    // from here the policy fold and the record work on the string, and the next round's parse_findings
+    // recovers every source losslessly.
+    let findings = serialize_findings(&findings);
     // #4959 AC4 — the gate's policies, after the breaks split so a policy failure stays a failure
-    (result, findings) = with_policies(&result, &findings, policy_review(Path::new(home), Some(Path::new(&werk)), gate));
+    let (result, findings) = with_policies(&result, &findings, policy_review(Path::new(home), Some(Path::new(&werk)), gate));
     // an unmeasured round reviewed nothing: the next round starts from the last one that did
     let reviewed = if result == "error" { "" } else { head.as_str() };
     record_gate_at(home, role, card, gate, &result, &findings, round, reviewed);
@@ -2387,23 +2407,146 @@ fn review_base(werk: &str, since: Option<&str>) -> Result<String, String> {
 /// #4889 — the last recorded result of `gate` for `card` that names its commit:
 /// (commit, findings). Pure over the witness text.
 pub fn last_reviewed(witness: &str, card: u64, gate: &str) -> Option<(String, String)> {
-    let card_key = format!("\"card_id\":{},", card);
-    let gate_key = format!("\"gate\":\"{}\"", gate);
-    witness.lines().rev()
-        .filter(|l| l.contains("\"event\":\"demo.gate.result\"") && l.contains(&card_key) && l.contains(&gate_key))
-        .find_map(|l| {
-            let c = extract_json_str(l, "commit")?;
-            (!c.is_empty()).then(|| (c, extract_json_str(l, "findings").unwrap_or_default()))
-        })
+    // #5129 — single-sourced through the shared gate-witness parser (the SAME fn chorus-go's land
+    // waiver check reads), so the in-run carry and the land can never diverge on the format.
+    gate_verdict_at(witness, card, gate).map(|(_result, commit, findings)| (commit, findings))
 }
 
-/// #4889 — one finding's segment, with the labels and part markers a combined record
-/// wraps it in taken off. None for a note, a meta line or "no findings". Pure.
-fn fail_segment(seg: &str) -> Option<String> {
-    let s = unwrapped(seg);
-    if s.is_empty() || s.starts_with("note:") || s == "no findings" || s.contains("names no fail-items")
-        || s.starts_with("unmeasured") { return None; }
-    Some(s)
+/// #5129 (Silas 2026-12-18) — the REVIEW SOURCE of a finding, a typed field carried per finding
+/// end-to-end, never re-derived from the flattened findings string. The three exemption-soundness
+/// bugs (carried loses its label; a batched clean first part drops the label for the rest; a finding
+/// whose body contains a label forges a segment) are ALL one bug: a label re-derived from a flat
+/// string can't tell a security review from a finding whose TEXT contains "/security-review:".
+/// Making source a field, assigned once at combine time from the review's own identity and recovered
+/// losslessly by parse, closes all three. Labels are reserved, lowercase, no spaces (`src:<name>`),
+/// and the FIRST token of a serialized segment — so a body that literally starts with "src:security"
+/// is never read as a source (its real source's label was consumed first).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Code, Arch, Quality, Semgrep, SecurityReview, CodeReview, DepCruise, AcChecks, Policy, Unknown,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Code => "src:code", Source::Arch => "src:arch", Source::Quality => "src:quality",
+            Source::Semgrep => "src:semgrep", Source::SecurityReview => "src:security",
+            Source::CodeReview => "src:code-review", Source::DepCruise => "src:depcruise",
+            Source::AcChecks => "src:ac-checks", Source::Policy => "src:policy", Source::Unknown => "src:unknown",
+        }
+    }
+    /// A reserved `src:<name>` token to a Source, else None (an unrecognized or legacy un-prefixed
+    /// segment parses to Source::Unknown, which BLOCKS — the safe default).
+    pub fn parse(tok: &str) -> Option<Source> {
+        Some(match tok {
+            "src:code" => Source::Code, "src:arch" => Source::Arch, "src:quality" => Source::Quality,
+            "src:semgrep" => Source::Semgrep, "src:security" => Source::SecurityReview,
+            "src:code-review" => Source::CodeReview, "src:depcruise" => Source::DepCruise,
+            "src:ac-checks" => Source::AcChecks, "src:policy" => Source::Policy, "src:unknown" => Source::Unknown,
+            _ => return None,
+        })
+    }
+    /// The source of a gate's own model review (gate-code/arch/quality).
+    pub fn of_gate(gate: &str) -> Source {
+        match gate { "code" => Source::Code, "arch" => Source::Arch, "quality" => Source::Quality, _ => Source::Unknown }
+    }
+    /// A source that is NEVER downgraded to a note — it always BLOCKS. Security findings
+    /// (/security-review, semgrep) must never become notes (Wren 2026-12-17), and an Unknown
+    /// source blocks as the safe default (an unparseable or legacy segment is never laundered).
+    pub fn never_notable(self) -> bool {
+        matches!(self, Source::Semgrep | Source::SecurityReview | Source::Unknown)
+    }
+}
+
+/// #5129 — a finding's kind in the ledger. Fail blocks; Carried is a Fail carried from a prior
+/// round (keeps its source); Note ships on Jeff's go page; Meta is a non-finding line (no findings,
+/// unmeasured, a strict marker) that neither blocks nor is classified.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind { Fail, Carried, Note, Meta }
+
+/// #5129 — one review finding with its source carried as a typed field. `body` is the clean finding
+/// text (no labels, no markers); source and kind are fields, not substrings.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Finding {
+    pub source: Source,
+    pub kind: Kind,
+    pub body: String,
+}
+
+impl Finding {
+    pub fn is_fail(&self) -> bool { matches!(self.kind, Kind::Fail | Kind::Carried) }
+}
+
+// The findings delimiter, and a round-trip-safe escape for a body that contains it. Escaping at
+// serialize means a single finding whose body holds " | " never fragments into forged segments on
+// the recorded string — the carry/ledger attack surface (mode c) is closed across rounds too.
+const BAR: &str = " | ";
+const BAR_ESC: &str = " \u{2016} "; // ‖
+
+fn esc_body(s: &str) -> String { s.replace(BAR, BAR_ESC) }
+fn unesc_body(s: &str) -> String { s.replace(BAR_ESC, BAR) }
+
+/// #5129 — a non-finding line: "no findings", an unmeasured marker, or a strict "names no fail-items"
+/// marker. These are Meta — they never block and are never classified. Pure.
+fn is_meta_body(body: &str) -> bool {
+    body.is_empty() || body == "no findings" || body.starts_with("unmeasured")
+        || body.contains("names no fail-items")
+}
+
+/// #5129 — INGEST a review's raw `" | "`-joined findings string into typed Findings, tagging every
+/// one with the source the caller KNOWS (the review's own identity). Never re-derives source from the
+/// text — this is where mode b/c die: a security review's findings are ALL Source::SecurityReview,
+/// whatever their text says. A `note: ` prefix the review itself emitted (semgrep notes, a clean
+/// depcruise run) is kept as a Note. Pure.
+pub fn findings_with_source(source: Source, raw: &str) -> Vec<Finding> {
+    raw.split(BAR).filter_map(|seg| {
+        let seg = seg.trim();
+        if seg.is_empty() { return None; }
+        if is_meta_body(seg) { return Some(Finding { source: Source::Unknown, kind: Kind::Meta, body: seg.to_string() }); }
+        if let Some(b) = seg.strip_prefix("note: ") {
+            return Some(Finding { source, kind: Kind::Note, body: b.trim().to_string() });
+        }
+        Some(Finding { source, kind: Kind::Fail, body: seg.to_string() })
+    }).collect()
+}
+
+/// #5129 — the ONE serialize fn: Findings to the recorded `" | "`-joined string, each segment led by
+/// its source label (except Meta, which is raw). The record stores this; parse recovers it losslessly,
+/// so last_reviewed / without_policies / the ledger's carry all round-trip source. Pure.
+pub fn serialize_findings(findings: &[Finding]) -> String {
+    if findings.iter().all(|f| matches!(f.kind, Kind::Meta) && f.body.is_empty()) || findings.is_empty() {
+        return "no findings".to_string();
+    }
+    let segs: Vec<String> = findings.iter().filter(|f| !(matches!(f.kind, Kind::Meta) && (f.body.is_empty() || f.body == "no findings"))).map(|f| match f.kind {
+        Kind::Meta => esc_body(&f.body),
+        Kind::Note => format!("{} note: {}", f.source.label(), esc_body(&f.body)),
+        Kind::Fail => format!("{} {}", f.source.label(), esc_body(&f.body)),
+        Kind::Carried => format!("{} carried (not yet fixed): {}", f.source.label(), esc_body(&f.body)),
+    }).collect();
+    if segs.is_empty() { "no findings".to_string() } else { segs.join(BAR) }
+}
+
+/// #5129 — the ONE parse fn, inverse of serialize_findings: the recorded string back to typed
+/// Findings. The FIRST token is the source label (consumed exactly once); an unrecognized or absent
+/// label parses to Source::Unknown (blocks). A legacy un-prefixed record never crashes — every
+/// segment becomes a Fail/Unknown (blocks) or Meta. Pure.
+pub fn parse_findings(recorded: &str) -> Vec<Finding> {
+    recorded.split(BAR).filter_map(|seg| {
+        let seg = seg.trim();
+        if seg.is_empty() { return None; }
+        if is_meta_body(seg) { return Some(Finding { source: Source::Unknown, kind: Kind::Meta, body: unesc_body(seg) }); }
+        let (source, rest) = match seg.split_once(' ') {
+            Some((tok, rest)) if Source::parse(tok).is_some() => (Source::parse(tok).unwrap(), rest.trim()),
+            _ => (Source::Unknown, seg),
+        };
+        if let Some(b) = rest.strip_prefix("note: ") {
+            return Some(Finding { source, kind: Kind::Note, body: unesc_body(b.trim()) });
+        }
+        if let Some(b) = rest.strip_prefix("carried (not yet fixed): ") {
+            return Some(Finding { source, kind: Kind::Carried, body: unesc_body(b.trim()) });
+        }
+        Some(Finding { source, kind: Kind::Fail, body: unesc_body(rest) })
+    }).collect()
 }
 
 /// A segment with its part markers (`[part 1/3 fail] `) and review labels taken off. Pure.
@@ -2437,68 +2580,65 @@ pub fn finding_key(seg: &str) -> (u32, String) {
 /// last round's findings, `delta` the files changed since it (None = a whole-branch round).
 /// A prior failing finding whose file the delta left alone carries forward, red; one whose
 /// file changed and is not raised again is fixed. An "error" record stays error. Pure.
-pub fn apply_ledger(result: &str, findings: &str, prior: Option<&str>, delta: Option<&[String]>) -> (String, String) {
-    // (as recorded, with its labels; cleaned, for its key)
-    let fails = |text: &str| -> Vec<(String, String)> {
-        text.split(" | ").filter_map(|s| fail_segment(s).map(|c| (s.trim().to_string(), c))).collect()
-    };
-    let now = fails(findings);
-    let notes: Vec<String> = findings.split(" | ").filter(|s| fail_segment(s).is_none())
-        .filter(|s| { let u = unwrapped(s); !u.is_empty() && u != "no findings" }).map(|s| s.trim().to_string()).collect();
+pub fn apply_ledger(result: &str, findings: &[Finding], prior: Option<&[Finding]>, delta: Option<&[String]>) -> (String, Vec<Finding>) {
     let changed = |f: &str| delta.is_some_and(|d| d.iter().any(|x| x == f));
-    let now_keys: Vec<(u32, String)> = now.iter().map(|(_, c)| finding_key(c)).collect();
-    let carried: Vec<(String, String)> = match (prior, delta) {
-        (Some(p), Some(_)) => fails(p).into_iter()
-            .filter(|(_, c)| { let k = finding_key(c); !changed(&k.1) && !now_keys.contains(&k) })
-            .map(|(_, c)| (format!("carried (not yet fixed): {c}"), c))
+    let now_fails: Vec<&Finding> = findings.iter().filter(|f| f.is_fail()).collect();
+    let now_keys: Vec<(u32, String)> = now_fails.iter().map(|f| finding_key(&f.body)).collect();
+    let now_notes: Vec<&Finding> = findings.iter().filter(|f| matches!(f.kind, Kind::Note)).collect();
+    let metas: Vec<Finding> = findings.iter().filter(|f| matches!(f.kind, Kind::Meta))
+        .filter(|f| !f.body.is_empty() && f.body != "no findings").cloned().collect();
+    // a prior failing finding whose file the delta left alone carries forward, red — KEEPING its
+    // typed source (the mode-a fix: carry no longer strips the label). One whose file changed and is
+    // not raised again is fixed and drops.
+    let carried: Vec<Finding> = match (prior, delta) {
+        (Some(p), Some(_)) => p.iter().filter(|f| f.is_fail())
+            .filter(|f| { let k = finding_key(&f.body); !changed(&k.1) && !now_keys.contains(&k) })
+            .map(|f| Finding { source: f.source, kind: Kind::Carried, body: f.body.clone() })
             .collect(),
         _ => Vec::new(),
     };
-    // #4889 (Kade 16:26) — a note stays on Jeff's go page until its file changes, like a red
-    let carried_notes: Vec<String> = match (prior, delta) {
-        (Some(p), Some(_)) => p.split(" | ").filter_map(|seg| unwrapped(seg).strip_prefix("note: ").map(str::to_string))
-            .filter(|c| { let k = finding_key(c); !changed(&k.1) && !now_keys.contains(&k) })
-            .map(|c| format!("note: {c}"))
-            .filter(|n| !notes.iter().any(|x| unwrapped(x) == *n))
-            .collect(),
+    // #4889 (Kade 16:26) — a note stays on Jeff's go page until its file changes, like a red; its
+    // source carries too.
+    let carried_notes: Vec<Finding> = match (prior, delta) {
+        (Some(p), Some(_)) => p.iter().filter(|f| matches!(f.kind, Kind::Note))
+            .filter(|f| { let k = finding_key(&f.body); !changed(&k.1) && !now_keys.contains(&k) })
+            .filter(|f| !now_notes.iter().any(|n| n.body == f.body))
+            .cloned().collect(),
         _ => Vec::new(),
     };
-    let open: Vec<String> = now.into_iter().chain(carried).map(|(shown, _)| shown).collect();
-    let verdict = if result == "error" { "error" } else if open.is_empty() { "pass" } else { "fail" };
-    let mut out = open;
-    out.extend(notes);
+    let verdict = if result == "error" { "error" }
+        else if now_fails.is_empty() && carried.is_empty() { "pass" } else { "fail" };
+    let mut out: Vec<Finding> = now_fails.into_iter().cloned().collect();
+    out.extend(carried);
+    out.extend(now_notes.into_iter().cloned());
     out.extend(carried_notes);
-    (verdict.to_string(), if out.is_empty() { "no findings".to_string() } else { out.join(" | ") })
+    out.extend(metas);
+    (verdict.to_string(), out)
 }
 
-/// #4889 (Jeff 16:05) — a red round's open findings, in order: the ones the breaks
+/// #4889 (Jeff 16:05) — a red round's open (failing) findings, in order: the ones the breaks
 /// question is asked about. Pure.
-pub fn open_findings(findings: &str) -> Vec<String> {
-    findings.split(" | ").filter_map(fail_segment).collect()
+pub fn open_findings(findings: &[Finding]) -> Vec<&Finding> {
+    findings.iter().filter(|f| f.is_fail()).collect()
 }
 
 /// #4889 (Jeff 16:05: "breaks something Jeff uses → blocks the land; nothing breaks →
-/// note on his go page, ships") — `breaks[i]` answers for the i-th open finding. Each
-/// finding that breaks nothing becomes a `note:` (the ledger never carries a note); the
-/// round fails only if one breaks. No answer, or one that does not match the findings,
-/// leaves the round failed: an unclassified finding blocks. Pure.
-pub fn apply_breaks(result: &str, findings: &str, breaks: Option<&[bool]>) -> (String, String) {
-    let n = open_findings(findings).len();
-    let Some(b) = breaks.filter(|b| b.len() == n && n > 0) else {
-        return (result.to_string(), findings.to_string());
+/// note on his go page, ships") — `breaks[i]` answers for the i-th open finding. Each finding that
+/// breaks nothing becomes a Note; the round fails only if one breaks. No answer, or one that does
+/// not match the findings, leaves the round failed: an unclassified finding blocks. A flipped note
+/// KEEPS its typed source. Pure.
+pub fn apply_breaks(result: &str, findings: &[Finding], breaks: Option<&[bool]>) -> (String, Vec<Finding>) {
+    let fail_ix: Vec<usize> = findings.iter().enumerate().filter(|(_, f)| f.is_fail()).map(|(i, _)| i).collect();
+    let Some(b) = breaks.filter(|b| b.len() == fail_ix.len() && !fail_ix.is_empty()) else {
+        return (result.to_string(), findings.to_vec());
     };
-    let mut i = 0usize;
-    let out: Vec<String> = findings.split(" | ").map(|seg| match fail_segment(seg) {
-        Some(clean) => {
-            // i < n == b.len(), by the filter above
-            let keep = b[i];
-            i += 1;
-            if keep { seg.trim().to_string() } else { format!("note: {clean}") }
-        }
-        None => seg.trim().to_string(),
-    }).collect();
-    let verdict = if b.iter().any(|x| *x) { "fail" } else { "pass" };
-    (verdict.to_string(), out.join(" | "))
+    let mut out = findings.to_vec();
+    let mut any_block = false;
+    for (j, &i) in fail_ix.iter().enumerate() {
+        if b[j] { any_block = true; } else { out[i].kind = Kind::Note; }
+    }
+    let verdict = if any_block { "fail" } else { "pass" };
+    (verdict.to_string(), out)
 }
 
 /// #5129 — the named, versioned non-blocking review categories. A review finding is a NOTE
@@ -2591,41 +2731,19 @@ pub fn note_category(finding: &str) -> Option<&'static str> {
     None
 }
 
-/// #5129 — the breaks vector apply_breaks consumes, aligned with its iteration over `findings`:
-/// true = this finding BLOCKS (kept as a fail), false = a non-blocking category covers it (a note).
-/// Computed with no model, so identical input always classifies the same way. A /security-review or
-/// semgrep finding is NEVER a note — it always blocks (Wren 2026-12-17: a note category must not
-/// silently downgrade a real security finding). Pure over the recorded findings string.
-/// #5129 run 8 — the review label at the START of a finding segment (after an optional
-/// "[part N/M verdict] " wrapper), or None. Matching only at the start means a finding whose TEXT
-/// merely mentions a label (a /code-review finding ABOUT "gate-code:", say) does not flip the
-/// security exemption for itself and the findings after it.
-fn review_label(seg: &str) -> Option<&'static str> {
-    let s = seg.trim_start();
-    let s = s.strip_prefix('[').and_then(|r| r.split_once("] ")).map(|(_, r)| r).unwrap_or(s);
-    ["/security-review:", "semgrep:", "/code-review:", "gate-code:", "gate-arch:", "gate-quality:",
-     "dependency-cruiser:", "ac-checks:"].into_iter().find(|l| s.starts_with(l))
-}
-
-pub fn deterministic_breaks(findings: &str) -> Vec<bool> {
-    // A review's findings are contiguous in the combined string, and only the FIRST carries its label;
-    // later findings of the same review are unlabelled and inherit it. Track the current review by the
-    // label at the SEGMENT START (never text that merely mentions one — run 8), so EVERY
-    // /security-review and semgrep finding is exempted (always blocks, never a note), not only the
-    // labelled first one (run 7).
-    let mut exempt = false;
-    let mut out = Vec::new();
-    for seg in findings.split(" | ") {
-        match review_label(seg) {
-            Some("/security-review:") | Some("semgrep:") => exempt = true,
-            Some(_) => exempt = false,
-            None => {}
-        }
-        if let Some(clean) = fail_segment(seg) {
-            out.push(if exempt { true } else { note_category(&clean).is_none() });
-        }
-    }
-    out
+/// #5129 — the breaks vector apply_breaks consumes, aligned with apply_breaks's iteration over the
+/// FAILING findings: true = this finding BLOCKS (kept as a fail), false = a non-blocking category
+/// covers it (a note). Computed with no model, so identical input always classifies the same way.
+///
+/// Notability gates on the finding's TYPED SOURCE, never a substring (Silas 2026-12-18): a
+/// never-notable source (/security-review, semgrep, or an Unknown/unparseable source) ALWAYS blocks,
+/// so no note rule can downgrade a real security finding — and a carried security finding, whose
+/// source rode through parse/ledger as a field, still blocks (mode a). Otherwise a note-category rule
+/// over the finding's clean body decides; no category match blocks. Pure.
+pub fn deterministic_breaks(findings: &[Finding]) -> Vec<bool> {
+    open_findings(findings).into_iter()
+        .map(|f| f.source.never_notable() || note_category(&f.body).is_none())
+        .collect()
 }
 
 /// #4889 — what `claude -p` is asked for each built-in review. /code-review runs as its
@@ -2918,21 +3036,22 @@ pub fn diff_batches(diff: &str, cap: usize) -> (Vec<String>, Vec<String>) {
     (batches, unread)
 }
 
-/// #4889 — one verdict from the batches' verdicts: a part that could not run, or a part
-/// of the diff that could not be read, is an error (unmeasured, never a pass); else any
-/// fail fails; else pass. Every part's findings are kept, labelled.
-pub fn combine_verdicts(parts: &[(String, String)], unread: &[String]) -> (String, String) {
-    let n = parts.len();
-    let mut notes: Vec<String> = parts.iter().enumerate()
-        .filter(|(_, (_, f))| !f.trim().is_empty())
-        .map(|(i, (r, f))| if n > 1 { format!("[part {}/{} {}] {}", i + 1, n, r, f) } else { f.clone() })
-        .collect();
+/// #4889 — one verdict from the parts' verdicts: a part that could not run, or a part of the diff
+/// that could not be read, is an error (unmeasured, never a pass); else any fail fails; else pass.
+/// #5129 (Silas 2026-12-18) — parts now carry typed Findings, so combine just concatenates them
+/// (verdict = worst). The old `[part i/n verdict]` wrapper and the per-blob call-site label are
+/// GONE: a finding's source is a field on it, assigned once where the part is built, not a prefix on
+/// the re-combined blob — which is precisely what made the source un-recoverable (modes b/c). Pure.
+pub fn combine_verdicts(parts: &[(String, Vec<Finding>)], unread: &[String]) -> (String, Vec<Finding>) {
+    let mut out: Vec<Finding> = Vec::new();
     if !unread.is_empty() {
-        notes.insert(0, format!("unmeasured: too big to read whole: {}", unread.join(", ")));
+        out.push(Finding { source: Source::Unknown, kind: Kind::Meta,
+            body: format!("unmeasured: too big to read whole: {}", unread.join(", ")) });
     }
+    for (_, findings) in parts { out.extend(findings.iter().cloned()); }
     let result = if !unread.is_empty() || parts.iter().any(|(r, _)| r == "error") { "error" }
         else if parts.iter().any(|(r, _)| r == "fail") { "fail" } else { "pass" };
-    (result.to_string(), notes.join(" | "))
+    (result.to_string(), out)
 }
 
 /// One headless review of one context; ("error", why) when it could not run.

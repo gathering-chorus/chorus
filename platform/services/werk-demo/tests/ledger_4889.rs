@@ -5,16 +5,23 @@
 //! changed since the last reviewed commit, and settled findings stay settled. Kade 10:07:
 //! an earlier round's open finding carries forward until a later diff fixes it, never
 //! dropped. No waiver (Kade 10:24). Exercises werk-demo src/lib.rs apply_ledger, last_reviewed.
-use werk_demo::{apply_ledger, finding_key, last_reviewed};
+//! #5129 (Silas 2026-12-18) — apply_ledger now operates on typed Findings; inputs are built with
+//! parse_findings (the recorded format) and the output is read back with serialize_findings, so the
+//! carry preserves each finding's typed SOURCE (recovered losslessly, never re-derived).
+use werk_demo::{apply_ledger, finding_key, last_reviewed, parse_findings, serialize_findings, Finding};
 
-const PRIOR: &str = "gate-arch: [part 1/2 fail] src/a.rs:10 — item 2 — a reaches into b | src/b.rs:4 — item 3 — two paths | note: src/c.rs:1 — item 6 — naming";
+// recorded format: each finding led by its `src:<name>` label; a carried finding keeps it.
+const PRIOR: &str = "src:arch src/a.rs:10 — item 2 — a reaches into b | src:arch src/b.rs:4 — item 3 — two paths | src:arch note: src/c.rs:1 — item 6 — naming";
 
 fn files(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+fn p(s: &str) -> Vec<Finding> { parse_findings(s) }
+fn prior() -> Vec<Finding> { parse_findings(PRIOR) }
 
 #[test]
 fn negative_proof_an_unfixed_old_finding_still_shows_red_on_a_delta_round() {
     // the delta touched neither file and raised nothing new
-    let (r, f) = apply_ledger("pass", "no findings", Some(PRIOR), Some(&files(&["src/z.rs"])));
+    let (r, out) = apply_ledger("pass", &[], Some(&prior()), Some(&files(&["src/z.rs"])));
+    let f = serialize_findings(&out);
     assert_eq!(r, "fail", "{f}");
     assert!(f.contains("carried (not yet fixed): src/a.rs:10 — item 2") && f.contains("carried (not yet fixed): src/b.rs:4 — item 3"), "{f}");
     assert!(!f.contains("carried (not yet fixed): src/c.rs") && f.contains("note: src/c.rs:1"), "a note carries as a note, never a failure: {f}");
@@ -22,15 +29,17 @@ fn negative_proof_an_unfixed_old_finding_still_shows_red_on_a_delta_round() {
 
 #[test]
 fn a_finding_whose_file_changed_and_is_not_raised_again_is_fixed() {
-    let (r, f) = apply_ledger("pass", "no findings", Some(PRIOR), Some(&files(&["src/a.rs", "src/b.rs"])));
+    let (r, out) = apply_ledger("pass", &[], Some(&prior()), Some(&files(&["src/a.rs", "src/b.rs"])));
+    let f = serialize_findings(&out);
     assert_eq!(r, "pass", "{f}");
     assert!(!f.contains("src/a.rs") && !f.contains("src/b.rs"), "fixed findings are gone: {f}");
 }
 
 #[test]
 fn a_finding_raised_again_counts_once_not_twice() {
-    let now = "[part 1/1 fail] src/a.rs:12 — item 2 — a still reaches into b";
-    let (r, f) = apply_ledger("fail", now, Some(PRIOR), Some(&files(&["src/a.rs"])));
+    let now = p("src:arch src/a.rs:12 — item 2 — a still reaches into b");
+    let (r, out) = apply_ledger("fail", &now, Some(&prior()), Some(&files(&["src/a.rs"])));
+    let f = serialize_findings(&out);
     assert_eq!(r, "fail");
     assert_eq!(f.matches("src/a.rs").count(), 1, "{f}");
     assert!(f.contains("carried (not yet fixed): src/b.rs:4"), "{f}");
@@ -38,8 +47,8 @@ fn a_finding_raised_again_counts_once_not_twice() {
 
 #[test]
 fn a_whole_branch_round_carries_nothing_and_an_error_stays_unmeasured() {
-    assert_eq!(apply_ledger("pass", "no findings", Some(PRIOR), None).0, "pass");
-    assert_eq!(apply_ledger("error", "semgrep: x is not on canonical", Some(PRIOR), Some(&files(&[]))).0, "error");
+    assert_eq!(apply_ledger("pass", &[], Some(&prior()), None).0, "pass");
+    assert_eq!(apply_ledger("error", &p("src:semgrep x is not on canonical"), Some(&prior()), Some(&files(&[]))).0, "error");
 }
 
 #[test]
@@ -62,19 +71,23 @@ fn a_findings_key_is_its_item_and_file() {
 #[test]
 fn negative_proof_a_carried_finding_carries_again_until_its_file_changes() {
     // round N carried src/b.rs:4; round N+1 touched neither file and raised nothing
-    let n = apply_ledger("pass", "no findings", Some(PRIOR), Some(&files(&["src/a.rs"]))).1;
-    assert!(n.contains("carried (not yet fixed): src/b.rs:4"), "{n}");
-    let (r, f) = apply_ledger("pass", "no findings", Some(&n), Some(&files(&["src/z.rs"])));
+    let n = apply_ledger("pass", &[], Some(&prior()), Some(&files(&["src/a.rs"]))).1;
+    let ns = serialize_findings(&n);
+    assert!(ns.contains("carried (not yet fixed): src/b.rs:4"), "{ns}");
+    // round N+1 reads the RECORDED string back (parse), proving source round-trips through carry.
+    let (r, out) = apply_ledger("pass", &[], Some(&parse_findings(&ns)), Some(&files(&["src/z.rs"])));
+    let f = serialize_findings(&out);
     assert_eq!(r, "fail", "{f}");
     assert!(f.contains("carried (not yet fixed): src/b.rs:4 — item 3") && !f.contains("carried (not yet fixed): carried"), "{f}");
     // fixed once its file changes and it is not raised again
-    assert_eq!(apply_ledger("pass", "no findings", Some(&n), Some(&files(&["src/b.rs"]))).0, "pass");
+    assert_eq!(apply_ledger("pass", &[], Some(&parse_findings(&ns)), Some(&files(&["src/b.rs"]))).0, "pass");
 }
 
 #[test]
 fn a_note_stays_on_the_go_page_until_its_file_changes() {
-    let prior = "note: src/c.rs:1 — item 6 — naming | note: src/d.rs:2 — item 7 — slow";
-    let (r, f) = apply_ledger("pass", "no findings", Some(prior), Some(&files(&["src/d.rs"])));
+    let prior = p("src:arch note: src/c.rs:1 — item 6 — naming | src:arch note: src/d.rs:2 — item 7 — slow");
+    let (r, out) = apply_ledger("pass", &[], Some(&prior), Some(&files(&["src/d.rs"])));
+    let f = serialize_findings(&out);
     assert_eq!(r, "pass", "a note never fails the round: {f}");
     assert!(f.contains("note: src/c.rs:1 — item 6 — naming"), "{f}");
     assert!(!f.contains("src/d.rs"), "NEGATIVE PROOF: a note whose file changed is gone: {f}");

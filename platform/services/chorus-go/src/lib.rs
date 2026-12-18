@@ -31,6 +31,11 @@ pub type R<T> = Result<T, String>;
 // go_action validates a signed go's waives against it. ADR-032: shared by include!, not a dep.
 include!("../../shared/review_gates.rs");
 
+// #5129 AC3 — the demo.gate.result witness parse, shared with werk-demo (one format, one parser):
+// `gate_satisfied_at` lets the land honour Jeff's go `waives` against the recorded gate verdicts,
+// keyed commit==HEAD. ADR-032: shared by include!, not a dep.
+include!("../../shared/gate_witness.rs");
+
 /// #5129 run 7 — a card status meaning CLOSED (it will never land, so a lingering go for it is
 /// stale): "Done" or "Won't Do". Pure, so the closed-column set is testable without the board.
 pub fn is_closed_status(status: &str) -> bool {
@@ -44,6 +49,17 @@ pub fn is_closed_status(status: &str) -> bool {
 /// and tested; inverting the dag-up condition goes red on the down-dagu case.
 pub fn run_gone_verdict(dag_query_ok: bool, run_not_found: bool) -> bool {
     dag_query_ok && run_not_found
+}
+
+/// #5129 run 9 — the pure parse of dagu's run-id status result: this run is "not found" iff the
+/// query exited NON-ZERO (`query_ok` false) AND dagu's combined output AFFIRMS absence (the
+/// "not found" marker, case-insensitive). Extracted from run_gone so the string-parse is unit-tested
+/// against real dagu output text — buried in the shell-out it had no test and the mutant survived
+/// (Wren run 9). Both conjuncts have teeth: a zero exit is never "not found" (a live run), and a
+/// non-zero exit with other text (a transient error) is never "not found" (it cannot false-drop a
+/// real go). Pure.
+pub fn dagu_run_not_found(query_ok: bool, output: &str) -> bool {
+    !query_ok && output.to_lowercase().contains("not found")
 }
 
 /// A challenge is good for this long after the page asked for it.
@@ -671,7 +687,7 @@ pub fn approval_key(s: &str) -> &str {
 /// `approvals` and `decisions` are the door's /decisions/approvals and /approvaldecisions rows.
 /// The action is read from the Approval row the decision decides, never from the decision; only a
 /// decision owned by principal-jeff counts; the signature is re-verified (check_go_decision).
-pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value], card: u64, round: &str) -> R<()> {
+pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value], card: u64, round: &str) -> R<GoAction> {
     let s = |v: &Value, k: &str| -> String {
         match v.get(k) {
             Some(Value::String(x)) => x.clone(),
@@ -693,7 +709,7 @@ pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value],
             }
             let proof: Value = serde_json::from_str(&s(d, "passkeyProof")).unwrap_or(Value::Null);
             match check_go_decision(pk, &row, &action, &s(d, "approvalVerdict"), &proof, card, round) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(g),
                 Err(e) => last = e,
             }
         }
@@ -704,7 +720,7 @@ pub fn land_go_from_rows(pk: &Passkey, approvals: &[Value], decisions: &[Value],
 /// #4642 break-glass — Jeff's go from chorus-go's own 0700 store, for when the door has no row
 /// (his identity could not be minted to write it). The passkey re-verify is the authority here
 /// exactly as on the door path: a forged, edited or foreign record is refused.
-pub fn land_go_from_local(pk: &Passkey, store: &Store, card: u64, round: &str) -> R<()> {
+pub fn land_go_from_local(pk: &Passkey, store: &Store, card: u64, round: &str) -> R<GoAction> {
     let mut last = format!("no locally recorded go for #{card} at round {}", short(round));
     let Ok(rd) = fs::read_dir(store.dir.join("approvals")) else { return Err(last) };
     for e in rd.flatten() {
@@ -721,7 +737,7 @@ pub fn land_go_from_local(pk: &Passkey, store: &Store, card: u64, round: &str) -
             continue;
         }
         match check_go_decision(pk, &f("row"), &action, &f("decision"), &v, card, round) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(g),
             Err(e) => last = e,
         }
     }

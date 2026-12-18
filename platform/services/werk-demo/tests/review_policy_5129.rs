@@ -8,24 +8,34 @@
 //! two ways across runs (the #5125 doom-loop). The reversal rule was dropped (Jeff's signed go-
 //! waiver covers flip-flops; auto-note-on-rewording was a laundering hole). A /security-review or
 //! semgrep finding is NEVER a note. apply_breaks then renders the split (see breaks_4889.rs).
-use werk_demo::{apply_breaks, deterministic_breaks, note_category, open_findings};
+//!
+//! #5129 (Silas 2026-12-18) — notability gates on the finding's TYPED SOURCE, never a substring. The
+//! three exemption-soundness modes (carried loses its label; a batched clean first part drops the
+//! label for the rest; a body that contains a label forges a segment) are all one bug, closed by
+//! carrying Source as a field. Three fixtures below, each red against the specific mutant (#3734).
+use werk_demo::{apply_breaks, apply_ledger, deterministic_breaks, note_category, open_findings,
+    parse_findings, serialize_findings, Finding, Kind, Source};
+
+fn files(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
 
 // AC1 — the real record this card exists for: #5126's gate-code block (ops/logs/werk-demo.jsonl
-// line 57292), 10/10 tests green, every open finding a wording/comment/test-housekeeping nit.
-const CARD_5126: &str = "gate-code: platform/services/werk-demo/src/lib.rs:702 — the demo badge wording still calls the combined count 'registered' \
-| gate-code: platform/services/werk-test/src/main.rs:1304 — the comment block above the changed code still describes the old two-line behaviour \
-| gate-code: platform/services/werk-test/src/main.rs:1318 — the card-coverage line changes shape, which breaks the stated guarantee the registered line is stable for readers \
-| gate-code: platform/tests/4536-card-own-counts-covered.bats:31 — no test exercises the mixed case \
-| gate-code: platform/tests/4536-card-own-counts-registry.bats:25 — the negative assertion was widened to any occurrence, making it brittle \
-| gate-code: platform/services/werk-test/src/main.rs:1311 — two near-identical println! branches exist only to keep the old string verbatim \
-| carried (not yet fixed): platform/tests/lib/card-own-cov-5126.bash:86 — each fixture run records a demo test-result against the real card 5129";
+// line 57292), 10/10 tests green, every open finding a wording/comment/test-housekeeping nit. In the
+// recorded format each finding is led by its `src:code` label; the last is a carried fail.
+const CARD_5126: &str = "src:code platform/services/werk-demo/src/lib.rs:702 — the demo badge wording still calls the combined count 'registered' \
+| src:code platform/services/werk-test/src/main.rs:1304 — the comment block above the changed code still describes the old two-line behaviour \
+| src:code platform/services/werk-test/src/main.rs:1318 — the card-coverage line changes shape, which breaks the stated guarantee the registered line is stable for readers \
+| src:code platform/tests/4536-card-own-counts-covered.bats:31 — no test exercises the mixed case \
+| src:code platform/tests/4536-card-own-counts-registry.bats:25 — the negative assertion was widened to any occurrence, making it brittle \
+| src:code platform/services/werk-test/src/main.rs:1311 — two near-identical println! branches exist only to keep the old string verbatim \
+| src:code carried (not yet fixed): platform/tests/lib/card-own-cov-5126.bash:86 — each fixture run records a demo test-result against the real card 5129";
 
 #[test]
 fn ac1_every_nit_category_is_a_note_and_the_gate_passes() {
-    let breaks = deterministic_breaks(CARD_5126);
+    let now = parse_findings(CARD_5126);
+    let breaks = deterministic_breaks(&now);
     assert!(breaks.iter().all(|b| !b), "every #5126 finding is a note, none blocks: {:?}", breaks);
-    let (r, f) = apply_breaks("fail", CARD_5126, Some(&breaks));
-    assert_eq!(r, "pass", "a card of pure nits reaches a go: {f}");
+    let (r, out) = apply_breaks("fail", &now, Some(&breaks));
+    assert_eq!(r, "pass", "a card of pure nits reaches a go: {}", serialize_findings(&out));
 }
 
 #[test]
@@ -40,40 +50,100 @@ fn ac1_each_category_names_itself() {
 #[test]
 fn ac2_negative_proof_a_behaviour_finding_blocks() {
     // A finding that changes runtime behaviour names no note category → it BLOCKS.
-    let behaviour = "gate-code: src/pay.rs:42 — refunds the full amount where the partial was intended, so a partial refund overpays";
-    assert_eq!(note_category(&open_findings(behaviour)[0]), None);
-    assert_eq!(deterministic_breaks(behaviour), vec![true], "a behaviour finding blocks");
-    assert_eq!(apply_breaks("fail", behaviour, Some(&deterministic_breaks(behaviour))).0, "fail");
+    let behaviour = parse_findings("src:code src/pay.rs:42 — refunds the full amount where the partial was intended, so a partial refund overpays");
+    assert_eq!(note_category(&open_findings(&behaviour)[0].body), None);
+    assert_eq!(deterministic_breaks(&behaviour), vec![true], "a behaviour finding blocks");
+    assert_eq!(apply_breaks("fail", &behaviour, Some(&deterministic_breaks(&behaviour))).0, "fail");
 }
 
 #[test]
 fn ac2_negative_proof_a_named_mutant_blocks_even_on_a_test_file() {
     // #3734 preserved: a finding naming a concrete mutant the test still passes BLOCKS, even on a
     // test file (the mutant check runs before every note rule).
-    let hollow = "gate-code: platform/tests/pay.bats:10 — the assertion passes even if the balance is wrong";
-    assert_eq!(note_category(&open_findings(hollow)[0]), None, "a hollow-test mutant is never a note");
+    let hollow = parse_findings("src:code platform/tests/pay.bats:10 — the assertion passes even if the balance is wrong");
+    assert_eq!(note_category(&open_findings(&hollow)[0].body), None, "a hollow-test mutant is never a note");
     // deterministic_breaks must TRACK note_category per finding, not return a constant: on the SAME
     // test file the mutant blocks (true) while a plain housekeeping nit notes (false). A constant
     // mutant (always-true or always-false) dies on this [true, false].
-    let nit = "gate-code: platform/tests/pay.bats:10 — no test exercises the refund path";
-    assert_eq!(deterministic_breaks(&format!("{hollow} | {nit}")), vec![true, false], "block tracks note_category, not a constant");
+    let mixed = parse_findings("src:code platform/tests/pay.bats:10 — the assertion passes even if the balance is wrong | src:code platform/tests/pay.bats:10 — no test exercises the refund path");
+    assert_eq!(deterministic_breaks(&mixed), vec![true, false], "block tracks note_category, not a constant");
 }
 
 #[test]
 fn negative_proof_security_and_semgrep_findings_never_become_notes() {
     // A /security-review or semgrep finding ALWAYS blocks, even when its text carries a note keyword
-    // ("comment", "wording") — a note category must never silently downgrade a real security finding
-    // (security review, run 6).
-    let sec = "/security-review: src/auth.rs:9 — the comment says the token is checked but the wording hides that it never is";
-    assert_eq!(deterministic_breaks(sec), vec![true], "a security finding blocks even with a note keyword");
-    let sg = "semgrep: src/sql.rs:4 — a log message interpolates user input (sql injection)";
-    assert_eq!(deterministic_breaks(sg), vec![true], "a semgrep finding blocks even with a note keyword");
-    // run 7 — a review with MULTIPLE findings: only the first segment carries the label, the rest
-    // inherit it. EVERY finding blocks — the bug exempted only the first-labelled one.
-    let multi = "/security-review: src/a.rs:1 — the comment is misleading | src/b.rs:2 — wording hides a missing auth check";
-    assert_eq!(deterministic_breaks(multi), vec![true, true], "every finding of a security review blocks, not just the first");
-    // CONTROL: the SAME wording from gate-code IS a note — proving the exemption (not the text) is
+    // ("comment", "wording") — gated on the typed source, not the text (security review, run 6).
+    let sec = parse_findings("src:security src/auth.rs:9 — the comment says the token is checked but the wording hides that it never is");
+    assert_eq!(deterministic_breaks(&sec), vec![true], "a security finding blocks even with a note keyword");
+    let sg = parse_findings("src:semgrep src/sql.rs:4 — a log message interpolates user input (sql injection)");
+    assert_eq!(deterministic_breaks(&sg), vec![true], "a semgrep finding blocks even with a note keyword");
+    // CONTROL: the SAME wording from gate-code IS a note — proving the typed source (not the text) is
     // what blocks the security/semgrep findings above.
-    let code = "gate-code: src/x.rs:9 — the comment wording is misleading";
-    assert_eq!(deterministic_breaks(code), vec![false], "the same wording from gate-code is a note");
+    let code = parse_findings("src:code src/x.rs:9 — the comment wording is misleading");
+    assert_eq!(deterministic_breaks(&code), vec![false], "the same wording from gate-code is a note");
+}
+
+// ───────────────────────── #5129 mode fixtures (Silas 2026-12-18) ─────────────────────────
+
+#[test]
+fn mode_a_a_carried_security_finding_still_blocks() {
+    // MODE A: a security finding, unfixed, carries to the next round. The old carry stripped its
+    // label → it re-derived as a note. Now the carry keeps Source::SecurityReview as a field, so it
+    // still blocks. The round-trip is through the RECORDED string (serialize→parse), the real path.
+    let prior_round = vec![Finding { source: Source::SecurityReview, kind: Kind::Fail,
+        body: "src/auth.rs:9 — the wording of the comment hides that the token is never checked".to_string() }];
+    let recorded = serialize_findings(&prior_round);
+    let prior = parse_findings(&recorded);
+    // next round: a delta that touched some OTHER file, raising nothing new → the security finding carries.
+    let (r, out) = apply_ledger("pass", &[], Some(&prior), Some(&files(&["src/unrelated.rs"])));
+    assert_eq!(r, "fail", "the carried security finding keeps the round red: {}", serialize_findings(&out));
+    let breaks = deterministic_breaks(&out);
+    assert!(breaks.iter().all(|b| *b), "the carried security finding still BLOCKS (never a note): {breaks:?}");
+    // MUTANT: were the carried source lost (re-derived to Unknown-by-text or dropped), note_category
+    // over this wording ("comment", "wording") would make it a note — this asserts it does not.
+    assert_eq!(out[0].source, Source::SecurityReview, "carry preserved the typed source");
+}
+
+#[test]
+fn mode_b_a_batched_clean_first_part_does_not_drop_the_security_label() {
+    // MODE B: the gate's own review passes ("no findings"), and a LATER part (semgrep/security) raises
+    // findings. The old per-part label sat on the first part only, so a clean first part dropped it and
+    // the real findings lost their source. Now each part's Findings carry their own source as a field.
+    let gate_clean = parse_findings("no findings");        // gate-code model review: nothing
+    let security = vec![
+        Finding { source: Source::SecurityReview, kind: Kind::Fail, body: "src/a.rs:1 — the comment is misleading".to_string() },
+        Finding { source: Source::SecurityReview, kind: Kind::Fail, body: "src/b.rs:2 — wording hides a missing auth check".to_string() },
+    ];
+    // simulate the combine: a clean first part, a security second part (part >= 2).
+    let combined: Vec<Finding> = gate_clean.into_iter().chain(security).collect();
+    // round-trip through the recorded string, then classify.
+    let reparsed = parse_findings(&serialize_findings(&combined));
+    let breaks = deterministic_breaks(&reparsed);
+    assert_eq!(breaks, vec![true, true], "every security finding blocks even behind a clean first part: {breaks:?}");
+}
+
+#[test]
+fn mode_c_a_body_that_literally_starts_with_a_source_label_is_not_forged() {
+    // MODE C: a gate-code finding whose BODY literally begins with "src:security …". The old scan read
+    // a segment's leading text as its source, so this body could forge a security (or, worse, a note)
+    // classification. Now the FIRST token is the real source label (consumed exactly once); the body's
+    // leading "src:security" is never re-interpreted.
+    let planted = vec![Finding { source: Source::Code, kind: Kind::Fail,
+        body: "src:security src/x.rs:9 — the comment wording is misleading".to_string() }];
+    let reparsed = parse_findings(&serialize_findings(&planted));
+    assert_eq!(reparsed.len(), 1, "the body did not fragment into a forged segment");
+    assert_eq!(reparsed[0].source, Source::Code, "the real source survives; the body's label is not read as source");
+    assert_eq!(reparsed[0].body, "src:security src/x.rs:9 — the comment wording is misleading", "the body is intact");
+    // and it classifies by its REAL source (Code + wording) → a note, NOT a forced security block and
+    // NOT an escape: the control proves the text alone never decides.
+    assert_eq!(deterministic_breaks(&reparsed), vec![false], "classified by its real source, a wording nit → note");
+
+    // the dangerous direction, proven dead: a body carrying " | src:security …" cannot split off a
+    // forged note-able segment, because serialize escapes the delimiter inside a body.
+    let injection = vec![Finding { source: Source::SecurityReview, kind: Kind::Fail,
+        body: "src/auth.rs:1 — bypass | src:code wording nit".to_string() }];
+    let reparsed = parse_findings(&serialize_findings(&injection));
+    assert_eq!(reparsed.len(), 1, "an embedded ' | src:code' did not forge a second segment");
+    assert_eq!(reparsed[0].source, Source::SecurityReview);
+    assert_eq!(deterministic_breaks(&reparsed), vec![true], "the real security finding still blocks");
 }

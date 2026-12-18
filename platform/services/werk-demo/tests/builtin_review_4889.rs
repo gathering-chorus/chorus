@@ -100,8 +100,10 @@ fn a_clean_depcruise_run_survives_the_ledger_as_a_note() {
     let (r, f) = depcruise_verdict("✔ no dependency violations found (909 modules, 2104 dependencies cruised)", Some(0));
     assert_eq!(r, "pass");
     let (res, findings) = werk_demo::combine_verdicts(
-        &[("pass".to_string(), "gate-arch: no findings".to_string()), (r, format!("dependency-cruiser: {f}"))], &[]);
-    let (verdict, kept) = werk_demo::apply_ledger(&res, &findings, None, None);
+        &[("pass".to_string(), werk_demo::findings_with_source(werk_demo::Source::Arch, "no findings")),
+          (r, werk_demo::findings_with_source(werk_demo::Source::DepCruise, &f))], &[]);
+    let (verdict, out) = werk_demo::apply_ledger(&res, &findings, None, None);
+    let kept = werk_demo::serialize_findings(&out);
     assert_eq!(verdict, "pass", "a clean run turned the review red: {kept}");
-    assert!(kept.contains("dependency-cruiser: note: ran clean") && kept.contains("909 modules"), "the pass left no trace: {kept}");
+    assert!(kept.contains("src:depcruise note: ran clean") && kept.contains("909 modules"), "the pass left no trace: {kept}");
 }

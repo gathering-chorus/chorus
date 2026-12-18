@@ -4,7 +4,7 @@
 //! Kade 2026-11-04 19:00: "Skipping diffs over 60k is hollow. Review big diffs per file;
 //! can't read it all → unmeasured, never pass." The old gate cut the diff at 60k and
 //! reviewed the head only, so #4474 (61,978) and #4499 (80,026) were reviewed in part.
-use werk_demo::{combine_verdicts, diff_batches};
+use werk_demo::{combine_verdicts, diff_batches, findings_with_source, serialize_findings, Source};
 
 fn file(name: &str, hunks: usize, hunk_len: usize) -> String {
     let mut f = format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n");
@@ -62,8 +62,9 @@ fn negative_proof_a_hunk_too_big_to_read_is_named_unread() {
 
 #[test]
 fn negative_proof_unread_is_unmeasured_never_pass() {
-    let all_pass = vec![("pass".to_string(), "ok".to_string())];
-    let (r, f) = combine_verdicts(&all_pass, &["a/huge.lock b/huge.lock".to_string()]);
+    let all_pass = vec![("pass".to_string(), findings_with_source(Source::Code, "ok"))];
+    let (r, out) = combine_verdicts(&all_pass, &["a/huge.lock b/huge.lock".to_string()]);
+    let f = serialize_findings(&out);
     assert_eq!(r, "error", "a diff not read whole is never a pass");
     assert!(f.starts_with("unmeasured: too big to read whole: a/huge.lock"), "{f}");
     assert_eq!(combine_verdicts(&all_pass, &[]).0, "pass", "control: read whole and clean is a pass");
@@ -71,9 +72,11 @@ fn negative_proof_unread_is_unmeasured_never_pass() {
 
 #[test]
 fn any_failed_part_fails_and_any_errored_part_errors() {
-    let p = |r: &str, f: &str| (r.to_string(), f.to_string());
-    let (r, f) = combine_verdicts(&[p("pass", "fine"), p("fail", "x.rs:3 — logic — inverted check")], &[]);
+    let p = |r: &str, f: &str| (r.to_string(), findings_with_source(Source::Code, f));
+    let (r, out) = combine_verdicts(&[p("pass", "fine"), p("fail", "x.rs:3 — logic — inverted check")], &[]);
+    let f = serialize_findings(&out);
     assert_eq!(r, "fail");
-    assert!(f.contains("[part 2/2 fail] x.rs:3"), "{f}");
+    // #5129 — the [part i/n] wrapper is gone; the finding is concatenated, source carried as a field.
+    assert!(f.contains("x.rs:3") && f.contains("src:code"), "{f}");
     assert_eq!(combine_verdicts(&[p("fail", "a"), p("error", "timed out")], &[]).0, "error");
 }
