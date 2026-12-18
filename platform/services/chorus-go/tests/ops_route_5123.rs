@@ -1,5 +1,5 @@
 // @test-type: unit — hermetic: serve::handle on a loopback port, a scratch go store, stand-in release and share scripts; no AWS.
-// @domain: infra
+// @domain: security
 // @card: #5123
 // @owner: wren
 //! #5123 R5 — GET /go/api/ops/wine-diary reads its state live on each request: Library's release

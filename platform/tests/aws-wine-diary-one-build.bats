@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # @test-type: integration — a fake product root (receipts + inbox), a real git repo, a stub aws CLI; no AWS.
-# @domain: infra
+# @domain: tests
 # @card: #5123
 # @owner: wren
 # Covers: platform/scripts/aws-wine-diary-release.sh
