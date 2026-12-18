@@ -40,8 +40,11 @@ src_hash() {
   # EXCLUDE build/vendor dirs at ANY depth, not just top-level: wine-diary's Rust target is nested at
   # api/target and node_modules at web/node_modules — the old `./target/*` / `./node_modules/*` excludes
   # missed them, so src_hash hashed the build output: ~60s AND non-deterministic (the key kept moving).
+  # ALSO exclude web/dist: it is the FRONTEND build artifact, now rebuilt from web/src on every upload
+  # (upload-inputs) and served at runtime from disk (not compiled into the binary). Hashing it would
+  # churn the key on every build (stamp.mjs stamps a timestamp) and force a needless ~40-min rebake.
   {
-    ( cd "$SRC_DIR" && find . -type f -not -path '*/.git/*' -not -path '*/target/*' -not -path '*/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
+    ( cd "$SRC_DIR" && find . -type f -not -path '*/.git/*' -not -path '*/target/*' -not -path '*/node_modules/*' -not -path '*/dist/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
     ( cd "$OIDC"    && find . -type f -not -path '*/.git/*' -not -path '*/target/*' -not -path '*/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
     ( cd "$SPARQL"  && find . -type f -not -path '*/.git/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
   } | shasum -a 256 | awk '{print $1}'

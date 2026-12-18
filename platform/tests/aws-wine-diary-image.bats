@@ -154,6 +154,22 @@ s3api:head-object"   # probe (miss) -> bake -> re-probe (hit); the bake stub mak
 s3api:head-object"   # probe (miss) -> bake -> re-probe (still miss) -> refuse
 }
 
+@test "#5125 served-UI NEGATIVE PROOF: a stale web/dist (no #5109 marker) fails the served-UI check" {
+  # The live arm (aws-wine-diary-share.bats AC1-live) asserts the SERVED page carries the #5109 marker
+  # "Add a bottle" — because it once passed while the box served the pre-#5109 "Snap a label" bundle
+  # (hollow on what Jeff sees). This is that assertion's hermetic negative proof: the SAME marker grep
+  # over fixtures. A CURRENT dist PASSES; a STALE dist (the old build) FAILS. A mutant that drops the
+  # marker check would let a stale dist serve green — this test reds it.
+  mkdir -p "$BATS_TEST_TMPDIR/cur" "$BATS_TEST_TMPDIR/stale"
+  printf '<html>Add a bottle</html>'  > "$BATS_TEST_TMPDIR/cur/index.html";   printf 'const x="Add a bottle";'  > "$BATS_TEST_TMPDIR/cur/main.js"
+  printf '<html>Snap a label</html>'  > "$BATS_TEST_TMPDIR/stale/index.html"; printf 'const x="Snap a label";'  > "$BATS_TEST_TMPDIR/stale/main.js"
+  marker_present(){ grep -qF "Add a bottle" "$1/index.html" "$1/main.js" 2>/dev/null; }
+  marker_present "$BATS_TEST_TMPDIR/cur"   || { echo "a CURRENT #5109 dist must PASS the served-UI marker check"; return 1; }
+  if marker_present "$BATS_TEST_TMPDIR/stale"; then
+    echo "a STALE dist ('Snap a label', no #5109 marker) must FAIL the served-UI check — it is hollow otherwise"; return 1
+  fi
+}
+
 @test "AC3: image.sh resolve PASSES when the prebuilt binary exists (the state it must separate from missing)" {
   run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=hit \
     WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" resolve

@@ -187,6 +187,19 @@ teardown() {
     echo "FAIL public URL body is not HTML"; head -c 200 "$BATS_TEST_TMPDIR/page"; echo; fail=1
   fi
 
+  # (#5125, Wren 12:47): the SERVED page must be the CURRENT #5109 UI, not a stale build. The live arm
+  # used to pass while the box served the pre-#5109 "Snap a label" bundle — hollow on what Jeff sees. The
+  # UI string lives in the served index.html + main.js (index.html loads main.js); fetch main.js and
+  # require the #5109 marker in the served bytes. A stale web/dist (no "Add a bottle", from a dist that
+  # was not rebuilt from src) REDS this. Hermetic negative proof: aws-wine-diary-image.bats (stale fixture).
+  MARKER_5109="Add a bottle"
+  curl --compressed -s -o "$BATS_TEST_TMPDIR/main.js" -m 30 "${AWS}main.js" || true
+  if grep -qF "$MARKER_5109" "$BATS_TEST_TMPDIR/page" "$BATS_TEST_TMPDIR/main.js" 2>/dev/null; then
+    echo "ok  served UI is the current #5109 build ('$MARKER_5109' present)"
+  else
+    echo "FAIL served UI is STALE — no #5109 marker ('$MARKER_5109') in the served page/bundle (an old web/dist was baked in, not rebuilt from src)"; fail=1
+  fi
+
   # sign-in: OIDC discovery must be 200 through the public path (worker -> CSS). On a miss, dump CSS's log.
   oc=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$OIDC")
   if [ "$oc" = "200" ]; then echo "ok  sign-in OIDC 200"; else echo "FAIL sign-in OIDC via the public path: $oc"; dump_css; fail=1; fi

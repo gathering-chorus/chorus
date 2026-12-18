@@ -28,6 +28,18 @@ SPARQL="$CHORUS_SRC/platform/api/src/sparql"   # chorus-oidc include_str!s ../..
 [ -d "$OIDC" ] || fail "chorus-oidc dir $OIDC missing (needed to vendor into the box source)"
 [ -d "$SPARQL" ] || fail "chorus api sparql dir $SPARQL missing (chorus-oidc include_str!s principal-scope.rq from it)"
 stage="$tmp/src"
+# Build the frontend bundle FROM SOURCE so the box serves the CURRENT UI. web/dist is gitignored (a
+# build artifact), so without this the tar below carries whatever STALE web/dist is on disk and the box
+# shows an old layout (#5125: Jeff saw the pre-#5109 "Snap a label" UI while web/src had "Add a bottle").
+# Build in the source tree where node_modules lives; the tar (which excludes node_modules) then carries
+# the fresh dist. Library serves a current UI for exactly this reason — it rebuilds dist from src.
+# Build when web/ is present (a real wine-diary checkout always is); a present web/ that fails to build
+# is a HARD fail. When web/ is absent (a stubbed fixture), skip — the live arm's #5109 served-UI marker
+# assertion (aws-wine-diary-share.bats) is the gate that REDs a missing/stale dist, so this never passes
+# a stale UI silently.
+if [ -f "$SRC_DIR/web/package.json" ]; then
+  ( cd "$SRC_DIR/web" && { [ -d node_modules ] || npm ci; } && npm run build ) >&2 || fail "frontend build (web/dist from web/src)"
+fi
 # Vendor chorus-oidc AND the chorus api/src/sparql it include_str!s, at the SAME relative layout the
 # source expects (chorus-oidc/src -> ../../../api/src/sparql), so the box build resolves the include.
 mkdir -p "$stage/_vendor/chorus/platform/services/chorus-oidc" "$stage/_vendor/chorus/platform/api/src/sparql"
