@@ -13,7 +13,10 @@ GO="$ROOT/platform/services/chorus-go"
 @test "#5129 AC3: a failed review is waivable and the go carries the waiver (werk-demo)" {
   run env CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$WD/target/$(id -un)" nice cargo test -q --manifest-path "$WD/Cargo.toml" --test overrule_5129
   [ "$status" -eq 0 ] || { echo "$output" | tail -20; return 1; }
-  [[ "$output" == *"3 passed"* ]] || { echo "$output" | tail -5; return 1; }
+  # non-hollow: "0 failed" (none failed) AND "4 passed" (the four tests actually ran, not zero —
+  # "0 failed" alone passes a zero-test run)
+  [[ "$output" == *"0 failed"* ]] || { echo "$output" | tail -5; return 1; }
+  [[ "$output" == *"4 passed"* ]] || { echo "$output" | tail -5; return 1; }
 }
 
 @test "#5129 AC3: the go action parses and guards the waiver — only real review gates (chorus-go)" {
