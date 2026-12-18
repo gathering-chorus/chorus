@@ -491,6 +491,9 @@ pub struct GoAction {
 pub fn go_action(action: &str) -> R<GoAction> {
     let v: Value = serde_json::from_str(action).map_err(|_| "not a go action: not JSON".to_string())?;
     let o = v.as_object().ok_or("not a go action: not an object")?;
+    // #5129 — a go action is {card, run, round} ONLY. The AC3 overrule's `waives` key was reverted (it
+    // returns on the #5129 reopen); any other key is refused here. No prod go ever carried waives — the
+    // overrule never landed — so there is no pre-revert go row to migrate.
     if o.keys().any(|k| !matches!(k.as_str(), "card" | "run" | "round")) {
         return Err("not a go action: it carries card, run and round".into());
     }

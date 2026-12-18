@@ -166,10 +166,11 @@ fn run13_a_finding_mentioning_a_meta_phrase_midtext_keeps_its_source_and_blocks(
     assert_eq!((f[0].kind, f[0].source), (Kind::Fail, Source::SecurityReview),
         "a finding starting with 'unmeasured' (no colon) keeps its source and is not Meta: {f:?}");
     assert_eq!(deterministic_breaks(&f), vec![true], "and the security finding still blocks");
-    // mid-text label-first (restored): a LABELLED finding whose body merely contains the strict-marker
-    // phrase mid-string stays a Fail, never swallowed as Meta — the run-10 label-first guard kept alive.
-    let p = parse_findings("src:code src/x.rs:9 — the review names no fail-items in the spec, a real logic bug");
-    assert_eq!((p[0].kind, p[0].source), (Kind::Fail, Source::Code), "a labelled finding with a meta phrase mid-body stays a Fail: {p:?}");
+    // label-first guard (NON-hollow): a LABELLED finding whose body ENDS WITH the strict-marker phrase.
+    // With label-first it is a Fail(Code); if is_meta_body ran first (the guard removed) it would match
+    // the anchored strict marker and become Meta — so this is RED when the guard is removed.
+    let p = parse_findings("src:code platform/tests/x.bats:1 — the skill names no fail-items: every finding fails");
+    assert_eq!((p[0].kind, p[0].source), (Kind::Fail, Source::Code), "a labelled finding ending with the strict-marker phrase stays a Fail, not Meta: {p:?}");
     assert_eq!(deterministic_breaks(&p), vec![true], "and it blocks");
     // CONTROL: the real bare sentinel "unmeasured: …" (WITH the colon) is STILL Meta, and "no findings"
     // too — the check distinguishes the two states, never a blanket "never Meta".

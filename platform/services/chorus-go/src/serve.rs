@@ -508,11 +508,11 @@ fn iso(secs: u64) -> String {
 /// #4642 — what the land asks (`chorus-go check <card> <round>`): Jeff's go for this card at this
 /// round, read from the door's rows and re-verified against his passkey. One go path.
 pub fn land_go(store: &Store, card: u64, round: &str) -> Result<LandGo, String> {
-    // #5129 — land-side gate-verdict enforcement is intentionally NOT added here: the DEMO is the
-    // enforcement point (a red review aborts its demo-DAG step in run_gate_step, so it never reaches
-    // the go), and the go-page overrule with its {gate, patch_id, findings_digest} authority design
-    // moves to the #5129 reopen. The land re-verifies only that Jeff's passkey signed this card's go
-    // for this round — it never gated on review verdicts on main, so nothing was removed (run-14 arch).
+    // #5129 — land-side gate-verdict enforcement is intentionally NOT added here. The demo is the
+    // enforcement point: a red review aborts its own demo pipeline step, so a red card never reaches
+    // the go. A go-page OVERRULE ({gate, patch_id, findings_digest} authority) is the #5129 reopen,
+    // not this land. land_go re-verifies only that Jeff's passkey signed THIS card's go for THIS round;
+    // it never gated on review verdicts on main, so the AC3 split removed nothing here.
     let Some(pk) = store.passkey()? else { return Ok(LandGo::NoPasskey) };
     let door = door_get("/decisions/approvals")
         .and_then(|a| door_get("/decisions/approvaldecisions").map(|d| (a, d)))

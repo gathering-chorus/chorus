@@ -8,7 +8,7 @@
 //! #5129 (Silas 2026-12-18) — apply_ledger now operates on typed Findings; inputs are built with
 //! parse_findings (the recorded format) and the output is read back with serialize_findings, so the
 //! carry preserves each finding's typed SOURCE (recovered losslessly, never re-derived).
-use werk_demo::{apply_ledger, deterministic_breaks, finding_key, last_reviewed, parse_findings, serialize_findings, Finding};
+use werk_demo::{apply_ledger, deterministic_breaks, finding_key, last_reviewed, parse_findings, serialize_findings, Finding, Kind};
 
 // recorded format: each finding led by its `src:<name>` label; a carried finding keeps it.
 const PRIOR: &str = "src:arch src/a.rs:10 — item 2 — a reaches into b | src:arch src/b.rs:4 — item 3 — two paths | src:arch note: src/c.rs:1 — item 6 — naming";
@@ -99,16 +99,26 @@ fn run15_a_carried_unknown_source_finding_is_legacy_cruft_and_drops() {
     // #5129 run 15 — a CARRIED finding with an Unknown source is legacy cruft from the mid-card typed-
     // format change; it DROPS, never carried as a blocking fail (else it carries red forever — no file
     // to clear). The REAL stale carry from this card's witness, verbatim:
+    // (1) the file-less legacy cruft line (depcruise ran-clean note) → a VISIBLE note, not dropped.
     let legacy = parse_findings("src:unknown carried (not yet fixed): [part 2/2 pass] dependency-cruiser: note: ran clean — no dependency violations found");
     let (r, out) = apply_ledger("pass", &[], Some(&legacy), Some(&files(&["src/unrelated.rs"])));
-    assert_eq!(r, "pass", "a carried Unknown (legacy cruft) does not keep the round red: {}", serialize_findings(&out));
-    assert!(!serialize_findings(&out).contains("dependency-cruiser"), "the legacy Unknown carry is DROPPED: {}", serialize_findings(&out));
-    // NEGATIVE PROOF: a REAL-source carried finding still carries RED — the #4889 carry is NOT weakened.
+    assert_eq!(r, "pass", "a carried Unknown does not hold the round red: {}", serialize_findings(&out));
+    assert!(out.iter().any(|f| matches!(f.kind, Kind::Note) && f.body.contains("dependency-cruiser")), "the legacy Unknown carry is a VISIBLE note: {out:?}");
+    assert!(!out.iter().any(|f| f.is_fail() && f.body.contains("dependency-cruiser")), "it never carries as a blocking fail: {out:?}");
+    // (2) a legacy UN-PREFIXED REAL finding also surfaces as a visible note, never dropped silently —
+    // so a real red can't vanish (review, run 16).
+    let legacy_real = parse_findings("src:unknown carried (not yet fixed): [part 1/2 fail] /code-review: src/pay.rs:9 — refunds overpay");
+    let (r3, out3) = apply_ledger("pass", &[], Some(&legacy_real), Some(&files(&["src/unrelated.rs"])));
+    assert_eq!(r3, "pass", "the un-clearable legacy carry does not hold the round red: {}", serialize_findings(&out3));
+    assert!(out3.iter().any(|f| matches!(f.kind, Kind::Note) && f.body.contains("refunds overpay")), "a legacy real finding is SHOWN as a note, not dropped: {out3:?}");
+    // (3) NEGATIVE PROOF: a REAL-source carried finding still carries RED — the #4889 carry is intact.
     let real = parse_findings("src:arch src/a.rs:10 — item 2 — a reaches into b");
     let (r2, out2) = apply_ledger("pass", &[], Some(&real), Some(&files(&["src/z.rs"])));
     assert_eq!(r2, "fail", "a real-source carry still blocks: {}", serialize_findings(&out2));
     assert!(serialize_findings(&out2).contains("carried (not yet fixed): src/a.rs:10"), "{}", serialize_findings(&out2));
-    // and a CURRENT-round Unknown still BLOCKS (the drop is carry-path only; the safe default stands).
+    // (4) a CURRENT-round Unknown still BLOCKS — through apply_ledger, not only deterministic_breaks
+    // (review, run 16): the shown-not-blocked rule is CARRY-path only.
     let current_unknown = parse_findings("src:unknown src/x.rs:1 — a forged or unparseable finding");
-    assert_eq!(deterministic_breaks(&current_unknown), vec![true], "a current-round Unknown still blocks");
+    assert_eq!(apply_ledger("fail", &current_unknown, None, None).0, "fail", "a current-round Unknown blocks at the ledger");
+    assert_eq!(deterministic_breaks(&current_unknown), vec![true], "and at the breaks split");
 }

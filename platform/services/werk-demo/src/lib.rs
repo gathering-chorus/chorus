@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 include!("../../shared/failure_class.rs");
 // #4522 — which repo a werk is (chorus / a target repo / refused), shared with build, deploy, merge.
 include!("../../shared/target_werk.rs");
-// #5129 — the review gate set, shared with chorus-go (single source of truth: REVIEW_GATES).
+// #5129 — the review gate set (shared/review_gates.rs; chorus-go re-adds as a consumer on the #5129 overrule reopen).
 include!("../../shared/review_gates.rs");
 
 /// #4522 (Kade 10:18/10:28) — a check built for the chorus tree (dependency-cruiser over its TS
@@ -179,8 +179,8 @@ pub fn refuse_spine_args(event: &str, role: &str, card: u64, trace: &str, reason
 /// Gates moved to the /demo SKILL layer (#3116) as LLM subagents; this is the
 /// enforcement contract that makes them non-optional — the binary refuses a
 /// verdict until each has left a demo.gate.result in the witness.
-// #5129 — derived from the shared REVIEW_GATES (included above) so werk-demo and chorus-go share one
-// gate set; add/remove a gate in platform/services/shared/review_gates.rs, never here.
+// #5129 — derived from the shared REVIEW_GATES (included above); add/remove a gate in
+// platform/services/shared/review_gates.rs, never here.
 pub const REQUIRED_GATES: [&str; 3] = REVIEW_GATES;
 
 
@@ -2572,19 +2572,27 @@ pub fn apply_ledger(result: &str, findings: &[Finding], prior: Option<&[Finding]
     let now_notes: Vec<&Finding> = findings.iter().filter(|f| matches!(f.kind, Kind::Note)).collect();
     let metas: Vec<Finding> = findings.iter().filter(|f| matches!(f.kind, Kind::Meta))
         .filter(|f| !f.body.is_empty() && f.body != "no findings").cloned().collect();
-    // a prior failing finding whose file the delta left alone carries forward, red — KEEPING its
-    // typed source (the mode-a fix: carry no longer strips the label). One whose file changed and is
-    // not raised again is fixed and drops.
+    // a prior failing finding whose file the delta left alone carries forward RED — keeping its typed
+    // source (mode-a). EXCEPT an Unknown-source carry: that is legacy cruft from the mid-card typed-
+    // format change (a real carry always keeps a valid src: label), so it does NOT block here — it is
+    // surfaced as a visible Note below (legacy_notes), never silently dropped and never held red (a
+    // pre-typed line like "[part 2/2 pass] dependency-cruiser: ran clean" has no file to ever clear it).
     let carried: Vec<Finding> = match (prior, delta) {
-        (Some(p), Some(_)) => p.iter().filter(|f| f.is_fail())
-            // #5129 run 15 — a CARRIED finding with an Unknown source is legacy cruft from the mid-card
-            // typed-format change (a real carry always keeps a valid src: label), so it is DROPPED, not
-            // carried as a blocking fail — else a pre-typed line like
-            // "[part 2/2 pass] dependency-cruiser: ran clean" carries red forever (no file to clear it).
-            // CARRY path ONLY: a CURRENT-round Unknown still BLOCKS (deterministic_breaks, untouched).
-            .filter(|f| f.source != Source::Unknown)
+        (Some(p), Some(_)) => p.iter().filter(|f| f.is_fail() && f.source != Source::Unknown)
             .filter(|f| { let k = finding_key(&f.body); !changed(&k.1) && !now_keys.contains(&k) })
             .map(|f| Finding { source: f.source, kind: Kind::Carried, body: f.body.clone() })
+            .collect(),
+        _ => Vec::new(),
+    };
+    // #5129 run 16 — the Unknown-source carries, surfaced as VISIBLE notes (NOT dropped silently): a
+    // real red mislabeled Unknown is shown on the go page, auditable, so it can never vanish; the round
+    // is not held red by un-clearable legacy cruft. A CURRENT-round Unknown still BLOCKS
+    // (deterministic_breaks, untouched) — only the CARRY of an Unknown is shown-not-blocked.
+    let legacy_notes: Vec<Finding> = match (prior, delta) {
+        (Some(p), Some(_)) => p.iter().filter(|f| f.is_fail() && f.source == Source::Unknown)
+            .filter(|f| { let k = finding_key(&f.body); !changed(&k.1) && !now_keys.contains(&k) })
+            .map(|f| Finding { source: Source::Unknown, kind: Kind::Note,
+                body: format!("legacy carry shown not dropped (pre-typed-format, unparseable source): {}", f.body) })
             .collect(),
         _ => Vec::new(),
     };
@@ -2603,6 +2611,7 @@ pub fn apply_ledger(result: &str, findings: &[Finding], prior: Option<&[Finding]
     out.extend(carried);
     out.extend(now_notes.into_iter().cloned());
     out.extend(carried_notes);
+    out.extend(legacy_notes);
     out.extend(metas);
     (verdict.to_string(), out)
 }

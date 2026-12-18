@@ -47,7 +47,8 @@ chorus:principles a chorus:Domain ;
   # #5021 — the folds that are empty today, each with why (domain-folds-filled passes them on this)
   chorus:foldNote "Services: principles-api serves this domain (com.chorus.principles-api, #5017), but no Service row names it yet, so chorus:hosts has nothing to point at." ,
     "Infrastructure: 0 because no environment row carries hasDomain principles; principles-api runs under launchd on Library." ,
-    "Decisions: 0 because no decision carries hasDomain yet; #4464 (decisions cleanup) owns that." ;
+    "Decisions: 0 because no decision carries hasDomain yet; #4464 (decisions cleanup) owns that." ,
+    "Releases: 0 because #5102 (12-13) moved releases to Deployment rows, and no Deployment row names principles yet; its earlier lands predate those rows." ;
   chorus:repoTarget "shaping/domains/principles" ; chorus:definesVocabulary chorus:Principle .
 # #4995 — the settings the principles domain's own generated API reads (rows in
 # roles/kade/ontology/principles-settings-4995.ttl, Wren's yes 2026-11-19 18:21).
