@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wine Diary Operations</title>
+<style>
+:root { --bg:#f6f5f1; --fg:#1d1c1a; --muted:#6b6862; --card:#ffffff; --line:#dedad2; --ok:#1f7a4d; --bad:#9a3b2f; color-scheme: light; }
+@media (prefers-color-scheme: dark) { :root { --bg:#151513; --fg:#ecebe6; --muted:#a19d95; --card:#1f1e1b; --line:#34322e; --ok:#2f9e66; --bad:#c25543; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  padding: max(20px, env(safe-area-inset-top)) 16px 24px; }
+main { max-width: 40rem; margin: 0 auto; display:flex; flex-direction:column; gap:14px; }
+h1 { font-size:1.1rem; margin:0; color:var(--muted); text-transform:uppercase; letter-spacing:.02em; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+.verdict { font-size:1.25rem; font-weight:700; }
+.ok { color:var(--ok); } .bad { color:var(--bad); }
+table { width:100%; border-collapse:collapse; font-size:.95rem; }
+th, td { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { color:var(--muted); font-weight:600; }
+td.mono { font-family: ui-monospace, Menlo, monospace; font-size:.85rem; overflow-wrap:anywhere; }
+ul.flags { margin:6px 0 0; padding-left:18px; }
+.meta { color:var(--muted); font-size:.85rem; }
+.row { display:flex; gap:10px; margin-bottom:8px; }
+button { flex:1; font:inherit; font-weight:700; padding:14px 0; border:0; border-radius:12px; color:#fff; }
+button.up { background:var(--ok); } button.down { background:var(--bad); } button:disabled { opacity:.45; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Wine Diary · Library and AWS</h1>
+  <div class="card"><div class="verdict" id="verdict">Loading…</div><ul class="flags" id="flags"></ul><div class="meta" id="checked"></div></div>
+  <div class="card">
+    <table>
+      <thead><tr><th></th><th>Library</th><th>AWS</th></tr></thead>
+      <tbody>
+        <tr><th>running version</th><td class="mono" id="lv"></td><td class="mono" id="av"></td></tr>
+        <tr><th>box</th><td>always on</td><td id="box"></td></tr>
+        <tr><th>behavior checks</th><td colspan="2" id="tally"></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="card"><table><thead><tr><th>check</th><th>Library</th><th>AWS</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+  <div class="card">
+    <div class="row"><button class="up" id="up">Start the AWS box</button><button class="down" id="down">Stop it</button></div>
+    <div class="meta" id="boxmsg">Each one asks your phone (Face ID), like a go.</div>
+  </div>
+</main>
+<script>
+// #5123 R5 — every value is read live by the server on each load; text only (textContent), never HTML.
+const $ = (id) => document.getElementById(id);
+const cell = (tr, text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
+(async () => {
+  const v = await (await fetch("/go/api/ops/wine-diary")).json();
+  $("verdict").textContent = v.ok ? "Same version, same behavior" : "Not the same — see below";
+  $("verdict").className = "verdict " + (v.ok ? "ok" : "bad");
+  for (const f of v.flags || []) { const li = document.createElement("li"); li.textContent = f; li.className = "bad"; $("flags").append(li); }
+  $("lv").textContent = (v.library.version || "unreadable").slice(0, 12);
+  $("av").textContent = (v.aws.version || "unknown").slice(0, 12);
+  $("box").textContent = v.aws.box;
+  const c = v.checks;
+  $("tally").textContent = `${c.same} of ${c.total} the same`;
+  if (c.checked_at) { $("checked").textContent = `last checked ${new Date(c.checked_at * 1000).toLocaleString()} (${Math.round(c.age_secs / 60)} min ago)`; }
+  for (const r of c.rows || []) {
+    const tr = document.createElement("tr");
+    cell(tr, r.probe, "mono"); cell(tr, r.library); cell(tr, r.aws);
+    cell(tr, r.verdict, r.verdict === "same" ? "ok" : "bad");
+    $("rows").append(tr);
+  }
+})().catch((e) => { $("verdict").textContent = `The page could not load: ${e}`; $("verdict").className = "verdict bad"; });
+// #5123 R2 — start/stop, signed by Jeff's passkey over exactly this op (one-use challenge)
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+const post = async (path, body) => (await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+async function box(op) {
+  $("up").disabled = $("down").disabled = true; $("boxmsg").textContent = "Waiting for Face ID…";
+  try {
+    const ch = await post("/go/api/box/challenge", { op });
+    if (ch.ok === false) { $("boxmsg").textContent = ch.text; return; }
+    const cred = await navigator.credentials.get({ publicKey: { challenge: unb64(ch.challenge), rpId: ch.rpId,
+      allowCredentials: [{ type: "public-key", id: unb64(ch.credId) }], userVerification: "required", timeout: 60000 } });
+    const res = await post("/go/api/box/decide", { op, nonce: ch.nonce, authData: b64(cred.response.authenticatorData),
+      clientDataJSON: b64(cred.response.clientDataJSON), signature: b64(cred.response.signature) });
+    $("boxmsg").textContent = res.text;
+  } catch (e) { $("boxmsg").textContent = `Not sent: ${e.message || e}`; }
+  finally { $("up").disabled = $("down").disabled = false; }
+}
+$("up").onclick = () => box("up");
+$("down").onclick = () => box("down");
+</script>
+</body>
+</html>

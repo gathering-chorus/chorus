@@ -9,6 +9,41 @@ use std::net::TcpStream;
 use std::process::Command;
 
 const PAGE: &str = include_str!("page.html");
+const OPS_PAGE: &str = include_str!("ops.html");
+
+/// #5123 R5 — the operations page's state, read on every request and never cached: Library's running
+/// release (from its installer, aws-wine-diary-release.sh), the parity record the pipeline's live arm
+/// wrote into THIS server's 0700 store, and the box's EC2 state (aws-wine-diary-share.sh status). The
+/// rules live in ops::ops_view; a script that cannot answer is passed on as unreadable, never guessed.
+fn ops_status(store: &Store) -> Value {
+    let script = |var: &str, name: &str| env_or(var, &format!("{}/platform/scripts/{name}", chorus_home()));
+    let run = |path: String, args: &[&str]| Command::new("bash").arg(path).args(args).output().ok();
+    let release = run(script("CHORUS_GO_OPS_RELEASE", "aws-wine-diary-release.sh"), &[])
+        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+    let parity = std::fs::read_to_string(store.dir.join("ops/wine-diary-parity.json")).ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let box_up = run(script("CHORUS_GO_OPS_SHARE", "aws-wine-diary-share.sh"), &["status"])
+        .filter(|o| o.status.success())
+        .and_then(|o| match String::from_utf8_lossy(&o.stdout).trim() {
+            "running" => Some(true),
+            "stopped" | "stopping" | "none" => Some(false),
+            _ => None,
+        });
+    ops::ops_view(release.as_deref(), parity.as_ref(), box_up, now())
+}
+
+/// #5123 R2 — run the op Jeff's passkey signed: `aws-wine-diary-share.sh up|down`, as this server's
+/// account (jeffbridwell, his AWS profile; no role holds EC2 rights). Reached ONLY after decide_box
+/// returned Ok. Started detached: bringing the box up takes minutes, longer than a page waits; the
+/// ops page shows its state on the next load.
+fn run_box(op: &str) -> Result<Value, String> {
+    let share = env_or("CHORUS_GO_OPS_SHARE", &format!("{}/platform/scripts/aws-wine-diary-share.sh", chorus_home()));
+    Command::new("bash").arg(&share).arg(op)
+        .env_remove("CHORUS_ROLE").env_remove("ROLE")
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .spawn().map_err(|e| format!("signed, but the box {op} could not start: {e}"))?;
+    Ok(json!({"ok": true, "text": if op == "up" { "Signed. The box is starting; this page shows it when it is up." } else { "Signed. The box is stopping." }}))
+}
 
 pub fn env_or(k: &str, d: &str) -> String {
     std::env::var(k).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| d.to_string())
@@ -166,6 +201,21 @@ pub fn handle(store: &Store, mut s: TcpStream) -> Result<(), String> {
         }
         // #4642 recovery: Jeff's go is recorded but its run never took it (dagu busy or down).
         ("POST", "/go/api/approvals/resend") => resend_go(store, &field(&json_body(), "row")),
+        // #5123 R5 — the Wine Diary operations page: Library and AWS side by side, read live
+        ("GET", "/go/ops/wine-diary") => return reply(&mut s, 200, "text/html; charset=utf-8", OPS_PAGE),
+        ("GET", "/go/api/ops/wine-diary") => Ok(ops_status(store)),
+        // #5123 R2 — start/stop the AWS box, signed by Jeff's passkey like a go, one op per challenge
+        ("POST", "/go/api/box/challenge") => {
+            let op = field(&json_body(), "op");
+            store.passkey().and_then(|pk| pk.ok_or_else(|| "no passkey registered yet".to_string()))
+                .and_then(|pk| store.mint_box_challenge(&op).map(|nonce| json!({"ok": true, "op": op, "nonce": nonce,
+                    "rpId": pk.rp_id, "credId": pk.cred_id, "challenge": b64url(&box_challenge(&op, &nonce))})))
+        }
+        ("POST", "/go/api/box/decide") => {
+            let v = json_body();
+            decide_box(store, &field(&v, "op"), &field(&v, "nonce"), &field(&v, "authData"), &field(&v, "clientDataJSON"), &field(&v, "signature"))
+                .and_then(|op| run_box(&op))
+        }
         _ => return reply(&mut s, 404, "text/plain", "not found"),
     };
     match out {

@@ -194,5 +194,13 @@ EOF
     printf '===========================================================================\n'
     ;;
   down) teardown ;;
-  *) echo "usage: $0 <up|down|serve [member]>"; exit 2 ;;
+  # #5123 R5 — read-only: the box's EC2 state (running, stopped, stopping, pending…), "none" when no box
+  # exists. Exit 1 and "unknown" when AWS cannot be asked, so the operations page never guesses.
+  status)
+    iid=$(box_id); [ -n "$iid" ] && [ "$iid" != None ] || { echo none; exit 0; }
+    st=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null)
+    [ -n "$st" ] && [ "$st" != None ] || { echo unknown; exit 1; }
+    echo "$st"
+    ;;
+  *) echo "usage: $0 <up|down|serve [member]|status>"; exit 2 ;;
 esac

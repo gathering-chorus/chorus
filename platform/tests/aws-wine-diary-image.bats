@@ -32,6 +32,20 @@ setup() {
   printf '#!/usr/bin/env bash\necho "cargo $*" >> "%s/cargo-ran"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bin/cargo"
   chmod +x "$BATS_TEST_TMPDIR/bin/cargo"
   make_aws_stub
+  release_fixture
+}
+
+# #5123 R9 — the source the box builds is the commit Library RUNS, read from the installer's receipt;
+# so every test world has one: src is a git repo with one commit, and a product root names it.
+release_fixture() {
+  local s="$BATS_TEST_TMPDIR/src" p="$BATS_TEST_TMPDIR/product" c
+  git -C "$s" init -q; echo v1 > "$s/f"
+  git -C "$s" -c user.name=t -c user.email=t@t add f; git -C "$s" -c user.name=t -c user.email=t@t commit -qm r
+  c="$(git -C "$s" rev-parse HEAD)"
+  mkdir -p "$p/receipts" "$p/inbox" "$BATS_TEST_TMPDIR/pg"; echo page > "$BATS_TEST_TMPDIR/pg/index.html"
+  tar cf "$p/inbox/1-${c:0:12}.page.tar" -C "$BATS_TEST_TMPDIR/pg" .
+  printf 'commit\t%s\npage\t%s\n' "$c" "$(shasum -a 256 "$p/inbox/1-${c:0:12}.page.tar" | awk '{print $1}')" > "$p/receipts/1-${c:0:12}.installed"
+  export WD_PRODUCT_ROOT="$p"
 }
 
 # The ONE aws stub every test uses. Reads WD_STUB_* from the environment AT RUNTIME (quoted heredoc):
@@ -246,7 +260,6 @@ ssm:cache binary to S3"
   # the ssm stop-cloudflared send, and the ec2 STOP. Remove the trap and the stop (and its teardown
   # calls) vanish from the sequence, so seq_is reds.
   mkdir -p "$BATS_TEST_TMPDIR/bk"
-  : > "$BATS_TEST_TMPDIR/src/f"
   ts=2026-01-01_00-00-00; : > "$BATS_TEST_TMPDIR/bk/wine-diary_$ts.trig"; : > "$BATS_TEST_TMPDIR/bk/wine-diary-bytes_$ts.tar.gz"
   run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_START_FAIL=1 \
     WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" WD_BACKUP_DIR="$BATS_TEST_TMPDIR/bk" WD_SRC_HASH=deadbeef bash "$BOXIMG" provision-and-bake
@@ -302,5 +315,22 @@ ssm:write seed (box-only aws-probe, local WebID)
 ssm:install mint-by-name.sh on the box
 ssm:CSS :13611 systemd unit + start
 ssm:start CSS :13611 + wait ready
-ssm:point web/dist/config.js at the box issuer :13611"
+ssm:point web/dist/config.js at the box issuer :13611
+ssm:install idle stop (30 min idle, 4 h cap)
+ssm:install headless browser (sign-in check)"
+}
+
+@test "#5123 R9 NEGATIVE PROOF: no running Library release means no cache key — resolve refuses, never 'bin/wine-diary-api-'" {
+  rm "$WD_PRODUCT_ROOT"/receipts/*.installed
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=hit \
+    WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" resolve
+  [ "$status" -ne 0 ] || { echo "resolve passed with no release to key on: $output"; return 1; }
+  [[ "$output" != *"bin/wine-diary-api-"* ]] || { echo "an empty-hash key leaked: $output"; return 1; }
+}
+
+@test "#5123 R9: the cache key follows the release commit, not the live checkout" {
+  k1="$(WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" hash)"
+  echo "uncommitted live edit" >> "$BATS_TEST_TMPDIR/src/f"           # Jeff's tree moves; the release does not
+  k2="$(WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" hash)"
+  [ -n "$k1" ] && [ "$k1" = "$k2" ] || { echo "the key moved with the live checkout: $k1 vs $k2"; return 1; }
 }

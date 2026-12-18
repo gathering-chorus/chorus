@@ -24,6 +24,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod serve;
+// #5123 R5 — the Wine Diary operations page's view
+pub mod ops;
 
 // #5129 AC3 — the one findings digest an overrule waiver signs; werk-demo includes the same file.
 include!("../../shared/review_digest.rs");
@@ -506,6 +508,52 @@ impl Store {
             None => Vec::new(),
         }
     }
+}
+
+/// #5123 R2 — the AWS box's start/stop, Jeff-only: the same passkey as a go signs a challenge bound
+/// to ONE op ("up" or "down") and one single-use nonce, so an `up` signature can never drive `down`
+/// and a signature can never be replayed. Nothing here touches the box: `decide_box` only says which
+/// op Jeff signed; the server runs it after this returns Ok.
+pub const BOX_OPS: [&str; 2] = ["up", "down"];
+
+/// The bytes Jeff's phone signs for a box op.
+pub fn box_challenge(op: &str, nonce: &str) -> [u8; 32] {
+    sha256(format!("chorus-go/v1|box|{op}|{nonce}").as_bytes())
+}
+
+impl Store {
+    /// A one-use challenge for one op, in its own dir (a go or approval nonce is never spent here).
+    pub fn mint_box_challenge(&self, op: &str) -> R<String> {
+        if !BOX_OPS.contains(&op) { return Err(format!("'{op}' is not a box operation (up or down)")); }
+        let dir = self.dir.join("box");
+        fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+        let nonce = random_token()?;
+        write_private(&dir.join(format!("{nonce}.json")), &json!({"op": op, "at": now()}).to_string())?;
+        Ok(nonce)
+    }
+}
+
+/// #5123 R2 — check Jeff's signature over one box op. Order: a known op, then spend the nonce (removed
+/// before anything else is checked, so it never works twice), then the op it was minted for must be the
+/// op asked, then the passkey signature over exactly that op and nonce, then the counter. Ok = the op.
+pub fn decide_box(store: &Store, op: &str, nonce: &str, auth_data: &str, client_data: &str, signature: &str) -> R<String> {
+    if !BOX_OPS.contains(&op) { return Err(format!("'{op}' is not a box operation (up or down)")); }
+    let mut pk = store.passkey()?.ok_or("no passkey is registered yet")?;
+    let p = store.dir.join("box").join(format!("{}.json", safe_name(nonce)?));
+    let v = read_json(&p).ok_or("this box challenge was already used, or never asked for")?;
+    fs::remove_file(&p).map_err(|e| format!("could not spend the challenge: {e}"))?;
+    if now().saturating_sub(v.get("at").and_then(Value::as_u64).unwrap_or(0)) > CHALLENGE_TTL_SECS {
+        return Err("this page is too old; reload it".into());
+    }
+    let minted = v.get("op").and_then(Value::as_str).unwrap_or("");
+    if minted != op { return Err(format!("this challenge was for '{minted}', not '{op}'")); }
+    let count = verify_assertion(&pk, &box_challenge(op, nonce), &unb64(auth_data)?, &unb64(client_data)?, &unb64(signature)?)?;
+    if (count != 0 || pk.sign_count != 0) && count <= pk.sign_count {
+        return Err("the passkey's counter went backwards (a copied key?)".into());
+    }
+    pk.sign_count = count;
+    store.save_passkey(&pk)?;
+    Ok(op.to_string())
 }
 
 /// Register a passkey from the browser's create() answer. The public key is the

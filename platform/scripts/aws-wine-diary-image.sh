@@ -43,15 +43,23 @@ src_hash() {
   # ALSO exclude web/dist: it is the FRONTEND build artifact, now rebuilt from web/src on every upload
   # (upload-inputs) and served at runtime from disk (not compiled into the binary). Hashing it would
   # churn the key on every build (stamp.mjs stamps a timestamp) and force a needless ~40-min rebake.
+  # #5123 R9 — the diary part is the git TREE of the commit Library RUNS (aws-wine-diary-release.sh), the
+  # exact source upload-inputs now archives for the box. It used to hash Jeff's live checkout, so the
+  # cached binary could belong to a tree the box was never given. A git tree id is a content hash.
+  local commit tree
+  commit="$(bash "$HERE/aws-wine-diary-release.sh" | awk -F'\t' '$1=="commit"{print $2}')"
+  [ -n "$commit" ] || { echo "src_hash: no running Library release to key the binary on" >&2; return 1; }
+  tree="$(git -C "$SRC_DIR" rev-parse "$commit^{tree}" 2>/dev/null)" || { echo "src_hash: Library's commit $commit is not in $SRC_DIR" >&2; return 1; }
   {
-    ( cd "$SRC_DIR" && find . -type f -not -path '*/.git/*' -not -path '*/target/*' -not -path '*/node_modules/*' -not -path '*/dist/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
+    printf 'wine-diary tree %s\n' "$tree"
     ( cd "$OIDC"    && find . -type f -not -path '*/.git/*' -not -path '*/target/*' -not -path '*/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
     ( cd "$SPARQL"  && find . -type f -not -path '*/.git/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
   } | shasum -a 256 | awk '{print $1}'
 }
 
 # the S3 key box-deploy caches the built binary under (same hash) — this is the "built once" artifact.
-binkey() { echo "bin/wine-diary-api-$(src_hash)"; }
+# A key that cannot be computed is an error, never `bin/wine-diary-api-` with an empty hash (#5123).
+binkey() { local h; h="$(src_hash)" && [ -n "$h" ] || return 1; echo "bin/wine-diary-api-$h"; }
 
 cmd="${1:-}"
 case "$cmd" in
