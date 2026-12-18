@@ -212,14 +212,26 @@ ssm:cache binary to S3"
   [[ "$output" == *"skipping build (install only)"* ]] || { echo "a cache HIT did NOT take the install path: $output"; return 1; }
   [[ "$output" != *"REFUSE"* ]] || { echo "a cache HIT wrongly REFUSED (box-deploy:40 inverted?): $output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: box-deploy compiled on a cache hit"; return 1; }
-  # behavioural outcome (not implementation ordering): the hit was probed AND the binary was installed.
-  # Under the inverted mutant a hit REFUSEs, so neither the install step nor exit 0 appears — the asserts
-  # above already red. We assert install follows the probe (not strict adjacency — an added intermediate
-  # step is not a regression), which is the ordering the hit->install behaviour requires.
-  grep -q '^s3api:head-object$' "$CALLS" || { echo "no S3 probe in the sequence:"; cat "$CALLS"; return 1; }
-  grep -q '^ssm:install cached binary$' "$CALLS" || { echo "no install step after the hit:"; cat "$CALLS"; return 1; }
-  local s_probe s_install
-  s_probe=$(grep -n '^s3api:head-object$' "$CALLS" | head -1 | cut -d: -f1)
-  s_install=$(grep -n '^ssm:install cached binary$' "$CALLS" | head -1 | cut -d: -f1)
-  [ "$s_install" -gt "$s_probe" ] || { echo "install did not follow the probe:"; cat "$CALLS"; return 1; }
+  # the EXACT hit-path call sequence (same contract as tests 5-7): a HIT probes S3, INSTALLS the cached
+  # binary, then loads data + the aws-probe grant + seed and starts the services. This is neither too
+  # strict (it is the real behavioural sequence, not an adjacency proxy) nor too loose (a spurious OR
+  # reordered aws call reds it). Inverting box-deploy:40 makes the hit REFUSE, which diverges right after
+  # the probe (no install step) and reds here as well as test 5 reds on the miss side.
+  seq_is "ssm:ensure 2GB swap
+ssm:ensure build toolchain
+ssm:fetch source
+s3api:head-object
+ssm:install cached binary
+ssm:fetch data
+ssm:load TriG into the embedded store
+ssm:load aws-probe Principal (:security) + Read grant (:access)
+ssm:write diary CSP env (connect-src allows the box issuer :13611)
+ssm:diary systemd unit :3510
+ssm:start diary :3510 + verify active
+ssm:install community-solid-server (-g)
+ssm:write seed (box-only aws-probe, local WebID)
+ssm:install mint-by-name.sh on the box
+ssm:CSS :13611 systemd unit + start
+ssm:start CSS :13611 + wait ready
+ssm:point web/dist/config.js at the box issuer :13611"
 }
