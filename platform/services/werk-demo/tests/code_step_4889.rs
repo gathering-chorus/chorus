@@ -28,19 +28,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
-/// a stand-in properties door: every request answers `body`
-fn door(body: &'static str) -> String {
-    use std::io::{Read, Write};
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
-    std::thread::spawn(move || for mut c in l.incoming().flatten() {
-        let mut b = [0u8; 4096];
-        let _ = c.read(&mut b);
-        let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
-    });
-    url
-}
-
 #[test]
 fn the_code_step_runs_code_review_and_security_review_and_fails_on_their_findings() {
     let home = tmp("home");
@@ -143,30 +130,11 @@ esac
     let strict = run_gate_step(4889, "silas", &home, "code").unwrap();
     assert!(strict.message.contains(": fail") && strict.message.contains("names no fail-items: every finding fails"), "{}", strict.message);
 
-    // #4889 (Jeff 16:05) — a red round asks which findings break something Jeff uses, the
-    // list read from the review.breaks.jeff_uses row (a stand-in door). NEGATIVE PROOF
-    // first: with no door answering, no question is asked and the red stands
-    fs::write(home.join("breaksnothing"), "").unwrap();
-    std::env::set_var("OWL_URL", "http://127.0.0.1:9");
-    fs::write(werk.join("a.rs"), "fn a() { e2() }\n").unwrap();
-    git(&werk, &["commit", "-q", "-am", "card 4b"]);
-    std::env::set_var("CHORUS_DEMO_ROUND", "r5b");
-    let no_row = run_gate_step(4889, "silas", &home, "code").unwrap();
-    assert!(no_row.message.contains(": fail"), "{}", no_row.message);
-    std::env::set_var("OWL_URL", door(r#"{"data":[{"propertyKey":"review.breaks.jeff_uses","propertyScope":"global","propertyValue":"his messages"}]}"#));
-    // breaks nothing → the finding is a note on his go page and the gate passes
-    fs::write(werk.join("a.rs"), "fn a() { f() }\n").unwrap();
-    git(&werk, &["commit", "-q", "-am", "card 5"]);
-    std::env::set_var("CHORUS_DEMO_ROUND", "r6");
-    let shipped = run_gate_step(4889, "silas", &home, "code").unwrap();
-    assert!(shipped.message.contains(": pass") && shipped.message.contains("note: a.rs:1 — item 7"), "{}", shipped.message);
-    assert_eq!(shipped.exit, 0, "notes only goes on to the go page");
-    // NEGATIVE PROOF: a finding that breaks something Jeff uses still blocks
-    fs::remove_file(home.join("breaksnothing")).unwrap();
-    fs::write(home.join("breaks"), "").unwrap();
-    fs::write(werk.join("a.rs"), "fn a() { g() }\n").unwrap();
-    git(&werk, &["commit", "-q", "-am", "card 6"]);
-    std::env::set_var("CHORUS_DEMO_ROUND", "r7");
-    let blocked = run_gate_step(4889, "silas", &home, "code").unwrap();
-    assert!(blocked.message.contains(": fail") && !blocked.message.contains("note: a.rs:1 — item 7"), "{}", blocked.message);
+    // #5129 — the per-round breaks-question (classify_breaks + the review.breaks.jeff_uses door,
+    // the model answering [false]→note / [true]→block) is REMOVED. Whether a red review finding is
+    // a note or a block is now a pure deterministic function (note_category): "too complex" is no
+    // non-blocking category, so it BLOCKS, and a reviewer can no longer flip a line note→block run
+    // to run (the #5125 doom-loop). That behaviour, including a note category passing and a
+    // behaviour/mutant finding blocking, is proven in tests/review_policy_5129.rs. r1 above already
+    // shows a red review fails the step; r4/r5 show a fail-items note vs a strict fail.
 }

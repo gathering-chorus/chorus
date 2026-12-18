@@ -2525,10 +2525,12 @@ const MUTANT_MARKERS: [&str; 12] = [
 /// comments and documentation: a note. A doc file, or a finding whose subject is a comment.
 const COMMENT_MARKERS: [&str; 6] = ["comment", "docstring", "doc comment", "javadoc", "rustdoc", "commented-out"];
 
-/// report wording: the text a line prints for a reader, not behaviour. A note.
-const WORDING_MARKERS: [&str; 10] = [
+/// report wording: the text (or reader-facing shape) of a line printed for a reader, not
+/// behaviour. A note. #5129 (Wren 21:25) — a reader-facing output line's structure/shape is the
+/// exact nit that flip-flopped #5125 runs 18-20; it is presentation, never behaviour, so a note.
+const WORDING_MARKERS: [&str; 13] = [
     "wording", "phrasing", "typo", "misspell", "message text", "report line", "output line",
-    "log message", "label reads", "println",
+    "log message", "label reads", "println", "changes shape", "reshape", "for readers",
 ];
 
 /// test housekeeping: a test too strict or too loose, brittle, a missing case, structure or
