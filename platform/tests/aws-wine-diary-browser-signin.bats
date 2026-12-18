@@ -1,0 +1,47 @@
+#!/usr/bin/env bats
+# @test-type: unit — node runs the pure verdict over fixture page facts; no browser, no network.
+# @domain: infra
+# @card: #5123
+# @owner: wren
+# Covers: platform/scripts/aws-wine-diary-browser-signin.mjs
+# #5123 R1 — the browser sign-in check is green only for a signed-in diary with bottles and every
+# label photo loaded. Each clause has its own fixture that goes RED (#3734): a blank page, a sign-in
+# error, a page with no photo, and a photo that did not load.
+
+verdict() {
+  node --input-type=module -e "
+    import { signedInVerdict } from '${BATS_TEST_DIRNAME}/../../platform/scripts/aws-wine-diary-browser-signin.mjs';
+    const v = signedInVerdict(JSON.parse(process.argv[1]));
+    console.log(JSON.stringify(v)); process.exit(v.ok ? 0 : 1);" "$1"
+}
+GOOD='{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorText":""}'
+
+@test "R1: a signed-in diary with bottles and every label photo loaded is green" {
+  run verdict "$GOOD"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "R1 NEGATIVE PROOF: a blank page (signed in, no bottles) is red" {
+  run verdict '{"signedIn":true,"bottleCount":0,"imagesTotal":0,"imagesLoaded":0,"errorText":""}'
+  [ "$status" -eq 1 ] && [[ "$output" == *"blank page"* ]] || { echo "$output"; return 1; }
+}
+
+@test "R1 NEGATIVE PROOF: a sign-in error page is red" {
+  run verdict '{"signedIn":false,"bottleCount":0,"imagesTotal":0,"imagesLoaded":0,"errorText":"Invalid issuer"}'
+  [ "$status" -eq 1 ] && [[ "$output" == *"not signed in"* && "$output" == *"Invalid issuer"* ]] || { echo "$output"; return 1; }
+}
+
+@test "R1 NEGATIVE PROOF: bottles but no label photo on the page is red" {
+  run verdict '{"signedIn":true,"bottleCount":11,"imagesTotal":0,"imagesLoaded":0,"errorText":""}'
+  [ "$status" -eq 1 ] && [[ "$output" == *"no label photo"* ]] || { echo "$output"; return 1; }
+}
+
+@test "R1 NEGATIVE PROOF: a label photo that did not load (the blank-photo bug) is red, counted" {
+  run verdict '{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":1,"errorText":""}'
+  [ "$status" -eq 1 ] && [[ "$output" == *"2 of 3 label photos did not load"* ]] || { echo "$output"; return 1; }
+}
+
+@test "R1 NEGATIVE PROOF: no facts at all is never green" {
+  run verdict 'null'
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+}

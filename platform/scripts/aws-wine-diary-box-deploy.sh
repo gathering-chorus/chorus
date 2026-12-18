@@ -172,6 +172,16 @@ is_bake || ssm_run "start CSS :13611 + wait ready" 'sudo rm -rf /opt/wine-diary/
 cfg_b64=$(printf 'export const ISSUER = "http://127.0.0.1:13611/";\n' | base64 | tr -d '\n')
 ssm_run "point web/dist/config.js at the box issuer :13611" "printf '%s' '$cfg_b64' | base64 -d | sudo tee /opt/wine-diary/web/dist/config.js >/dev/null && echo config-pointed" || exit 1
 
+# 8. #5123 R3 — the box stops itself: 30 min with no diary request, or 4 h up, whichever first. Every
+#    mode (the bake carries it). Its stop is a `shutdown` inside the box, which main.tf makes a STOP.
+idle_b64=$(base64 < "$(dirname "$0")/aws-wine-diary-idle-stop.sh" | tr -d '\n')
+ssm_run "install idle stop (30 min idle, 4 h cap)" "printf '%s' '$idle_b64' | base64 -d | sudo tee /opt/wine-diary/idle-stop.sh >/dev/null && sudo bash /opt/wine-diary/idle-stop.sh install && systemctl is-enabled wine-diary-idle-stop.timer" || exit 1
+
+# 9. #5123 R8 — a headless browser ON the box, so the browser sign-in check signs in as aws-probe with
+#    the password the box itself generated: it never leaves the box (Silas 17:59). Every mode (the bake
+#    carries it). Same playwright line the repo pins.
+ssm_run "install headless browser (sign-in check)" 'set -e; command -v node >/dev/null || sudo dnf -y install nodejs20 >/dev/null 2>&1; sudo mkdir -p /opt/wine-diary/browser; cd /opt/wine-diary/browser; sudo npm install --no-save playwright-core@1.60 playwright@1.60 >/dev/null 2>&1; sudo PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright npx playwright install chromium >/dev/null 2>&1; ls /opt/wine-diary/browser/ms-playwright | grep -q chromium && echo browser-installed' 240 || exit 1
+
 # NOTE(BQ note 1): people::load_at_start seeds the public chorusconsulting.ai WebIDs. aws-probe (used by
 # prove-live + walk) is seeded box-only with its own Read grant, so it does not depend on the people data.
 # #5123: its Principal webId above is the PUBLIC one (https://chorusconsulting.ai/wine-diary-aws/id/

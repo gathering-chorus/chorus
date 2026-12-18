@@ -28,22 +28,22 @@ SPARQL="$CHORUS_SRC/platform/api/src/sparql"   # chorus-oidc include_str!s ../..
 [ -d "$OIDC" ] || fail "chorus-oidc dir $OIDC missing (needed to vendor into the box source)"
 [ -d "$SPARQL" ] || fail "chorus api sparql dir $SPARQL missing (chorus-oidc include_str!s principal-scope.rq from it)"
 stage="$tmp/src"
-# Build the frontend bundle FROM SOURCE so the box serves the CURRENT UI. web/dist is gitignored (a
-# build artifact), so without this the tar below carries whatever STALE web/dist is on disk and the box
-# shows an old layout (#5125: Jeff saw the pre-#5109 "Snap a label" UI while web/src had "Add a bottle").
-# Build in the source tree where node_modules lives; the tar (which excludes node_modules) then carries
-# the fresh dist. Library serves a current UI for exactly this reason — it rebuilds dist from src.
-# Build when web/ is present (a real wine-diary checkout always is); a present web/ that fails to build
-# is a HARD fail. When web/ is absent (a stubbed fixture), skip — the live arm's #5109 served-UI marker
-# assertion (aws-wine-diary-share.bats) is the gate that REDs a missing/stale dist, so this never passes
-# a stale UI silently.
-if [ -f "$SRC_DIR/web/package.json" ]; then
-  ( cd "$SRC_DIR/web" && { [ -d node_modules ] || npm ci; } && npm run build ) >&2 || fail "frontend build (web/dist from web/src)"
-fi
+# #5123 R9 (Jeff 17:32: "the behavior on mac and linux must be functionally the same") — the box builds
+# the commit Library is RUNNING and serves Library's own built page, never Jeff's live checkout (which
+# can be at any state; that was the drift). Library's newest installed receipt names the commit, the
+# page digest and the release id; the installer writes a receipt only on a successful swap, so the
+# newest receipt is the running release (aws-wine-diary-release.sh checks it against the inbox).
+REL="$(bash "$(dirname "$0")/aws-wine-diary-release.sh")" || fail "no running Library release to build from"
+commit="$(printf '%s\n' "$REL" | awk -F'\t' '$1=="commit"{print $2}')"
+page_tar="$(printf '%s\n' "$REL" | awk -F'\t' '$1=="page_tar"{print $2}')"
+git -C "$SRC_DIR" cat-file -e "$commit^{commit}" 2>/dev/null || fail "Library's running commit $commit is not in $SRC_DIR"
+mkdir -p "$stage/web/dist"
+git -C "$SRC_DIR" archive --format=tar "$commit" | tar xf - -C "$stage" || fail "archive wine-diary at $commit"
+tar xf "$page_tar" -C "$stage/web/dist" || fail "unpack Library's page $page_tar"
+printf '%s\n' "$REL" > "$stage/RELEASE"   # the box keeps it: /opt/wine-diary/RELEASE, read by the ops page
 # Vendor chorus-oidc AND the chorus api/src/sparql it include_str!s, at the SAME relative layout the
 # source expects (chorus-oidc/src -> ../../../api/src/sparql), so the box build resolves the include.
 mkdir -p "$stage/_vendor/chorus/platform/services/chorus-oidc" "$stage/_vendor/chorus/platform/api/src/sparql"
-tar cf - -C "$SRC_DIR" --exclude .git --exclude target --exclude node_modules . | tar xf - -C "$stage" || fail "stage wine-diary"
 tar cf - -C "$OIDC" --exclude .git --exclude target . | tar xf - -C "$stage/_vendor/chorus/platform/services/chorus-oidc" || fail "stage chorus-oidc"
 tar cf - -C "$SPARQL" . | tar xf - -C "$stage/_vendor/chorus/platform/api/src/sparql" || fail "stage chorus sparql"
 tar czf "$tmp/src.tgz" -C "$stage" . || fail "tar source"
@@ -58,4 +58,4 @@ bytes="$BK/wine-diary-bytes_${ts}.tar.gz"
 aws s3 cp "$trig"  "s3://$BUCKET/data/latest.trig" --region "$AWS_REGION" || fail "upload trig"
 aws s3 cp "$bytes" "s3://$BUCKET/data/photos.tgz"  --region "$AWS_REGION" || fail "upload bytes"
 
-echo "UPLOAD OK src wine-diary-src.tgz · dump latest.trig (from backup $ts) · photos photos.tgz"
+echo "UPLOAD OK src wine-diary-src.tgz (Library's running commit ${commit:0:12}) · dump latest.trig (from backup $ts) · photos photos.tgz"

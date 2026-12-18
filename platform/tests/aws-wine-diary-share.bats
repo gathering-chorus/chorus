@@ -171,6 +171,18 @@ teardown() {
   # (2) re-base the box to the public path (issuer/CSP/base + CSS shim) and bring up the tunnel
   bash "$SHARE" up || { echo "share up failed — cannot run the public-URL checks"; return 1; }
 
+  # (#5123 R4, Silas 17:55 gap 1) the parity record goes in the pipeline's own go store, which only
+  # jeffbridwell can write — a run under any other account would leave the page without a record.
+  [ "$(/usr/bin/id -un)" = jeffbridwell ] || { echo "FAIL the live arm runs as $(/usr/bin/id -un), not jeffbridwell (the pipeline)"; fail=1; }
+  # (gap 4) tunnel cold start: a fresh tunnel answers 502/524/530 (or nothing) while cloudflared
+  # connects. Wait up to 120s for a real answer, so the checks below fail on a real problem, not on
+  # the warm-up. A copy that never warms is a real failure and is reported as one.
+  warm=""; for _ in $(seq 1 24); do
+    wc=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$AWS")
+    case "$wc" in 000|502|503|524|530) sleep 5 ;; *) warm="$wc"; break ;; esac
+  done
+  [ -n "$warm" ] && echo "ok  public URL warm (http $warm)" || { echo "FAIL public URL never answered past the tunnel warm-up (last $wc)"; fail=1; }
+
   # public URL serves the BOX diary. SPLIT into independent checks so the red names the real one, and
   # fetch the body with --compressed so a gzip/br body is decoded before the <html grep (run 6 proved
   # the 200 + box CSP marker are present; the only miss was the <html grep on a compressed body).
@@ -229,6 +241,52 @@ teardown() {
     echo "FAIL aws-probe sign-in + list restored bottles: $(grep -iE 'signin_code|MINT-FAIL|bottles=' "$BATS_TEST_TMPDIR/prove" | head -2 | tr '\n' ' ')"; cat "$BATS_TEST_TMPDIR/prove"; fail=1
   fi
 
+  # (#5123 R5/R9) SAME BEHAVIOR: the box runs the commit Library runs, and both copies answer alike.
+  # The box's RELEASE names its commit; parity-record compares every collection's answer shape on both
+  # public URLs and keeps the result for the operations page — written only on a full measured answer.
+  source "$ROOT/platform/scripts/lib/aws-wine-diary-ssm.sh"
+  ssm_run "read the box RELEASE" 'cat /opt/wine-diary/RELEASE' > "$BATS_TEST_TMPDIR/aws-release" 2>/dev/null \
+    || { echo "FAIL could not read the box RELEASE"; fail=1; }
+  lib_c=$(bash "$ROOT/platform/scripts/aws-wine-diary-release.sh" | awk -F'\t' '$1=="commit"{print $2}')
+  aws_c=$(awk -F'\t' '$1=="commit"{print $2}' "$BATS_TEST_TMPDIR/aws-release")
+  [ -n "$lib_c" ] && [ "$lib_c" = "$aws_c" ] && echo "ok  same commit on both (${lib_c:0:12})" \
+    || { echo "FAIL commits differ: Library ${lib_c:-?} vs AWS ${aws_c:-?}"; fail=1; }
+  if bash "$ROOT/platform/scripts/aws-wine-diary-parity-record.sh" "$BATS_TEST_TMPDIR/aws-release" > "$BATS_TEST_TMPDIR/parity" 2>&1; then
+    echo "ok  same behavior on Library and AWS (record kept for the operations page)"
+  else
+    echo "FAIL Library and AWS do not behave alike:"; cat "$BATS_TEST_TMPDIR/parity"; fail=1
+  fi
+
+  # (#5123 R8) LABEL PHOTOS SHOW: on the box, aws-probe signs in and every label photo it can see must
+  # load. Runs ON the box so the token never leaves it (the same rule as the sign-in proof above).
+  lp_b64=$(base64 < "$ROOT/platform/scripts/aws-wine-diary-label-photos.sh" | tr -d '\n')
+  if ssm_run "label photos load (on the box)" "printf '%s' '$lp_b64' | base64 -d > /tmp/lp.sh && WD_TOKEN=\$(/opt/wine-diary/mint-by-name.sh aws-probe) bash /tmp/lp.sh http://127.0.0.1:3510/wine-diary-aws/" > "$BATS_TEST_TMPDIR/photos" 2>&1; then
+    echo "ok  every label photo loads on AWS ($(grep -c $'\tok$' "$BATS_TEST_TMPDIR/photos") photos)"
+  else
+    echo "FAIL label photos on AWS:"; grep -v $'\tok$' "$BATS_TEST_TMPDIR/photos" | head -20; fail=1
+  fi
+
+  # (#5123 R8) THE PAGE A PERSON OPENS: a real browser on the box opens the public URL, signs in as
+  # aws-probe and must see bottles with their label photos drawn. The password is the box's own file,
+  # read on the box; only the verdict line comes back (Silas 17:59).
+  bs_b64=$(base64 < "$ROOT/platform/scripts/aws-wine-diary-browser-signin.mjs" | tr -d '\n')
+  if ssm_run "browser sign-in (on the box)" "printf '%s' '$bs_b64' | base64 -d > /opt/wine-diary/browser/signin.mjs && cd /opt/wine-diary/browser && WD_MEMBER_PW=\$(sudo cat /opt/wine-diary/css/aws-probe.pw) PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright node signin.mjs $AWS" > "$BATS_TEST_TMPDIR/browser" 2>&1; then
+    echo "ok  a browser signs in on AWS and sees bottles with photos: $(tail -1 "$BATS_TEST_TMPDIR/browser")"
+  else
+    echo "FAIL browser sign-in on AWS:"; tail -5 "$BATS_TEST_TMPDIR/browser"; fail=1
+  fi
+
+  # (#5123 R3 live) the box STOPS ITSELF and survives: run the installed idle stop with the cap at 0 so
+  # its real path fires now (a shutdown inside the box). The SSM call cannot report success from a box
+  # going down, so its status is ignored; the EC2 state below is the proof.
+  ssm_run "idle stop fires (cap 0)" 'sudo WD_MAX_MIN=0 bash /opt/wine-diary/idle-stop.sh run' 6 >/dev/null 2>&1 || true
+  st=""; for _ in $(seq 1 36); do
+    st=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null)
+    [ "$st" = stopped ] && break; sleep 5
+  done
+  [ "$st" = stopped ] && echo "ok  the idle stop stopped the box, and it still exists ($iid stopped)" \
+    || { echo "FAIL after the idle stop the box is '${st:-gone}', not stopped (terminated or still up)"; fail=1; }
+
   bash "$SHARE" down
   # teardown's stop-instances is ASYNC — the box keeps serving for a bit. Poll until the public URL
   # stops carrying the box marker (up to ~90s), THEN assert off. A curl right after `down` is too soon.
@@ -240,6 +298,9 @@ teardown() {
   done
   [ -n "$off" ] && echo "ok  box off (marker gone)" \
     || { echo "FAIL box-off: the public URL still serves the box diary after teardown (marker present)"; fail=1; }
+  # (Silas 17:55 gap 2) no billing leak: after the run the box exists AND is stopped.
+  st=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null)
+  [ "$st" = stopped ] && echo "ok  box exists and is stopped after the run" || { echo "FAIL box is '${st:-gone}' after the run, want stopped"; fail=1; }
   lib1=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$LIB")
   [ "$lib1" = "200" ] && echo "ok  Library untouched (after)" || { echo "FAIL Library disturbed after teardown: $lib1"; fail=1; }
 
