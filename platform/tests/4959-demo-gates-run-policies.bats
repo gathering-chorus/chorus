@@ -34,7 +34,7 @@ CRATE="$ROOT/platform/services/werk-demo"
 
 @test "the review folds policies in after the breaks split, and validate runs data and product" {
   src="$CRATE/src/lib.rs"
-  breaks=$(grep -n 'apply_breaks(&result, &findings, classify_breaks' "$src" | head -1 | cut -d: -f1)
+  breaks=$(grep -n 'deterministic_breaks(&findings)' "$src" | head -1 | cut -d: -f1)
   folds=$(grep -n 'with_policies(&result, &findings, policy_review(' "$src" | head -1 | cut -d: -f1)
   [ -n "$breaks" ] && [ -n "$folds" ] || return 1
   [ "$folds" -gt "$breaks" ] || return 1

@@ -327,38 +327,31 @@ fn offered(rows: Vec<Value>) -> Vec<Value> {
     }).collect()
 }
 
-/// #5129 AC4 — the card is Done (it landed another way), read from the board. The #4977 case: a
-/// go ask lingering for a card that is already Done. An unreadable board is NOT "done" (keep).
+/// #5129 AC4 — the card is in a CLOSED column (it will never land, so a lingering go for it is
+/// stale): "Done" or "Won't Do" (run 6). The #4977 case is a go for a Done card. An unreadable board
+/// is NOT closed (keep the go).
 fn card_is_done(card: u64) -> bool {
     let cards = env_or("CHORUS_GO_CARDS", &format!("{}/platform/scripts/cards", chorus_home()));
     match Command::new(&cards).args(["view", &card.to_string(), "--json"])
         .env_remove("CHORUS_ROLE").env_remove("ROLE").output()
     {
-        Ok(o) if o.status.success() => {
+        Ok(o) if o.status.success() => matches!(
             serde_json::from_slice::<Value>(&o.stdout).ok()
-                .and_then(|v| v.get("status").and_then(Value::as_str).map(str::to_string))
-                .as_deref() == Some("Done")
-        }
+                .and_then(|v| v.get("status").and_then(Value::as_str).map(str::to_string)).as_deref(),
+            Some("Done") | Some("Won't Do")
+        ),
         _ => false,
     }
 }
 
-/// #5129 AC4 — dagu AFFIRMS the go's cicd run is gone (its run id no longer exists). Conservative:
-/// true only when dagu ran and said so; an unreadable or slow dagu is NOT "gone" (fail-safe — never
-/// drop a real go on a hiccup, the same rule `offered` keeps for an empty status).
-fn run_gone(run: &str) -> bool {
-    let dagu = env_or("CHORUS_GO_DAGU", "/opt/homebrew/bin/dagu");
-    let cfg = format!("{}/platform/config/dagu.yaml", chorus_home());
-    let (dag, id) = go_run(run);
-    match Command::new(&dagu).args(["--config", &cfg, "status", dag, "--run-id", &id])
-        .env_remove("CHORUS_ROLE").env_remove("ROLE").output()
-    {
-        Ok(o) => {
-            let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).to_lowercase();
-            !o.status.success() && (text.contains("not found") || text.contains("does not exist") || text.contains("no such"))
-        }
-        Err(_) => false,
-    }
+/// #5129 run 6 — whether the go's cicd run is gone. A single `dagu status` FAILURE is ambiguous: the
+/// run may be pruned, OR dagu/its config may be broken — so inferring "gone" from a failing status
+/// false-dropped EVERY real go when dagu was down. There is no sound "gone" signal from one status
+/// call, so this stays conservative: it never reports gone (and runs no per-row dagu subprocess, so
+/// GET /go/api/approvals is lighter), and a stale go for a closed card is cleared by card_is_done
+/// instead. A positive dagu run-list check could harden this later.
+fn run_gone(_run: &str) -> bool {
+    false
 }
 
 /// #4771 AC2 — a stale go is refused before Jeff signs and before any decision
@@ -367,6 +360,11 @@ fn refuse_stale_go(row: &str, action: &str) -> Result<(), String> {
     // #4771 — one go per card: a newer go row of the card supersedes this one even while
     // dagu still has this run waiting (a run that reached its go after the newer run started).
     let (card, mine) = go_action(action).map(|g| (g.card, run_started_ms(&g.run))).unwrap_or((0, None));
+    // #5129 run 6 — a go for a CLOSED card is stale: refuse before Jeff signs, so a direct
+    // challenge/decide on a stale row is stopped, not just hidden from the list.
+    if card != 0 && card_is_done(card) {
+        return Err(format!("#{card} is closed (Done / Won't Do); this go is stale and does not land"));
+    }
     let pending = pending_approvals().unwrap_or_default();
     if let Some(mine) = mine {
         if let Some((_, newer)) = pending.iter()

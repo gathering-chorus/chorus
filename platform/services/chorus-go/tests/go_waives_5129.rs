@@ -28,16 +28,15 @@ fn an_ordinary_go_waives_nothing() {
 
 #[test]
 fn negative_proof_a_malformed_waiver_is_refused() {
-    // chorus-go does not own the gate set (single source = werk-demo REQUIRED_GATES, arch run 4); it
-    // validates only that each waived gate is a plain name. A non-array, a non-string, or an unsafe
-    // string is refused; which names are real gates is the producer's/land's judgement, not a second
-    // list here.
+    // #5129 run 6 — a waiver may name only a REAL review gate, validated against the shared
+    // REVIEW_GATES (one source of truth with werk-demo's REQUIRED_GATES). A non-gate name, a
+    // non-array, or a non-string is refused.
+    let land = format!(r#"{{"card":5129,"run":"r1","round":"{HEAD}","waives":["land"]}}"#);
+    assert!(go_action(&land).unwrap_err().contains("not a review gate"), "a non-gate waiver ('land') is refused");
     let a2 = format!(r#"{{"card":5129,"run":"r1","round":"{HEAD}","waives":"code"}}"#);
     assert!(go_action(&a2).unwrap_err().contains("array of gate names"), "waives must be an array");
     let a3 = format!(r#"{{"card":5129,"run":"r1","round":"{HEAD}","waives":[7]}}"#);
     assert!(go_action(&a3).unwrap_err().contains("each waived gate is a string"), "a non-string gate is refused");
-    let a4 = format!(r#"{{"card":5129,"run":"r1","round":"{HEAD}","waives":["a b; rm -rf"]}}"#);
-    assert!(go_action(&a4).is_err(), "an unsafe gate name is refused");
 }
 
 #[test]

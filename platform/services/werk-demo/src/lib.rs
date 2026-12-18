@@ -29,6 +29,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 include!("../../shared/failure_class.rs");
 // #4522 — which repo a werk is (chorus / a target repo / refused), shared with build, deploy, merge.
 include!("../../shared/target_werk.rs");
+// #5129 — the review gate set, shared with chorus-go (single source of truth: REVIEW_GATES).
+include!("../../shared/review_gates.rs");
 
 /// #4522 (Kade 10:18/10:28) — a check built for the chorus tree (dependency-cruiser over its TS
 /// packages, policy-validate against chorus baselines) on another repo's werk: None for a chorus
@@ -177,7 +179,9 @@ pub fn refuse_spine_args(event: &str, role: &str, card: u64, trace: &str, reason
 /// Gates moved to the /demo SKILL layer (#3116) as LLM subagents; this is the
 /// enforcement contract that makes them non-optional — the binary refuses a
 /// verdict until each has left a demo.gate.result in the witness.
-pub const REQUIRED_GATES: [&str; 3] = ["code", "arch", "quality"];
+// #5129 — derived from the shared REVIEW_GATES (included above) so werk-demo and chorus-go share one
+// gate set; add/remove a gate in platform/services/shared/review_gates.rs, never here.
+pub const REQUIRED_GATES: [&str; 3] = REVIEW_GATES;
 
 
 /// #3352 — the demo ceremony as an INVARIANT ordering, verb-enforced:
@@ -1139,16 +1143,6 @@ pub fn partition_waivable(missing: &[String]) -> (Vec<String>, Vec<String>) {
         }
     }
     (blocking, waivable)
-}
-
-/// #5129 AC3 — run_demo's vouch branch decision, extracted so the waived path is testable: from
-/// everything still missing (vouch_missing + unfinished AC), the go either BLOCKS — Err naming what
-/// still blocks (a review that never ran, a missing owner/navigator vouch, an open AC) — or is
-/// posted WAIVING the failed reviews — Ok(waivable), the gates Jeff overrules by signing the go. A
-/// role only surfaces the waiver; Jeff's signature applies it. Pure.
-pub fn vouch_go_plan(missing: &[String]) -> Result<Vec<String>, Vec<String>> {
-    let (blocking, waivable) = partition_waivable(missing);
-    if blocking.is_empty() { Ok(waivable) } else { Err(blocking) }
 }
 
 /// #4875 (Kade b1c438aeb (1)) — the go already reached Jeff for this round: a later vouch must
@@ -2372,9 +2366,7 @@ fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
     // replaced #4889's headless classify_breaks: a gate that gives two verdicts for one
     // input IS the bug (Silas 2026-12-17).
     if result == "fail" {
-        let open = open_findings(&findings);
-        let prior_open = prior_findings.as_deref().map(open_findings).unwrap_or_default();
-        let breaks = deterministic_breaks(&open, &prior_open);
+        let breaks = deterministic_breaks(&findings);
         (result, findings) = apply_breaks(&result, &findings, Some(&breaks));
     }
     // #4959 AC4 — the gate's policies, after the breaks split so a policy failure stays a failure
@@ -2519,8 +2511,8 @@ pub fn apply_breaks(result: &str, findings: &str, breaks: Option<&[bool]>) -> (S
 /// pure function of the finding, its file and the prior round's findings, so identical input
 /// always classifies the same way. Too narrow a category is fixed by ADDING one here — reviewed,
 /// versioned, negative-proofed (#3734) — never by falling back to a model (Wren + Silas 12-17).
-pub const NOTE_CATEGORIES: [&str; 5] =
-    ["reversal", "comments-docs", "report-wording", "test-housekeeping", "test-side-effect"];
+pub const NOTE_CATEGORIES: [&str; 4] =
+    ["comments-docs", "report-wording", "test-housekeeping", "test-side-effect"];
 
 /// A finding that names a concrete mutant the test still passes — a hollow check (#3734). These
 /// always BLOCK: the gate exists to catch exactly this, so no note rule may hide it. Checked
@@ -2559,18 +2551,6 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| haystack.contains(n))
 }
 
-/// #5129 — a finding's cited line, from the `file:line` its head names; None when it names no
-/// numeric line. Pure (operates on an open finding, already label-stripped by open_findings).
-pub fn finding_line(seg: &str) -> Option<u32> {
-    let head = seg.split(" — ").next().unwrap_or(seg);
-    head.rsplit(':').next().and_then(|n| n.trim().parse().ok())
-}
-
-/// #5129 — the (file, line) a reversal compares across rounds.
-fn line_site(seg: &str) -> (String, Option<u32>) {
-    (finding_key(seg).1, finding_line(seg))
-}
-
 /// #5129 — a test path: a finding on it is test housekeeping or a test-only side effect (never a
 /// mutant, which is ruled out first). Pure.
 fn is_test_path(file: &str) -> bool {
@@ -2587,38 +2567,43 @@ fn is_doc_path(file: &str) -> bool {
     file.ends_with(".md") || file.contains("/docs/") || file.contains("/designing/")
 }
 
-/// #5129 — which non-blocking category covers this finding, if any; None = it BLOCKS. `prior` is
-/// the previous round's open findings, for the reversal rule. Pure over (finding, prior): a model
-/// is never consulted, so the same finding classifies the same way every run.
-pub fn note_category(finding: &str, prior: &[String]) -> Option<&'static str> {
+/// #5129 — which non-blocking category covers this finding, if any; None = it BLOCKS. Pure over the
+/// finding's text and file: a model is never consulted, so identical input classifies the same way
+/// every run. The reversal rule was REMOVED (Wren 2026-12-17): Jeff's signed, visible go-waiver
+/// covers a flip-flop safely, and an automatic note that mere re-wording could trigger was a
+/// laundering hole — a blocking finding re-worded on the same line would escape without a waiver.
+/// Security findings never reach a note category: the caller (deterministic_breaks) blocks every
+/// /security-review and semgrep finding before this runs.
+pub fn note_category(finding: &str) -> Option<&'static str> {
     let text = finding.to_lowercase();
-    let (file, line) = line_site(finding);
+    let (_, file) = finding_key(finding);
     // (1) a concrete mutant that passes the test — a hollow check — BLOCKS. First, so no note
     // rule below can hide it (#3734: no gate without a negative proof).
     if contains_any(&text, &MUTANT_MARKERS) { return None; }
-    // (2) the review reversed itself on this line across rounds: a prior finding on the same
-    // (file,line) with different text. An unstable verdict cannot block (Wren 2026-12-17); an
-    // IDENTICAL prior finding is not a reversal — it carries as a fail through apply_ledger.
-    if line.is_some() && prior.iter().any(|p| line_site(p) == (file.clone(), line) && p.trim() != finding.trim()) {
-        return Some("reversal");
-    }
-    // (3) comments and documentation.
+    // (2) comments and documentation.
     if is_doc_path(&file) || contains_any(&text, &COMMENT_MARKERS) { return Some("comments-docs"); }
-    // (4) report wording — reader-facing text, not behaviour.
+    // (3) report wording — reader-facing text, not behaviour.
     if contains_any(&text, &WORDING_MARKERS) { return Some("report-wording"); }
-    // (5) test housekeeping — strictness, brittleness, a missing case, structure, duplication.
+    // (4) test housekeeping — strictness, brittleness, a missing case, structure, duplication.
     if contains_any(&text, &HOUSEKEEPING_MARKERS) { return Some("test-housekeeping"); }
-    // (6) a side effect confined to the tests.
+    // (5) a side effect confined to the tests.
     if is_test_path(&file) && contains_any(&text, &SIDE_EFFECT_MARKERS) { return Some("test-side-effect"); }
     None
 }
 
-/// #5129 — the breaks vector apply_breaks consumes, computed deterministically with no model:
-/// true = this finding BLOCKS (kept as a fail), false = a non-blocking category covers it (a
-/// note). `open` is this round's open findings in order; `prior` the previous round's, for the
-/// reversal rule. Pure.
-pub fn deterministic_breaks(open: &[String], prior: &[String]) -> Vec<bool> {
-    open.iter().map(|f| note_category(f, prior).is_none()).collect()
+/// #5129 — the breaks vector apply_breaks consumes, aligned with its iteration over `findings`:
+/// true = this finding BLOCKS (kept as a fail), false = a non-blocking category covers it (a note).
+/// Computed with no model, so identical input always classifies the same way. A /security-review or
+/// semgrep finding is NEVER a note — it always blocks (Wren 2026-12-17: a note category must not
+/// silently downgrade a real security finding). Pure over the recorded findings string.
+pub fn deterministic_breaks(findings: &str) -> Vec<bool> {
+    findings.split(" | ").filter_map(|seg| fail_segment(seg).map(|clean| (seg, clean)))
+        .map(|(raw, clean)| {
+            // security review and semgrep findings never become notes — they block, always.
+            if raw.contains("/security-review:") || raw.contains("semgrep:") { return true; }
+            note_category(&clean).is_none()
+        })
+        .collect()
 }
 
 /// #4889 — what `claude -p` is asked for each built-in review. /code-review runs as its
@@ -3221,10 +3206,12 @@ pub fn run_demo() -> R<DemoOutcome> {
         // #5129 AC3 — a failed review is waivable: Jeff overrules it by signing the go (the go
         // carries `waives`, the gate stays red in its record). Anything else in `missing` — a gate
         // that never ran, a missing owner/navigator vouch, an unfinished AC — still blocks.
-        let waivable = match vouch_go_plan(&missing) {
-            Ok(w) => w,
-            Err(blocking) => return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; not sent to Jeff yet — missing: {}", blocking.join(", ")), exit: 0 }),
-        };
+        // #5129 — a failed review is waivable (Jeff overrules by signing the go); anything else in
+        // `missing` (a not-run gate, a missing owner/navigator vouch, an open AC) still blocks.
+        let (blocking, waivable) = partition_waivable(&missing);
+        if !blocking.is_empty() {
+            return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; not sent to Jeff yet — missing: {}", blocking.join(", ")), exit: 0 });
+        }
         // Kade 09:36 — the go row is posted as the owner, so only the owner's own call posts it
         if !may_post_go(&by, &owner) {
             // Kade 09:40 — never a silent stall: tell the owner the go is theirs to post

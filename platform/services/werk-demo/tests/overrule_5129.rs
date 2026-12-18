@@ -54,18 +54,18 @@ fn the_go_carries_the_waiver_and_an_ordinary_go_is_unchanged() {
 
 #[test]
 fn the_waived_branch_posts_a_go_waiving_only_the_failed_reviews() {
-    // run_demo's vouch branch routes through vouch_go_plan, then go_approval_body_waiving. This
-    // exercises that waived branch from the "missing" list to the posted go action: a lone failed
-    // review is waivable (the go carries it), while a missing vouch or a not-run gate still blocks.
-    let waivable = werk_demo::vouch_go_plan(&["quality fail".to_string()]).expect("a lone failed review is waivable, not blocking");
+    // The vouch branch (run_demo) composes partition_waivable + go_approval_body_waiving — the exact
+    // two calls it makes. A lone failed review does not block and the posted go carries it as a
+    // waiver; a missing vouch or a not-run gate stays in the blocking set, so no go is posted.
+    let (blocking, waivable) = partition_waivable(&["quality fail".to_string()]);
+    assert!(blocking.is_empty(), "a lone failed review does not block: {blocking:?}");
     assert_eq!(waivable, vec!["quality".to_string()]);
     let body = go_approval_body_waiving(5129, "r1", HEAD, "overrule demo", &waivable).unwrap();
     assert!(body.contains(r#"\"waives\":[\"quality\"]"#), "the posted go waives the failed review: {body}");
-    // NEGATIVE PROOF: a missing vouch and a not-run gate BLOCK (Err), and the failed review is not
-    // among the blockers — it is the only thing waivable.
-    let blocking = werk_demo::vouch_go_plan(&[
+    // NEGATIVE PROOF: a missing vouch and a not-run gate block; the failed review is the only waivable one.
+    let (blocking, waivable) = partition_waivable(&[
         "quality fail".to_string(), "owner vouch (kade)".to_string(), "arch -".to_string(),
-    ]).unwrap_err();
+    ]);
     assert!(blocking.contains(&"owner vouch (kade)".to_string()) && blocking.contains(&"arch -".to_string()), "a missing vouch and a not-run gate block: {blocking:?}");
-    assert!(!blocking.contains(&"quality fail".to_string()), "the failed review is waivable, never a blocker");
+    assert_eq!(waivable, vec!["quality".to_string()], "only the failed review is waivable");
 }

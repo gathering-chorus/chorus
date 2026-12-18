@@ -22,5 +22,7 @@ GO="$ROOT/platform/services/chorus-go"
 @test "#5129 AC3: the go action parses and guards the waiver — only real review gates (chorus-go)" {
   run env CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$GO/target/$(id -un)" nice cargo test -q --manifest-path "$GO/Cargo.toml" --test go_waives_5129
   [ "$status" -eq 0 ] || { echo "$output" | tail -20; return 1; }
+  # non-hollow: "0 failed" (none failed) AND "4 passed" (the four tests ran, not zero)
+  [[ "$output" == *"0 failed"* ]] || { echo "$output" | tail -5; return 1; }
   [[ "$output" == *"4 passed"* ]] || { echo "$output" | tail -5; return 1; }
 }

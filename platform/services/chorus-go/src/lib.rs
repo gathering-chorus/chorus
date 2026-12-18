@@ -27,6 +27,10 @@ pub mod serve;
 
 pub type R<T> = Result<T, String>;
 
+// #5129 — the review gate set, shared with werk-demo (single source of truth, REVIEW_GATES);
+// go_action validates a signed go's waives against it. ADR-032: shared by include!, not a dep.
+include!("../../shared/review_gates.rs");
+
 /// A challenge is good for this long after the page asked for it.
 pub const CHALLENGE_TTL_SECS: u64 = 600;
 /// A registration link is good for this long after it was made.
@@ -465,10 +469,10 @@ pub struct GoAction {
     pub waives: Vec<String>,
 }
 
-// #5129 AC3 — chorus-go does NOT own the review-gate set: werk-demo's REQUIRED_GATES is the single
-// source of truth (arch review, run 4). A second hardcoded list here could silently diverge, so
-// go_action validates a waived gate only as a plain name; the producer (werk-demo) pre-fills only
-// real failed gates and the land re-verifies Jeff's signature over them.
+// #5129 — the review gate set is SHARED (platform/services/shared/review_gates.rs, REVIEW_GATES),
+// included by both werk-demo (REQUIRED_GATES) and chorus-go: one source of truth, no second list to
+// diverge. go_action validates a signed go's waives against it, so a go can never waive a name that
+// is not a real review gate (run 4 arch + run 6 code review).
 
 /// A go row's action is a JSON object {card, run, round} and nothing else. A cards-add argv
 /// (an array) is refused here, as a go object is refused by cards_add_argv: they never cross-replay.
@@ -497,9 +501,15 @@ pub fn go_action(action: &str) -> R<GoAction> {
             let mut gates = Vec::with_capacity(arr.len());
             for g in arr {
                 let name = g.as_str().ok_or("not a go action: each waived gate is a string")?;
-                // a waived gate is a plain name; its membership in the review-gate set is werk-demo's
-                // to judge (REQUIRED_GATES, the single source of truth), never a second list here.
-                safe_name(name).map_err(|_| "not a go action: a waived gate must be a plain name".to_string())?;
+                // validate against the SHARED REVIEW_GATES (one source with werk-demo's REQUIRED_GATES,
+                // included — not a second list), so a signed go cannot waive a name that is not a real
+                // review gate (e.g. "land").
+                if !REVIEW_GATES.contains(&name) {
+                    return Err(format!("not a go action: '{name}' is not a review gate"));
+                }
+                if gates.iter().any(|g| g == name) {
+                    return Err(format!("not a go action: '{name}' is waived twice"));
+                }
                 gates.push(name.to_string());
             }
             gates

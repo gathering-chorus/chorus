@@ -60,7 +60,6 @@ echo "$(pwd) | $*" >> "{log}"
 case "$*" in
   *"/code-review"*) if [ -f "{h}/clean" ]; then printf '```json\n[]\n```\n'; else printf 'found 1\n```json\n[{{"file":"a.rs","line":1,"summary":"b is undefined"}}]\n```\n'; fi ;;
   *"security-review skill"*) if [ -f "{h}/garbled" ]; then echo 'all good'; else printf '```json\n[]\n```\n'; fi ;;
-  *"Jeff's rule"*) if [ -f "{h}/breaksnothing" ]; then printf '```json\n[false]\n```\n'; elif [ -f "{h}/breaks" ]; then printf '```json\n[true]\n```\n'; else echo 'no answer'; fi ;;
   *) if [ -f "{h}/gatefinding" ]; then echo '{{"findings":[{{"item":7,"where":"a.rs:1","what":"too complex"}}]}}'; else echo '{{"findings":[]}}'; fi ;;
 esac
 "#, log = log.display(), h = home.display()));
@@ -68,7 +67,7 @@ esac
     // #4921 — the gate runs claude as the card's role account; the stand-in
     // runs here, so the test is that account (no sudo hop)
     std::env::set_var("USER", "chorus-silas");
-    // no properties door until the breaks rounds below: never the live one
+    // pin the properties door to a dead address so no gate reaches a live one
     std::env::set_var("OWL_URL", "http://127.0.0.1:9");
     std::env::remove_var("CHORUS_GATE_PROFILE");
     std::env::set_var("CHORUS_WERK_BASE", &base);
