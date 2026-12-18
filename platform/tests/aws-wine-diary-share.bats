@@ -139,12 +139,21 @@ teardown() {
   # reaches the cicd checkout — a self-apply would refuse. The box-ONLY CSP marker asserted below proves
   # the public path reaches the box through whatever worker is live, so a stale worker still fails the run.
 
-  # (1) BUILT ONCE PER SOURCE (#5125 AC3): the box was built once by the wine-diary-box-image DAG; a run
-  # just STARTS it with NO on-box compile (the ~40-min build that timed out #5123 run-16 is gone from the
-  # start path). Upload the current source (so image.sh resolve's hash matches) + data, start the box,
-  # GATE on image.sh resolve (RED if no prebuilt binary for this source — it REFUSES a stale/missing
-  # build, never compiles), then box-deploy full installs the cached binary + loads data + seed. No AMI —
-  # the build artifact is the S3 binary (a bootable AMI recovery-copy is a separate IAM-gated follow-up).
+  # (1) BUILT ONCE PER SOURCE (#5125 AC3, auto-bake): the diary is compiled ONCE per source and cached to
+  # S3; a START never compiles on-box (the ~40-min build that timed out #5123 run-16 is gone from the
+  # start path). image.sh resolve GATES on the S3 binary for THIS source: on a HIT it returns at once; on
+  # a MISS it triggers the one-time bake (box-image provision-and-bake — compile + cache, its own box
+  # lifecycle, box stopped on exit), then returns the HIT. So a source change is GREEN the first run (just
+  # slower once), never red-by-design. This GATE runs FIRST — before the box start below — for two reasons:
+  # the bake owns the box while it runs, and the one-time bake must NOT count against the <300s
+  # start-to-ready AC measured from t_start.
+  built=$(bash "$ROOT/platform/scripts/aws-wine-diary-image.sh" resolve 2>&1) \
+    || { echo "FAIL resolve/bake the binary for the current source (the bake failed; the start path never compiles): $built"; return 1; }
+  echo "ok  built once per source ($built)"
+  # START (no on-box compile): upload current source + data, start the box, then box-deploy FULL installs
+  # the cached binary (content-hash HIT) + loads data + grant + seed and starts CSS/diary. box-deploy
+  # still REFUSES on a cache miss (never compiles) — the resolve GATE above has already ensured the hit.
+  # No AMI — the build artifact is the S3 binary (a bootable AMI recovery-copy is a separate follow-up).
   bash "$ROOT/platform/scripts/aws-wine-diary-upload-inputs.sh" || { echo "FAIL upload-inputs"; return 1; }
   iid=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null)
   [ -n "$iid" ] && [ "$iid" != None ] || { echo "FAIL no wine-diary-test box"; return 1; }
@@ -156,13 +165,6 @@ teardown() {
   aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
   online=""; for _ in $(seq 1 60); do [ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$iid" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null)" = Online ] && { online=1; break; }; sleep 5; done
   [ -n "$online" ] || { echo "FAIL SSM agent never came Online on $iid"; return 1; }
-  # AC3 GATE: the prebuilt binary for the CURRENT source must exist in S3, else RED — the start path
-  # never compiles (image.sh resolve refuses on a miss; the wine-diary-box-image DAG builds it once).
-  built=$(bash "$ROOT/platform/scripts/aws-wine-diary-image.sh" resolve 2>&1) \
-    || { echo "FAIL no prebuilt binary for the current source (the DAG must build it; the start path never compiles): $built"; return 1; }
-  echo "ok  built once per source ($built); starting the built box, no on-box compile"
-  # START: box-deploy FULL installs the cached binary (content-hash HIT, NO compile) + loads data + grant
-  # + seed and starts CSS/diary. On a cache miss box-deploy REFUSES (never compiles) — the AC3 guard.
   WD_SRC_KEY="${WD_SRC_KEY:-src/wine-diary-src.tgz}" WD_DUMP_KEY="${WD_DUMP_KEY:-data/latest.trig}" WD_PHOTOS_KEY="${WD_PHOTOS_KEY:-data/photos.tgz}" \
     bash "$ROOT/platform/scripts/aws-wine-diary-box-deploy.sh" "$iid" || { echo "FAIL box-deploy (start: install cached binary + data + seed, no compile)"; return 1; }
 

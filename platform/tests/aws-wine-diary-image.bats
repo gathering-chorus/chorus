@@ -6,8 +6,10 @@
 # Covers: platform/scripts/aws-wine-diary-box-deploy.sh
 # #5125 AC3 — the box is BUILT ONCE per source (the S3 binary cache, content-hash keyed); a START never
 # compiles on-box. Hermetic (no AWS):
-#   - image.sh resolve PASSES when the prebuilt binary exists and REFUSES (exit 1, no compile) when it is
-#     missing — the two states the gate must separate (#3734): the NEGATIVE PROOF.
+#   - image.sh resolve PASSES when the prebuilt binary exists; on a MISS it AUTO-BAKES (triggers the
+#     build-once, then resolves the hit) rather than refusing — the states the gate must separate (#3734):
+#     hit -> no bake; miss -> bake then hit; failed bake -> loud; bake-but-no-binary -> refuse. resolve
+#     itself never compiles (the bake owns the compile).
 #   - box-deploy compiles ONLY in bake mode; the start path REFUSES on a cache miss (never compiles).
 #   - box-deploy bake mode skips the data load, so the build carries no Library data.
 #
@@ -71,7 +73,10 @@ case "$op" in
   "s3 cp") printf '%s\n' "s3:cp" >> "$C"; echo copied ;;
   "s3api head-object")
     printf '%s\n' "s3api:head-object" >> "$C"
-    [ "${WD_STUB_HEAD:-miss}" = hit ] && exit 0 || exit 1 ;;
+    # WD_STUB_HEAD_FILE (optional): read hit|miss from a FILE each call, so a stubbed bake can FLIP the
+    # cache from miss to hit between resolve's first probe and its re-check. Falls back to WD_STUB_HEAD.
+    if [ -n "${WD_STUB_HEAD_FILE:-}" ]; then h="$(cat "$WD_STUB_HEAD_FILE" 2>/dev/null)"; else h="${WD_STUB_HEAD:-miss}"; fi
+    [ "$h" = hit ] && exit 0 || exit 1 ;;
   *)                                       # FAIL LOUD on anything unexpected — the stub is not hollow
     printf '%s\n' "UNEXPECTED:$op" >> "$C"
     echo "unexpected aws call: $*" >&2
@@ -92,13 +97,61 @@ seq_is() {
   }
 }
 
-@test "AC3 NEGATIVE PROOF: image.sh resolve REFUSES (never compiles) when the prebuilt binary is missing" {
-  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=miss \
-    WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" resolve
-  [ "$status" -ne 0 ] || { echo "resolve PASSED with no binary — it cannot refuse: $output"; return 1; }
-  [[ "$output" == *"REFUSED"* ]] || { echo "resolve did not print REFUSED: $output"; return 1; }
-  [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: a compile ran instead of refusing"; return 1; }
-  seq_is "s3api:head-object"   # resolve asks S3 once and refuses on the miss; nothing else
+@test "AC3 auto-bake: image.sh resolve on a MISS triggers the bake, then resolves the HIT (green first time)" {
+  # #5125 auto-bake: a source change / cache miss must BUILD ONCE, not refuse. The stubbed bake flips the
+  # S3 cache miss->hit (as the real bake does by caching the binary); resolve must probe, bake, re-probe,
+  # and return the key. MUTANT: drop the bake call -> the cache stays a miss -> the re-probe misses ->
+  # resolve exits non-zero. So this reds the moment resolve stops baking on a miss.
+  printf 'miss\n' > "$BATS_TEST_TMPDIR/headstate"
+  printf '#!/usr/bin/env bash\ntouch "%s/bake-ran"\nprintf "hit\\n" > "%s/headstate"\necho "box-image: baked (stub)"\n' \
+    "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bake.sh"
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" \
+    WD_STUB_HEAD_FILE="$BATS_TEST_TMPDIR/headstate" WD_BAKE_CMD="bash $BATS_TEST_TMPDIR/bake.sh" \
+    WD_SRC_HASH=deadbeefcafe WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" resolve
+  [ "$status" -eq 0 ] || { echo "resolve did not go green after baking on a miss: $output"; return 1; }
+  [[ "$output" == *"bin/wine-diary-api-deadbeefcafe"* ]] || { echo "resolve did not print the baked binary key: $output"; return 1; }
+  [ -f "$BATS_TEST_TMPDIR/bake-ran" ] || { echo "resolve did NOT trigger the bake on a miss (the gap is not closed)"; return 1; }
+  [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: resolve itself compiled (the bake owns the compile, not resolve)"; return 1; }
+  seq_is "s3api:head-object
+s3api:head-object"   # probe (miss) -> bake -> re-probe (hit); the bake stub makes no aws call
+}
+
+@test "AC3 auto-bake NEGATIVE PROOF: on a HIT resolve returns at once and NEVER bakes (built once per source)" {
+  # the built-once invariant: when the binary already exists the bake must NOT run. MUTANT: bake
+  # unconditionally (before/ignoring the head check) -> bake-ran appears -> this reds.
+  printf '#!/usr/bin/env bash\ntouch "%s/bake-ran"\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/bake.sh"
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=hit \
+    WD_BAKE_CMD="bash $BATS_TEST_TMPDIR/bake.sh" \
+    WD_SRC_HASH=deadbeefcafe WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" resolve
+  [ "$status" -eq 0 ] || { echo "resolve FAILED on a hit: $output"; return 1; }
+  [ ! -f "$BATS_TEST_TMPDIR/bake-ran" ] || { echo "resolve baked on a HIT — the built-once invariant is broken"; return 1; }
+  seq_is "s3api:head-object"   # one probe, hit, done — no bake, no re-probe
+}
+
+@test "AC3 auto-bake NEGATIVE PROOF: a FAILED bake fails loud (distinct from a cache state), never a pass" {
+  # MUTANT: swallow the bake failure (|| true) -> resolve falls through to the re-probe (still a miss)
+  # and prints the 'bake completed but no binary' message instead of 'BAKE FAILED' -> this assertion reds.
+  printf 'miss\n' > "$BATS_TEST_TMPDIR/headstate"
+  printf '#!/usr/bin/env bash\necho "box-image: build broke (stub)" >&2\nexit 1\n' > "$BATS_TEST_TMPDIR/bake.sh"
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" \
+    WD_STUB_HEAD_FILE="$BATS_TEST_TMPDIR/headstate" WD_BAKE_CMD="bash $BATS_TEST_TMPDIR/bake.sh" \
+    WD_SRC_HASH=deadbeefcafe WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" resolve
+  [ "$status" -ne 0 ] || { echo "resolve PASSED despite a failed bake: $output"; return 1; }
+  [[ "$output" == *"BAKE FAILED"* ]] || { echo "a bake failure was not reported loud as BAKE FAILED: $output"; return 1; }
+}
+
+@test "AC3 auto-bake NEGATIVE PROOF: a bake that produces NO binary refuses (no vacuous pass)" {
+  # the bake 'succeeds' (exit 0) but does not cache the binary -> the cache is still a miss. MUTANT:
+  # resolve returns the key / exits 0 without the re-check -> this reds. The re-probe is what forbids it.
+  printf 'miss\n' > "$BATS_TEST_TMPDIR/headstate"
+  printf '#!/usr/bin/env bash\necho "box-image: ran but cached nothing (stub)"\nexit 0\n' > "$BATS_TEST_TMPDIR/bake.sh"
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" \
+    WD_STUB_HEAD_FILE="$BATS_TEST_TMPDIR/headstate" WD_BAKE_CMD="bash $BATS_TEST_TMPDIR/bake.sh" \
+    WD_SRC_HASH=deadbeefcafe WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" resolve
+  [ "$status" -ne 0 ] || { echo "resolve PASSED after a bake produced no binary (vacuous): $output"; return 1; }
+  [[ "$output" == *"no binary"* ]] || { echo "did not refuse with a 'no binary' message: $output"; return 1; }
+  seq_is "s3api:head-object
+s3api:head-object"   # probe (miss) -> bake -> re-probe (still miss) -> refuse
 }
 
 @test "AC3: image.sh resolve PASSES when the prebuilt binary exists (the state it must separate from missing)" {
