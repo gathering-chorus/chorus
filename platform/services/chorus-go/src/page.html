@@ -77,7 +77,16 @@ async function approvalsPage() {
     const act = document.createElement("div"); act.className = "meta"; act.textContent = a.action;
     if (a.kind === "go") {
       // #4771: say which run and round in words, not the raw action JSON
-      try { const g = JSON.parse(a.action); act.textContent = `run ${String(g.run).slice(0, 8)} · round ${String(g.round).slice(0, 9)}`; } catch (e) {}
+      try {
+        const g = JSON.parse(a.action);
+        act.textContent = `run ${String(g.run).slice(0, 8)} · round ${String(g.round).slice(0, 9)}`;
+        // #5129 AC3 — Jeff must SEE which red reviews this go overrules before he signs, never blind.
+        if (Array.isArray(g.waives) && g.waives.length) {
+          const w = document.createElement("div"); w.className = "meta"; w.style.color = "var(--no)"; w.style.fontWeight = "700";
+          w.textContent = `⚠ This go OVERRULES red review(s): ${g.waives.join(", ")}. Each gate stays red in the record; your signature waives it for this round.`;
+          act.appendChild(w);
+        }
+      } catch (e) {}
     }
     const row = document.createElement("div"); row.className = "row";
     const yes = document.createElement("button"); yes.className = "go"; yes.textContent = "Approve";

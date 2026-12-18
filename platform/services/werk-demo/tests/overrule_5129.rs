@@ -51,3 +51,21 @@ fn the_go_carries_the_waiver_and_an_ordinary_go_is_unchanged() {
     );
     assert!(!go_approval_body(5129, "r1", HEAD, "overrule demo").unwrap().contains("waives"), "a no-waiver go has no waives key");
 }
+
+#[test]
+fn the_waived_branch_posts_a_go_waiving_only_the_failed_reviews() {
+    // run_demo's vouch branch routes through vouch_go_plan, then go_approval_body_waiving. This
+    // exercises that waived branch from the "missing" list to the posted go action: a lone failed
+    // review is waivable (the go carries it), while a missing vouch or a not-run gate still blocks.
+    let waivable = werk_demo::vouch_go_plan(&["quality fail".to_string()]).expect("a lone failed review is waivable, not blocking");
+    assert_eq!(waivable, vec!["quality".to_string()]);
+    let body = go_approval_body_waiving(5129, "r1", HEAD, "overrule demo", &waivable).unwrap();
+    assert!(body.contains(r#"\"waives\":[\"quality\"]"#), "the posted go waives the failed review: {body}");
+    // NEGATIVE PROOF: a missing vouch and a not-run gate BLOCK (Err), and the failed review is not
+    // among the blockers — it is the only thing waivable.
+    let blocking = werk_demo::vouch_go_plan(&[
+        "quality fail".to_string(), "owner vouch (kade)".to_string(), "arch -".to_string(),
+    ]).unwrap_err();
+    assert!(blocking.contains(&"owner vouch (kade)".to_string()) && blocking.contains(&"arch -".to_string()), "a missing vouch and a not-run gate block: {blocking:?}");
+    assert!(!blocking.contains(&"quality fail".to_string()), "the failed review is waivable, never a blocker");
+}

@@ -1141,6 +1141,16 @@ pub fn partition_waivable(missing: &[String]) -> (Vec<String>, Vec<String>) {
     (blocking, waivable)
 }
 
+/// #5129 AC3 — run_demo's vouch branch decision, extracted so the waived path is testable: from
+/// everything still missing (vouch_missing + unfinished AC), the go either BLOCKS — Err naming what
+/// still blocks (a review that never ran, a missing owner/navigator vouch, an open AC) — or is
+/// posted WAIVING the failed reviews — Ok(waivable), the gates Jeff overrules by signing the go. A
+/// role only surfaces the waiver; Jeff's signature applies it. Pure.
+pub fn vouch_go_plan(missing: &[String]) -> Result<Vec<String>, Vec<String>> {
+    let (blocking, waivable) = partition_waivable(missing);
+    if blocking.is_empty() { Ok(waivable) } else { Err(blocking) }
+}
+
 /// #4875 (Kade b1c438aeb (1)) — the go already reached Jeff for this round: a later vouch must
 /// not post a second row or send a second message. Pure.
 pub fn go_already_asked(witness: &str, card: u64, round: &str, patch: &str) -> bool {
@@ -3211,10 +3221,10 @@ pub fn run_demo() -> R<DemoOutcome> {
         // #5129 AC3 — a failed review is waivable: Jeff overrules it by signing the go (the go
         // carries `waives`, the gate stays red in its record). Anything else in `missing` — a gate
         // that never ran, a missing owner/navigator vouch, an unfinished AC — still blocks.
-        let (blocking, waivable) = partition_waivable(&missing);
-        if !blocking.is_empty() {
-            return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; not sent to Jeff yet — missing: {}", blocking.join(", ")), exit: 0 });
-        }
+        let waivable = match vouch_go_plan(&missing) {
+            Ok(w) => w,
+            Err(blocking) => return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; not sent to Jeff yet — missing: {}", blocking.join(", ")), exit: 0 }),
+        };
         // Kade 09:36 — the go row is posted as the owner, so only the owner's own call posts it
         if !may_post_go(&by, &owner) {
             // Kade 09:40 — never a silent stall: tell the owner the go is theirs to post

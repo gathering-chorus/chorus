@@ -59,7 +59,12 @@ fn ac2_negative_proof_a_named_mutant_blocks_even_on_a_test_file() {
     let hollow = "gate-code: platform/tests/pay.bats:10 — the assertion passes even if the balance is wrong";
     let open = open_findings(hollow);
     assert_eq!(note_category(&open[0], &[]), None, "a hollow-test mutant is never a note");
-    assert_eq!(deterministic_breaks(&open, &[]), vec![true]);
+    // deterministic_breaks must TRACK note_category per finding, not return a constant: on the SAME
+    // test file, the mutant blocks (true) while a plain housekeeping nit notes (false). A constant
+    // mutant (always-true or always-false) dies on this [true, false].
+    let nit = "gate-code: platform/tests/pay.bats:10 — no test exercises the refund path";
+    let mixed = open_findings(&format!("{hollow} | {nit}"));
+    assert_eq!(deterministic_breaks(&mixed, &[]), vec![true, false], "block tracks note_category, not a constant");
 }
 
 #[test]
