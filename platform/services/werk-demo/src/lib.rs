@@ -2561,6 +2561,11 @@ pub fn finding_key(seg: &str) -> (u32, String) {
     (item, file)
 }
 
+/// #5129 — a recorded multi-part review PASS segment ("[part N/N pass] …"), not a finding. Lets the
+/// ledger tell a benign mis-carried pass (demotable to a note) from a real Unknown-source carry, which
+/// keeps BLOCKING — Unknown is never_notable, so a security finding can never be laundered into a note.
+fn is_recorded_pass(body: &str) -> bool { body.contains("[part ") && body.contains(" pass]") }
+
 /// #4889 (Jeff 11-05 10:06; Kade 10:07) — the ledger over one gate's record. `prior` is the
 /// last round's findings, `delta` the files changed since it (None = a whole-branch round).
 /// A prior failing finding whose file the delta left alone carries forward, red; one whose
@@ -2572,27 +2577,31 @@ pub fn apply_ledger(result: &str, findings: &[Finding], prior: Option<&[Finding]
     let now_notes: Vec<&Finding> = findings.iter().filter(|f| matches!(f.kind, Kind::Note)).collect();
     let metas: Vec<Finding> = findings.iter().filter(|f| matches!(f.kind, Kind::Meta))
         .filter(|f| !f.body.is_empty() && f.body != "no findings").cloned().collect();
+    // #5129 — ONE definition of the "unsettled" predicate (was copied across carried/legacy/notes): a
+    // prior finding whose file the delta left alone and that is not raised again this round.
+    let unsettled = |f: &Finding| { let k = finding_key(&f.body); !changed(&k.1) && !now_keys.contains(&k) };
+    // #5129 — the ONLY Unknown carry safe to demote: a mis-carried benign PASS segment (a multi-part
+    // review "[part N/N pass] …" line, e.g. depcruise "ran clean") — not a finding, no file to ever
+    // clear. Every OTHER Unknown carry keeps BLOCKING — Unknown is never_notable, the safe default — so
+    // a real or SECURITY finding in the pre-typed format can never be laundered into a note.
+    let legacy_pass = |f: &Finding| f.source == Source::Unknown && is_recorded_pass(&f.body);
     // a prior failing finding whose file the delta left alone carries forward RED — keeping its typed
-    // source (mode-a). EXCEPT an Unknown-source carry: that is legacy cruft from the mid-card typed-
-    // format change (a real carry always keeps a valid src: label), so it does NOT block here — it is
-    // surfaced as a visible Note below (legacy_notes), never silently dropped and never held red (a
-    // pre-typed line like "[part 2/2 pass] dependency-cruiser: ran clean" has no file to ever clear it).
+    // source (mode-a). A benign legacy PASS segment is the one exception, surfaced as a note below.
     let carried: Vec<Finding> = match (prior, delta) {
-        (Some(p), Some(_)) => p.iter().filter(|f| f.is_fail() && f.source != Source::Unknown)
-            .filter(|f| { let k = finding_key(&f.body); !changed(&k.1) && !now_keys.contains(&k) })
+        (Some(p), Some(_)) => p.iter().filter(|f| f.is_fail() && !legacy_pass(f))
+            .filter(|f| unsettled(f))
             .map(|f| Finding { source: f.source, kind: Kind::Carried, body: f.body.clone() })
             .collect(),
         _ => Vec::new(),
     };
-    // #5129 run 16 — the Unknown-source carries, surfaced as VISIBLE notes (NOT dropped silently): a
-    // real red mislabeled Unknown is shown on the go page, auditable, so it can never vanish; the round
-    // is not held red by un-clearable legacy cruft. A CURRENT-round Unknown still BLOCKS
-    // (deterministic_breaks, untouched) — only the CARRY of an Unknown is shown-not-blocked.
+    // #5129 — a mis-carried benign PASS segment, surfaced as a VISIBLE note (not silently dropped, not
+    // held red by un-clearable cruft). ONLY benign passes land here; a real/security Unknown fail stays
+    // a blocking carry above. A current-round Unknown still BLOCKS (deterministic_breaks, untouched).
     let legacy_notes: Vec<Finding> = match (prior, delta) {
-        (Some(p), Some(_)) => p.iter().filter(|f| f.is_fail() && f.source == Source::Unknown)
-            .filter(|f| { let k = finding_key(&f.body); !changed(&k.1) && !now_keys.contains(&k) })
+        (Some(p), Some(_)) => p.iter().filter(|f| f.is_fail() && legacy_pass(f))
+            .filter(|f| unsettled(f))
             .map(|f| Finding { source: Source::Unknown, kind: Kind::Note,
-                body: format!("legacy carry shown not dropped (pre-typed-format, unparseable source): {}", f.body) })
+                body: format!("legacy carry shown not dropped (pre-typed-format pass segment): {}", f.body) })
             .collect(),
         _ => Vec::new(),
     };
@@ -2600,7 +2609,7 @@ pub fn apply_ledger(result: &str, findings: &[Finding], prior: Option<&[Finding]
     // source carries too.
     let carried_notes: Vec<Finding> = match (prior, delta) {
         (Some(p), Some(_)) => p.iter().filter(|f| matches!(f.kind, Kind::Note))
-            .filter(|f| { let k = finding_key(&f.body); !changed(&k.1) && !now_keys.contains(&k) })
+            .filter(|f| unsettled(f))
             .filter(|f| !now_notes.iter().any(|n| n.body == f.body))
             .cloned().collect(),
         _ => Vec::new(),

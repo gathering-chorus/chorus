@@ -105,12 +105,14 @@ fn run15_a_carried_unknown_source_finding_is_legacy_cruft_and_drops() {
     assert_eq!(r, "pass", "a carried Unknown does not hold the round red: {}", serialize_findings(&out));
     assert!(out.iter().any(|f| matches!(f.kind, Kind::Note) && f.body.contains("dependency-cruiser")), "the legacy Unknown carry is a VISIBLE note: {out:?}");
     assert!(!out.iter().any(|f| f.is_fail() && f.body.contains("dependency-cruiser")), "it never carries as a blocking fail: {out:?}");
-    // (2) a legacy UN-PREFIXED REAL finding also surfaces as a visible note, never dropped silently —
-    // so a real red can't vanish (review, run 16).
-    let legacy_real = parse_findings("src:unknown carried (not yet fixed): [part 1/2 fail] /code-review: src/pay.rs:9 — refunds overpay");
-    let (r3, out3) = apply_ledger("pass", &[], Some(&legacy_real), Some(&files(&["src/unrelated.rs"])));
-    assert_eq!(r3, "pass", "the un-clearable legacy carry does not hold the round red: {}", serialize_findings(&out3));
-    assert!(out3.iter().any(|f| matches!(f.kind, Kind::Note) && f.body.contains("refunds overpay")), "a legacy real finding is SHOWN as a note, not dropped: {out3:?}");
+    // (2) SECURITY-NEVER-NOTED (review, run 17): a legacy Unknown carry that is NOT a benign pass —
+    // here a semgrep security fail in the pre-typed format — keeps BLOCKING, never demoted to a note.
+    // Unknown is never_notable; only a mis-carried "[part N/N pass]" segment is demotable.
+    let legacy_sec = parse_findings("src:unknown carried (not yet fixed): [part 1/2 fail] semgrep: hardcoded AWS secret in src/pay.rs:9");
+    let (r3, out3) = apply_ledger("pass", &[], Some(&legacy_sec), Some(&files(&["src/unrelated.rs"])));
+    assert_eq!(r3, "fail", "a legacy Unknown fail (not a pass) keeps the round RED: {}", serialize_findings(&out3));
+    assert!(out3.iter().any(|f| f.is_fail() && f.body.contains("hardcoded AWS secret")), "it stays a blocking carry: {out3:?}");
+    assert!(!out3.iter().any(|f| matches!(f.kind, Kind::Note) && f.body.contains("hardcoded AWS secret")), "NEGATIVE PROOF: security never becomes a note: {out3:?}");
     // (3) NEGATIVE PROOF: a REAL-source carried finding still carries RED — the #4889 carry is intact.
     let real = parse_findings("src:arch src/a.rs:10 — item 2 — a reaches into b");
     let (r2, out2) = apply_ledger("pass", &[], Some(&real), Some(&files(&["src/z.rs"])));
