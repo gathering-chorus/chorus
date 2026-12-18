@@ -335,23 +335,25 @@ fn card_is_done(card: u64) -> bool {
     match Command::new(&cards).args(["view", &card.to_string(), "--json"])
         .env_remove("CHORUS_ROLE").env_remove("ROLE").output()
     {
-        Ok(o) if o.status.success() => matches!(
-            serde_json::from_slice::<Value>(&o.stdout).ok()
-                .and_then(|v| v.get("status").and_then(Value::as_str).map(str::to_string)).as_deref(),
-            Some("Done") | Some("Won't Do")
-        ),
+        Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout).ok()
+            .and_then(|v| v.get("status").and_then(Value::as_str).map(str::to_string))
+            .as_deref().map(is_closed_status).unwrap_or(false),
         _ => false,
     }
 }
 
-/// #5129 run 6 — whether the go's cicd run is gone. A single `dagu status` FAILURE is ambiguous: the
-/// run may be pruned, OR dagu/its config may be broken — so inferring "gone" from a failing status
-/// false-dropped EVERY real go when dagu was down. There is no sound "gone" signal from one status
-/// call, so this stays conservative: it never reports gone (and runs no per-row dagu subprocess, so
-/// GET /go/api/approvals is lighter), and a stale go for a closed card is cleared by card_is_done
-/// instead. A positive dagu run-list check could harden this later.
-fn run_gone(_run: &str) -> bool {
-    false
+/// #5129 run 7 — whether the go's cicd run is gone, SOUNDLY: a run is gone only if dagu + its config
+/// are WORKING (a run-INDEPENDENT `dagu status <dag>` query exits 0) AND dagu does not know THIS run
+/// (the run-id query exits non-zero — "dag-run ID not found"). A down or misconfigured dagu fails the
+/// dag query → never "gone", so it cannot false-drop a real go (the run-6 bug). A pruned run fails
+/// only the run-id query → gone. Two cheap status calls, no model.
+fn run_gone(run: &str) -> bool {
+    let dagu = env_or("CHORUS_GO_DAGU", "/opt/homebrew/bin/dagu");
+    let cfg = format!("{}/platform/config/dagu.yaml", chorus_home());
+    let (dag, id) = go_run(run);
+    let ran_ok = |args: &[&str]| Command::new(&dagu).args(["--config", &cfg]).args(args)
+        .env_remove("CHORUS_ROLE").env_remove("ROLE").output().map(|o| o.status.success()).unwrap_or(false);
+    ran_ok(&["status", dag]) && !ran_ok(&["status", dag, "--run-id", &id])
 }
 
 /// #4771 AC2 — a stale go is refused before Jeff signs and before any decision

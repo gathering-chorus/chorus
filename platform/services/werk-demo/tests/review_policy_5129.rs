@@ -68,6 +68,10 @@ fn negative_proof_security_and_semgrep_findings_never_become_notes() {
     assert_eq!(deterministic_breaks(sec), vec![true], "a security finding blocks even with a note keyword");
     let sg = "semgrep: src/sql.rs:4 — a log message interpolates user input (sql injection)";
     assert_eq!(deterministic_breaks(sg), vec![true], "a semgrep finding blocks even with a note keyword");
+    // run 7 — a review with MULTIPLE findings: only the first segment carries the label, the rest
+    // inherit it. EVERY finding blocks — the bug exempted only the first-labelled one.
+    let multi = "/security-review: src/a.rs:1 — the comment is misleading | src/b.rs:2 — wording hides a missing auth check";
+    assert_eq!(deterministic_breaks(multi), vec![true, true], "every finding of a security review blocks, not just the first");
     // CONTROL: the SAME wording from gate-code IS a note — proving the exemption (not the text) is
     // what blocks the security/semgrep findings above.
     let code = "gate-code: src/x.rs:9 — the comment wording is misleading";

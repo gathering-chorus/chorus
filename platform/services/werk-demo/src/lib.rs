@@ -2597,13 +2597,24 @@ pub fn note_category(finding: &str) -> Option<&'static str> {
 /// semgrep finding is NEVER a note — it always blocks (Wren 2026-12-17: a note category must not
 /// silently downgrade a real security finding). Pure over the recorded findings string.
 pub fn deterministic_breaks(findings: &str) -> Vec<bool> {
-    findings.split(" | ").filter_map(|seg| fail_segment(seg).map(|clean| (seg, clean)))
-        .map(|(raw, clean)| {
-            // security review and semgrep findings never become notes — they block, always.
-            if raw.contains("/security-review:") || raw.contains("semgrep:") { return true; }
-            note_category(&clean).is_none()
-        })
-        .collect()
+    // A review's findings are contiguous in the combined string, and only the FIRST carries its label
+    // ("/security-review: …", "semgrep: …", a gate/review label); later findings of the same review
+    // are unlabelled and inherit it. Track the current review so EVERY /security-review and semgrep
+    // finding is exempted (always blocks, never a note), not only the labelled first one (run 7).
+    let mut exempt = false;
+    let mut out = Vec::new();
+    for seg in findings.split(" | ") {
+        if seg.contains("/security-review:") || seg.contains("semgrep:") {
+            exempt = true;
+        } else if seg.contains("/code-review:") || seg.contains("gate-code:") || seg.contains("gate-arch:")
+            || seg.contains("gate-quality:") || seg.contains("dependency-cruiser:") || seg.contains("ac-checks:") {
+            exempt = false;
+        }
+        if let Some(clean) = fail_segment(seg) {
+            out.push(if exempt { true } else { note_category(&clean).is_none() });
+        }
+    }
+    out
 }
 
 /// #4889 — what `claude -p` is asked for each built-in review. /code-review runs as its

@@ -22,7 +22,15 @@ GO="$ROOT/platform/services/chorus-go"
 @test "#5129 AC3: the go action parses and guards the waiver — only real review gates (chorus-go)" {
   run env CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$GO/target/$(id -un)" nice cargo test -q --manifest-path "$GO/Cargo.toml" --test go_waives_5129
   [ "$status" -eq 0 ] || { echo "$output" | tail -20; return 1; }
-  # non-hollow: "0 failed" (none failed) AND "4 passed" (the four tests ran, not zero)
+  # non-hollow: "0 failed" (none failed) AND "6 passed" (all six tests ran, not zero)
   [[ "$output" == *"0 failed"* ]] || { echo "$output" | tail -5; return 1; }
-  [[ "$output" == *"4 passed"* ]] || { echo "$output" | tail -5; return 1; }
+  [[ "$output" == *"6 passed"* ]] || { echo "$output" | tail -5; return 1; }
+}
+
+@test "#5129 AC3: Jeff's signed overrule go reaches the land; an unsigned one is refused (chorus-go)" {
+  run env CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$GO/target/$(id -un)" nice cargo test -q --manifest-path "$GO/Cargo.toml" --test go_overrule_land_5129
+  [ "$status" -eq 0 ] || { echo "$output" | tail -20; return 1; }
+  # non-hollow: "0 failed" AND both the signed-go-lands and unsigned-refused proofs ran
+  [[ "$output" == *"0 failed"* ]] || { echo "$output" | tail -5; return 1; }
+  [[ "$output" == *"2 passed"* ]] || { echo "$output" | tail -5; return 1; }
 }

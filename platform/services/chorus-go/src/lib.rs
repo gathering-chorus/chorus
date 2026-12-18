@@ -31,6 +31,12 @@ pub type R<T> = Result<T, String>;
 // go_action validates a signed go's waives against it. ADR-032: shared by include!, not a dep.
 include!("../../shared/review_gates.rs");
 
+/// #5129 run 7 — a card status meaning CLOSED (it will never land, so a lingering go for it is
+/// stale): "Done" or "Won't Do". Pure, so the closed-column set is testable without the board.
+pub fn is_closed_status(status: &str) -> bool {
+    matches!(status, "Done" | "Won't Do")
+}
+
 /// A challenge is good for this long after the page asked for it.
 pub const CHALLENGE_TTL_SECS: u64 = 600;
 /// A registration link is good for this long after it was made.
