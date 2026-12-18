@@ -145,6 +145,8 @@ pub fn handle(store: &Store, mut s: TcpStream) -> Result<(), String> {
         // #4505: Jeff's one list of asks, decided by his passkey like a go.
         ("GET", "/go/api/approvals") => pending_approvals().map(offered).and_then(|mut rows| {
             rows.extend(signed_not_sent()?);
+            // #5129 AC4 — a go ask whose card is Done or whose dagu run is gone leaves the list (#4977).
+            let rows = drop_stale_gos(rows, card_is_done, run_gone);
             Ok(json!({"ok": true, "approvals": rows}))
         }),
         ("POST", "/go/api/approvals/challenge") => approval_challenge_for(store, &field(&json_body(), "row")),
@@ -323,6 +325,40 @@ fn offered(rows: Vec<Value>) -> Vec<Value> {
         if let Err(why) = status.and_then(|st| go_run_open(&st)) { r["state"] = json!(why); }
         Some(r)
     }).collect()
+}
+
+/// #5129 AC4 — the card is Done (it landed another way), read from the board. The #4977 case: a
+/// go ask lingering for a card that is already Done. An unreadable board is NOT "done" (keep).
+fn card_is_done(card: u64) -> bool {
+    let cards = env_or("CHORUS_GO_CARDS", &format!("{}/platform/scripts/cards", chorus_home()));
+    match Command::new(&cards).args(["view", &card.to_string(), "--json"])
+        .env_remove("CHORUS_ROLE").env_remove("ROLE").output()
+    {
+        Ok(o) if o.status.success() => {
+            serde_json::from_slice::<Value>(&o.stdout).ok()
+                .and_then(|v| v.get("status").and_then(Value::as_str).map(str::to_string))
+                .as_deref() == Some("Done")
+        }
+        _ => false,
+    }
+}
+
+/// #5129 AC4 — dagu AFFIRMS the go's cicd run is gone (its run id no longer exists). Conservative:
+/// true only when dagu ran and said so; an unreadable or slow dagu is NOT "gone" (fail-safe — never
+/// drop a real go on a hiccup, the same rule `offered` keeps for an empty status).
+fn run_gone(run: &str) -> bool {
+    let dagu = env_or("CHORUS_GO_DAGU", "/opt/homebrew/bin/dagu");
+    let cfg = format!("{}/platform/config/dagu.yaml", chorus_home());
+    let (dag, id) = go_run(run);
+    match Command::new(&dagu).args(["--config", &cfg, "status", dag, "--run-id", &id])
+        .env_remove("CHORUS_ROLE").env_remove("ROLE").output()
+    {
+        Ok(o) => {
+            let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).to_lowercase();
+            !o.status.success() && (text.contains("not found") || text.contains("does not exist") || text.contains("no such"))
+        }
+        Err(_) => false,
+    }
 }
 
 /// #4771 AC2 — a stale go is refused before Jeff signs and before any decision

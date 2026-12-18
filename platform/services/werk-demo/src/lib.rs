@@ -1124,6 +1124,23 @@ pub fn vouch_missing(witness: &str, card: u64, round: &str, patch: &str, owner: 
     missing
 }
 
+/// #5129 AC3 — split vouch_missing's list into what still BLOCKS and the failed review gates a go
+/// may WAIVE. Only "<gate> fail" for a REQUIRED_GATE is waivable — Jeff overrules a failed review
+/// (DEC-048, his signature on the go). A gate that did NOT run ("<gate> -" or "<gate> error") and
+/// every non-gate miss (a missing vouch, an unfinished AC) still blocks: you cannot waive a review
+/// that never ran, and the owner/navigator vouch is never waived. Pure.
+pub fn partition_waivable(missing: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut blocking = Vec::new();
+    let mut waivable = Vec::new();
+    for m in missing {
+        match REQUIRED_GATES.iter().find(|g| *m == format!("{g} fail")) {
+            Some(g) => waivable.push((*g).to_string()),
+            None => blocking.push(m.clone()),
+        }
+    }
+    (blocking, waivable)
+}
+
 /// #4875 (Kade b1c438aeb (1)) — the go already reached Jeff for this round: a later vouch must
 /// not post a second row or send a second message. Pure.
 pub fn go_already_asked(witness: &str, card: u64, round: &str, patch: &str) -> bool {
@@ -1202,13 +1219,29 @@ fn json_str(s: &str) -> String {
 /// #4642 — the go row the demo posts: kind go, its action exactly {card, run, round} with the
 /// werk's full 40-hex HEAD (the land compares full HEADs). Pure.
 pub fn go_approval_body(card: u64, run: &str, round_full: &str, title: &str) -> Result<String, String> {
+    go_approval_body_waiving(card, run, round_full, title, &[])
+}
+
+/// #5129 AC3 — the go row, optionally WAIVING named red review gates for this round. The waiver
+/// rides the go (one signed act, DEC-048); chorus-go's go_action parses `waives` and only Jeff's
+/// signature over this action applies it. An empty `waives` is the ordinary go, byte-identical to
+/// before (go_approval_body delegates here with none), so a no-waiver go and its signature are
+/// unchanged. Pure.
+pub fn go_approval_body_waiving(card: u64, run: &str, round_full: &str, title: &str, waives: &[String]) -> Result<String, String> {
     if run.is_empty() || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Err(format!("no go row: the run id '{run}' is not an id"));
     }
     if round_full.len() != 40 || !round_full.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(format!("no go row: '{round_full}' is not the werk's full HEAD"));
     }
-    let action = format!("{{\"card\":{card},\"run\":\"{run}\",\"round\":\"{round_full}\"}}");
+    // #5129 — the waiver is part of the signed action; empty adds nothing (the 3-key go stands).
+    let waives_json = if waives.is_empty() {
+        String::new()
+    } else {
+        let list: Vec<String> = waives.iter().map(|g| json_str(g)).collect();
+        format!(",\"waives\":[{}]", list.join(","))
+    };
+    let action = format!("{{\"card\":{card},\"run\":\"{run}\",\"round\":\"{round_full}\"{waives_json}}}");
     // #4771: the card title already starts "#<card> " — never "#4771 #4771 …"
     let title = title.strip_prefix(&format!("#{card} ")).unwrap_or(title);
     let subject = format!("#{card} {title}");
@@ -2320,11 +2353,19 @@ fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
     // waiver: a finding leaves only by a fix (Kade 10:24 — a self-asserted settle is forgeable).
     let prior_findings = prior.as_ref().map(|(_, f)| without_policies(f));
     (result, findings) = apply_ledger(&result, &findings, prior_findings.as_deref(), delta_files.as_deref());
-    // #4889 (Jeff 16:05, "Yes, certainly") — only a finding that breaks something Jeff
-    // uses fails the gate; every other finding is a note on his go page, and ships
+    // #5129 — only a finding that BLOCKS fails the gate; every other finding is a note on
+    // Jeff's go page and ships, and he can overrule a block there. Which is which is a PURE
+    // deterministic function of the finding, its file and the prior round's findings
+    // (note_category/deterministic_breaks) — never a per-round model call, whose shifting
+    // answers to one unchanged input doom-looped #5125 (runs 18-20: one gate-quality line
+    // called too strict, then too loose, then too strict, and no go ever formed). This
+    // replaced #4889's headless classify_breaks: a gate that gives two verdicts for one
+    // input IS the bug (Silas 2026-12-17).
     if result == "fail" {
         let open = open_findings(&findings);
-        (result, findings) = apply_breaks(&result, &findings, classify_breaks(&werk, &open, role).as_deref());
+        let prior_open = prior_findings.as_deref().map(open_findings).unwrap_or_default();
+        let breaks = deterministic_breaks(&open, &prior_open);
+        (result, findings) = apply_breaks(&result, &findings, Some(&breaks));
     }
     // #4959 AC4 — the gate's policies, after the breaks split so a policy failure stays a failure
     (result, findings) = with_policies(&result, &findings, policy_review(Path::new(home), Some(Path::new(&werk)), gate));
@@ -2458,60 +2499,111 @@ pub fn apply_breaks(result: &str, findings: &str, breaks: Option<&[bool]>) -> (S
     (verdict.to_string(), out.join(" | "))
 }
 
-/// #4889 (Jeff 16:05) — what the breaks question asks, one finding per numbered line. Pure.
-pub fn breaks_prompt(open: &[String], jeff_uses: &str) -> String {
-    let list: Vec<String> = open.iter().enumerate().map(|(i, f)| format!("{}. {}", i + 1, f)).collect();
-    format!("Jeff's rule for a card about to land: a review finding blocks the land only if it breaks \
-             something Jeff uses: {jeff_uses}. Every other finding is a note on his go page and ships. \
-             For each numbered finding below, read the code it names in this repo, then answer true if \
-             it breaks something Jeff uses, else false. Reply with only a ```json list of booleans, \
-             one per finding, in order.\n\n{}",
-            list.join("\n"))
+/// #5129 — the named, versioned non-blocking review categories. A review finding is a NOTE
+/// (it ships on Jeff's go page, and he can overrule a block there) iff one of these covers it;
+/// everything else BLOCKS. They REPLACED the per-round headless breaks question (the removed
+/// classify_breaks/breaks_prompt/breaks_answer): asking a model "does this break something Jeff
+/// uses?" gave different answers to the SAME finding run to run — #5125 runs 18-20 called one
+/// gate-quality line too strict, then too loose, then too strict, and no go ever formed. A gate
+/// that gives two verdicts for one unchanged input IS the bug (Silas 2026-12-17). Each rule is a
+/// pure function of the finding, its file and the prior round's findings, so identical input
+/// always classifies the same way. Too narrow a category is fixed by ADDING one here — reviewed,
+/// versioned, negative-proofed (#3734) — never by falling back to a model (Wren + Silas 12-17).
+pub const NOTE_CATEGORIES: [&str; 5] =
+    ["reversal", "comments-docs", "report-wording", "test-housekeeping", "test-side-effect"];
+
+/// A finding that names a concrete mutant the test still passes — a hollow check (#3734). These
+/// always BLOCK: the gate exists to catch exactly this, so no note rule may hide it. Checked
+/// before every note rule (Wren 2026-12-17: "keep hollow tests blocking … when the review names
+/// a concrete mutant that passes").
+const MUTANT_MARKERS: [&str; 12] = [
+    "still passes", "would still pass", "passes even if", "passes even when", "passes when it should fail",
+    "passes by definition", "passes for the wrong reason", "cannot fail", "can't fail", "always passes",
+    "passes vacuously", "vacuous",
+];
+
+/// comments and documentation: a note. A doc file, or a finding whose subject is a comment.
+const COMMENT_MARKERS: [&str; 6] = ["comment", "docstring", "doc comment", "javadoc", "rustdoc", "commented-out"];
+
+/// report wording: the text a line prints for a reader, not behaviour. A note.
+const WORDING_MARKERS: [&str; 10] = [
+    "wording", "phrasing", "typo", "misspell", "message text", "report line", "output line",
+    "log message", "label reads", "println",
+];
+
+/// test housekeeping: a test too strict or too loose, brittle, a missing case, structure or
+/// duplication — not a passing mutant (ruled out above). A note.
+const HOUSEKEEPING_MARKERS: [&str; 14] = [
+    "too strict", "too loose", "too broad", "too narrow", "brittle", "no test exercises",
+    "does not exercise", "doesn't exercise", "missing case", "widened", "narrowed",
+    "near-identical", "duplicat", "only to keep",
+];
+
+/// test-only side effect: a side effect confined to the tests (a fixture writing real state, no
+/// cleanup). A note, and only on a test file. Named by the finding.
+const SIDE_EFFECT_MARKERS: [&str; 6] = ["side effect", "side-effect", "records a", "writes a", "against the real", "not cleaned"];
+
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|n| haystack.contains(n))
 }
 
-/// #4889 (Kade 16:26) — what Jeff uses is a policy row (review.breaks.jeff_uses), read
-/// through the resolver; no row, or the door down, means no question is asked and the
-/// red stands.
-pub const JEFF_USES_KEY: &str = "review.breaks.jeff_uses";
-
-/// The ```json list of booleans a breaks answer ends with; None when there is none. Pure.
-pub fn breaks_answer(stdout: &str) -> Option<Vec<bool>> {
-    let start = stdout.rfind("```json")? + 7;
-    let body = &stdout[start..];
-    let body = &body[..body.find("```")?];
-    let inner = body.trim().strip_prefix('[')?.strip_suffix(']')?;
-    inner.split(',').map(str::trim).filter(|t| !t.is_empty()).map(|t| match t {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }).collect()
+/// #5129 — a finding's cited line, from the `file:line` its head names; None when it names no
+/// numeric line. Pure (operates on an open finding, already label-stripped by open_findings).
+pub fn finding_line(seg: &str) -> Option<u32> {
+    let head = seg.split(" — ").next().unwrap_or(seg);
+    head.rsplit(':').next().and_then(|n| n.trim().parse().ok())
 }
 
-/// One headless question per red round: which open findings break something Jeff uses.
-/// No tools, user settings only; None when it could not be asked or answered.
-fn classify_breaks(werk: &str, open: &[String], role: &str) -> Option<Vec<bool>> {
-    if open.is_empty() { return None; }
-    let jeff_uses = properties_resolver::global_value(&properties_resolver::door_url(), JEFF_USES_KEY)
-        .map_err(|e| eprintln!("werk-demo: no breaks question asked, the red stands: {e}")).ok()?;
-    let bin = claude_bin()?;
-    // in the card's werk, read-only, so it reads the code each finding names (Kade 16:26);
-    // as the card's role account (#4921, defects row 16)
-    let args: Vec<String> = ["-p", &breaks_prompt(open, &jeff_uses), "--permission-mode", "dontAsk",
-        "--setting-sources", "user", "--no-session-persistence", "--output-format", "text",
-        "--allowedTools", "Read,Grep,Glob", "--disallowedTools", REVIEW_DENIED_TOOLS].iter().map(|s| s.to_string()).collect();
-    let (command, who) = role_command(role, &bin, &args, Some(werk));
-    // the answer goes to the step's log either way, so a red that stood can be read (run 15)
-    // run 15: the question reads the code each finding names; 12 arch findings took ~8 min,
-    // past a 300s bound, and the red stood. It gets the reviews' own bound.
-    match bounded_headless(command, String::new(), review_timeout_secs(), &who) {
-        Ok(out) => {
-            let a = breaks_answer(&out);
-            eprintln!("werk-demo: breaks question on {} finding(s) answered {:?}{}", open.len(), a,
-                if a.as_ref().is_some_and(|v| v.len() == open.len()) { String::new() } else { format!(" — unusable, the red stands: {}", out.trim().chars().take(300).collect::<String>()) });
-            a
-        }
-        Err(e) => { eprintln!("werk-demo: breaks question not answered, the red stands: {e}"); None }
+/// #5129 — the (file, line) a reversal compares across rounds.
+fn line_site(seg: &str) -> (String, Option<u32>) {
+    (finding_key(seg).1, finding_line(seg))
+}
+
+/// #5129 — a test path: a finding on it is test housekeeping or a test-only side effect (never a
+/// mutant, which is ruled out first). Pure.
+fn is_test_path(file: &str) -> bool {
+    file.ends_with(".bats") || file.ends_with(".test.sh") || file.ends_with(".test.ts")
+        || file.ends_with(".test.js") || file.ends_with("_test.rs")
+        || file.contains("/tests/") || file.contains("/test/") || file.contains("fixture")
+}
+
+/// #5129 — a documentation path. Pure.
+fn is_doc_path(file: &str) -> bool {
+    file.ends_with(".md") || file.ends_with(".txt") || file.contains("/docs/") || file.contains("/designing/")
+}
+
+/// #5129 — which non-blocking category covers this finding, if any; None = it BLOCKS. `prior` is
+/// the previous round's open findings, for the reversal rule. Pure over (finding, prior): a model
+/// is never consulted, so the same finding classifies the same way every run.
+pub fn note_category(finding: &str, prior: &[String]) -> Option<&'static str> {
+    let text = finding.to_lowercase();
+    let (file, line) = line_site(finding);
+    // (1) a concrete mutant that passes the test — a hollow check — BLOCKS. First, so no note
+    // rule below can hide it (#3734: no gate without a negative proof).
+    if contains_any(&text, &MUTANT_MARKERS) { return None; }
+    // (2) the review reversed itself on this line across rounds: a prior finding on the same
+    // (file,line) with different text. An unstable verdict cannot block (Wren 2026-12-17); an
+    // IDENTICAL prior finding is not a reversal — it carries as a fail through apply_ledger.
+    if line.is_some() && prior.iter().any(|p| line_site(p) == (file.clone(), line) && p.trim() != finding.trim()) {
+        return Some("reversal");
     }
+    // (3) comments and documentation.
+    if is_doc_path(&file) || contains_any(&text, &COMMENT_MARKERS) { return Some("comments-docs"); }
+    // (4) report wording — reader-facing text, not behaviour.
+    if contains_any(&text, &WORDING_MARKERS) { return Some("report-wording"); }
+    // (5) test housekeeping — strictness, brittleness, a missing case, structure, duplication.
+    if contains_any(&text, &HOUSEKEEPING_MARKERS) { return Some("test-housekeeping"); }
+    // (6) a side effect confined to the tests.
+    if is_test_path(&file) && contains_any(&text, &SIDE_EFFECT_MARKERS) { return Some("test-side-effect"); }
+    None
+}
+
+/// #5129 — the breaks vector apply_breaks consumes, computed deterministically with no model:
+/// true = this finding BLOCKS (kept as a fail), false = a non-blocking category covers it (a
+/// note). `open` is this round's open findings in order; `prior` the previous round's, for the
+/// reversal rule. Pure.
+pub fn deterministic_breaks(open: &[String], prior: &[String]) -> Vec<bool> {
+    open.iter().map(|f| note_category(f, prior).is_none()).collect()
 }
 
 /// #4889 — what `claude -p` is asked for each built-in review. /code-review runs as its
@@ -3111,8 +3203,12 @@ pub fn run_demo() -> R<DemoOutcome> {
         let cv = run(&bp, &["ac", &card.to_string()]).unwrap_or_default();
         let mut missing = vouch_missing(&witness, card, &round, &patch, &owner);
         missing.extend(ac_unfinished(&cv));
-        if !missing.is_empty() {
-            return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; not sent to Jeff yet — missing: {}", missing.join(", ")), exit: 0 });
+        // #5129 AC3 — a failed review is waivable: Jeff overrules it by signing the go (the go
+        // carries `waives`, the gate stays red in its record). Anything else in `missing` — a gate
+        // that never ran, a missing owner/navigator vouch, an unfinished AC — still blocks.
+        let (blocking, waivable) = partition_waivable(&missing);
+        if !blocking.is_empty() {
+            return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; not sent to Jeff yet — missing: {}", blocking.join(", ")), exit: 0 });
         }
         // Kade 09:36 — the go row is posted as the owner, so only the owner's own call posts it
         if !may_post_go(&by, &owner) {
@@ -3123,15 +3219,20 @@ pub fn run_demo() -> R<DemoOutcome> {
             return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; everything is in — {owner} was told to post the go with their own vouch"), exit: 0 });
         }
         let head = tested_head(&home, card, &run_id).ok_or_else(|| format!("no go row: no push of #{card} recorded for run {run_id}"))?;
-        go_approval_body(card, &run_id, &head, &go_row_title(&home, card))
+        // #5129 AC3 — the role only SURFACES the waiver (pre-fills the failed gates); Jeff's
+        // signature over this go is what applies it (DEC-048).
+        go_approval_body_waiving(card, &run_id, &head, &go_row_title(&home, card), &waivable)
             .and_then(|body| post_go_approval(&home, &owner, &body))
             .map_err(|why| format!("vouches complete but the go row was refused: {why}"))?;
-        let msg = jeff_go_message(&witness, card, &round, &patch, &owner, &approvals_link(), &ac_checklist(&cv));
+        // #5129 AC3 — Jeff sees exactly which red reviews his go overrules; each gate stays red.
+        let overrule = if waivable.is_empty() { String::new() } else { format!(" · overruling red review(s): {} (each gate stays red in the record)", waivable.join(", ")) };
+        let msg = format!("{}{overrule}", jeff_go_message(&witness, card, &round, &patch, &owner, &approvals_link(), &ac_checklist(&cv)));
         let a = nudge_send_args(&owner, "jeff", &msg);
         let argv: Vec<&str> = a.iter().map(String::as_str).collect();
         let _ = run(&hook_shim(), &argv);
         jsonl(&home, &owner, card, &run_id, "demo.go.asked", &format!(",\"round\":\"{}\",\"patch_id\":\"{}\"", round, patch));
-        return Ok(DemoOutcome { message: format!("#{card}: both vouched, every gate passed — the go is on Jeff's list and he has one message."), exit: 0 });
+        let tail = if waivable.is_empty() { "every gate passed".to_string() } else { format!("overruling red: {}", waivable.join(", ")) };
+        return Ok(DemoOutcome { message: format!("#{card}: both vouched — {tail}; the go is on Jeff's list and he has one message."), exit: 0 });
     }
 
     if first == "gate" {

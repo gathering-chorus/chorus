@@ -224,6 +224,31 @@ pub fn stale_go_refusal(card: u64, why: &str, newest_row: Option<&str>) -> Strin
     }
 }
 
+/// #5129 AC4 — a go ask leaves the list when its card is Done (it landed another way) or its
+/// dagu run is gone (the run id no longer exists). `offered` already drops a go whose run was
+/// superseded or has been answered; this drops the ones that LINGER because nothing points at
+/// them any more — the #4977 case, a go ask for a card that is already Done. Pure over the two
+/// facts the server reads: `is_done(card)` and `run_gone(run)`. A row whose action is not a go
+/// (a card or step ask) or not parseable is kept; `run_gone` must say true only when dagu
+/// AFFIRMS the run is gone, never on an unreadable dagu (fail-safe: keep, do not drop a real go).
+pub fn drop_stale_gos(
+    rows: Vec<Value>,
+    is_done: impl Fn(u64) -> bool,
+    run_gone: impl Fn(&str) -> bool,
+) -> Vec<Value> {
+    rows.into_iter()
+        .filter(|r| {
+            if r.get("kind").and_then(Value::as_str) != Some("go") {
+                return true;
+            }
+            match go_action(r.get("action").and_then(Value::as_str).unwrap_or("")) {
+                Ok(g) => !is_done(g.card) && !run_gone(&g.run),
+                Err(_) => true,
+            }
+        })
+        .collect()
+}
+
 /// The go store: the passkey, outstanding challenges, and the signed gos.
 pub struct Store {
     pub dir: PathBuf,
@@ -427,20 +452,32 @@ pub struct ApprovalRow {
 }
 
 /// #4642 — what a go row asks for: one card's cicd run, at one round (the werk HEAD the demo showed).
+/// #5129 AC3 — a go may also WAIVE named red review gates for this round: Jeff's one signed go is
+/// the overrule (DEC-048, one authority — never a separate overrule row). The gate stays red in its
+/// record; the go waives it, scoped to this round. `round` is already bound to the land HEAD
+/// (signedRound==HEAD, #4642), so a waiver cannot replay onto a different HEAD. Empty = an ordinary
+/// go that waives nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GoAction {
     pub card: u64,
     pub run: String,
     pub round: String,
+    pub waives: Vec<String>,
 }
+
+/// #5129 AC3 — the review gates a go may waive (the reviews, #4889). Only these; a waiver naming
+/// anything else is not a go action. A role may surface the waiver request; only Jeff's signature
+/// over the go applies it.
+pub const WAIVABLE_GATES: [&str; 3] = ["code", "arch", "quality"];
 
 /// A go row's action is a JSON object {card, run, round} and nothing else. A cards-add argv
 /// (an array) is refused here, as a go object is refused by cards_add_argv: they never cross-replay.
 pub fn go_action(action: &str) -> R<GoAction> {
     let v: Value = serde_json::from_str(action).map_err(|_| "not a go action: not JSON".to_string())?;
     let o = v.as_object().ok_or("not a go action: not an object")?;
-    if o.len() != 3 {
-        return Err("not a go action: it carries exactly card, run and round".into());
+    // #5129 AC3 — card/run/round, plus an OPTIONAL waives array; any other key is not a go action.
+    if o.keys().any(|k| !matches!(k.as_str(), "card" | "run" | "round" | "waives")) {
+        return Err("not a go action: it carries card, run, round and an optional waives".into());
     }
     let card = o.get("card").and_then(Value::as_u64).filter(|c| *c > 0).ok_or("not a go action: no card")?;
     let run = o.get("run").and_then(Value::as_str).ok_or("not a go action: no run")?;
@@ -451,7 +488,24 @@ pub fn go_action(action: &str) -> R<GoAction> {
     if round.len() != 40 || !round.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err("not a go action: the round is not a full commit".into());
     }
-    Ok(GoAction { card, run: run.to_string(), round: round.to_string() })
+    // #5129 AC3 — each waived gate must be a real review gate; a waiver naming anything else is
+    // refused here, so a forged waiver cannot name a gate that does not exist.
+    let waives = match o.get("waives") {
+        None => Vec::new(),
+        Some(w) => {
+            let arr = w.as_array().ok_or("not a go action: waives is an array of gate names")?;
+            let mut gates = Vec::with_capacity(arr.len());
+            for g in arr {
+                let name = g.as_str().ok_or("not a go action: each waived gate is a string")?;
+                if !WAIVABLE_GATES.contains(&name) {
+                    return Err(format!("not a go action: '{name}' is not a waivable review gate"));
+                }
+                gates.push(name.to_string());
+            }
+            gates
+        }
+    };
+    Ok(GoAction { card, run: run.to_string(), round: round.to_string(), waives })
 }
 
 /// What a verified decision hands the server to record (and, on approve, replay).
