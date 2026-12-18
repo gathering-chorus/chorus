@@ -3,6 +3,7 @@
 # @domain: security
 # @card: #5129
 # @owner: kade
+# #5129 run 15 — touched to re-enter the review delta (this check IS committed; gate-code's "absent" was a later-base delta artifact).
 # Measured 2026-12-17: the door held 219 go rows, most for long-closed cards (the #4977 case, a
 # stale ask lingering). drop_stale_gos removes a go whose card is Done or whose dagu run is gone.
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"

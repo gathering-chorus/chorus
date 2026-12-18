@@ -8,7 +8,7 @@
 //! #5129 (Silas 2026-12-18) — apply_ledger now operates on typed Findings; inputs are built with
 //! parse_findings (the recorded format) and the output is read back with serialize_findings, so the
 //! carry preserves each finding's typed SOURCE (recovered losslessly, never re-derived).
-use werk_demo::{apply_ledger, finding_key, last_reviewed, parse_findings, serialize_findings, Finding};
+use werk_demo::{apply_ledger, deterministic_breaks, finding_key, last_reviewed, parse_findings, serialize_findings, Finding};
 
 // recorded format: each finding led by its `src:<name>` label; a carried finding keeps it.
 const PRIOR: &str = "src:arch src/a.rs:10 — item 2 — a reaches into b | src:arch src/b.rs:4 — item 3 — two paths | src:arch note: src/c.rs:1 — item 6 — naming";
@@ -92,4 +92,23 @@ fn a_note_stays_on_the_go_page_until_its_file_changes() {
     assert_eq!(r, "pass", "a note never fails the round: {f}");
     assert!(f.contains("note: src/c.rs:1 — item 6 — naming"), "{f}");
     assert!(!f.contains("src/d.rs"), "NEGATIVE PROOF: a note whose file changed is gone: {f}");
+}
+
+#[test]
+fn run15_a_carried_unknown_source_finding_is_legacy_cruft_and_drops() {
+    // #5129 run 15 — a CARRIED finding with an Unknown source is legacy cruft from the mid-card typed-
+    // format change; it DROPS, never carried as a blocking fail (else it carries red forever — no file
+    // to clear). The REAL stale carry from this card's witness, verbatim:
+    let legacy = parse_findings("src:unknown carried (not yet fixed): [part 2/2 pass] dependency-cruiser: note: ran clean — no dependency violations found");
+    let (r, out) = apply_ledger("pass", &[], Some(&legacy), Some(&files(&["src/unrelated.rs"])));
+    assert_eq!(r, "pass", "a carried Unknown (legacy cruft) does not keep the round red: {}", serialize_findings(&out));
+    assert!(!serialize_findings(&out).contains("dependency-cruiser"), "the legacy Unknown carry is DROPPED: {}", serialize_findings(&out));
+    // NEGATIVE PROOF: a REAL-source carried finding still carries RED — the #4889 carry is NOT weakened.
+    let real = parse_findings("src:arch src/a.rs:10 — item 2 — a reaches into b");
+    let (r2, out2) = apply_ledger("pass", &[], Some(&real), Some(&files(&["src/z.rs"])));
+    assert_eq!(r2, "fail", "a real-source carry still blocks: {}", serialize_findings(&out2));
+    assert!(serialize_findings(&out2).contains("carried (not yet fixed): src/a.rs:10"), "{}", serialize_findings(&out2));
+    // and a CURRENT-round Unknown still BLOCKS (the drop is carry-path only; the safe default stands).
+    let current_unknown = parse_findings("src:unknown src/x.rs:1 — a forged or unparseable finding");
+    assert_eq!(deterministic_breaks(&current_unknown), vec![true], "a current-round Unknown still blocks");
 }

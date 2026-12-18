@@ -2577,6 +2577,12 @@ pub fn apply_ledger(result: &str, findings: &[Finding], prior: Option<&[Finding]
     // not raised again is fixed and drops.
     let carried: Vec<Finding> = match (prior, delta) {
         (Some(p), Some(_)) => p.iter().filter(|f| f.is_fail())
+            // #5129 run 15 — a CARRIED finding with an Unknown source is legacy cruft from the mid-card
+            // typed-format change (a real carry always keeps a valid src: label), so it is DROPPED, not
+            // carried as a blocking fail — else a pre-typed line like
+            // "[part 2/2 pass] dependency-cruiser: ran clean" carries red forever (no file to clear it).
+            // CARRY path ONLY: a CURRENT-round Unknown still BLOCKS (deterministic_breaks, untouched).
+            .filter(|f| f.source != Source::Unknown)
             .filter(|f| { let k = finding_key(&f.body); !changed(&k.1) && !now_keys.contains(&k) })
             .map(|f| Finding { source: f.source, kind: Kind::Carried, body: f.body.clone() })
             .collect(),

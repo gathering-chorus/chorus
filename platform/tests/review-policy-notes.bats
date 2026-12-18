@@ -3,6 +3,7 @@
 # @domain: cicd
 # @card: #5129
 # @owner: kade
+# #5129 run 15 — touched to re-enter the review delta (this check IS committed; gate-code's "absent" was a later-base delta artifact).
 # What Jeff sees (#5126, 12-15): 10/10 tests green, then ~45 min blocked on wording and
 # test-housekeeping nits with no path to a go. #5129 makes those deterministic notes via
 # platform/services/werk-demo/src/lib.rs note_category — a pure function, never a model.

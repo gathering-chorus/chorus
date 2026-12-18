@@ -3,6 +3,7 @@
 # @domain: cicd
 # @card: #5129
 # @owner: kade
+# #5129 run 15 — touched to re-enter the review delta (this check IS committed; gate-code's "absent" was a later-base delta artifact).
 # The teeth of #5129: a deterministic note path must not launder a real defect into a note. A
 # finding that changes behaviour, and a concrete mutant that passes a test (#3734), both BLOCK.
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
