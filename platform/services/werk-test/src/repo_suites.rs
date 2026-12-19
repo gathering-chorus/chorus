@@ -109,13 +109,13 @@ pub fn plan_from_dsel(
 /// - otherwise → the suites that exercise the diff (`plan_from_dsel`), refusing an unexercised change.
 pub fn target_scope(
     suites: &[String],
-    changed_empty: bool,
+    changed: &[String],
     rows_available: bool,
     exercised: &[String],
     untagged: &[String],
     irrelevant: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<String>, String> {
-    if changed_empty {
+    if changed.is_empty() {
         let mut s = suites.to_vec();
         s.sort();
         s.dedup();
@@ -127,5 +127,21 @@ pub fn target_scope(
             suites.len()
         ));
     }
-    plan_from_dsel(suites, exercised, untagged, irrelevant)
+    let plan = plan_from_dsel(suites, exercised, untagged, irrelevant)?;
+    // #5098 AC8 — a card that changed real (non-scope-irrelevant) files but plans NO suite ran
+    // nothing: the vacuous green #3734 / #4169 forbid (a changed file that maps only to a non-suite,
+    // or to nothing runnable, must not pass silently). Refuse, naming the unmapped change. A diff of
+    // only scope-irrelevant files (docs, config) legitimately plans nothing and is not refused.
+    if plan.is_empty() {
+        let mut orphans: Vec<&str> = changed.iter().map(String::as_str).filter(|f| !irrelevant(f)).collect();
+        orphans.sort();
+        orphans.dedup();
+        if !orphans.is_empty() {
+            return Err(format!(
+                "scope-empty: the diff changed {} but maps to no suite to run — a card never passes having run nothing (#4169); map it to a suite (chorus-crawl --target) and re-run",
+                orphans.join(", ")
+            ));
+        }
+    }
+    Ok(plan)
 }

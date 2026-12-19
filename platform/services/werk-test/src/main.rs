@@ -464,7 +464,7 @@ fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
                         Some(d) => (d.tests.keys().cloned().collect(), d.untagged.clone()),
                         None => (Vec::new(), Vec::new()),
                     };
-                    match repo_suites::target_scope(&suites, changed.is_empty(), dsel.is_some(), &exercised, &untagged, &|f| werk_test::scope_irrelevant(f)) {
+                    match repo_suites::target_scope(&suites, changed, dsel.is_some(), &exercised, &untagged, &|f| werk_test::scope_irrelevant(f)) {
                         Ok(scoped) => {
                             println!("scope(diff): {} of {} registered suite(s){} (#5098 AC8)",
                                 scoped.len(), suites.len(),

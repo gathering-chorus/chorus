@@ -93,23 +93,31 @@ pub fn run_werk_test_with(tag: &str, card: &str, suite: &str, labelled: bool, re
     Command::new("chmod").arg("+x").arg(home.join("platform/scripts/chorus-log")).status().unwrap();
     let base = t.join("werks");
     let werk = base.join(format!("silas-{card}"));
-    let card_files = vec![("designing/ontology/tastings.ttl", "# changed\n")];
-    // #5098 AC8 — the suite names the ontology it validates, so a card's tastings.ttl change maps to
-    // it (exercisers_of: a test that names a data file exercises it). This gives the fixture's data
-    // change its real exerciser; it does NOT weaken the refusal — a change no suite names still refuses.
+    // #5098 AC8 — the card changes `card_change`, and the scope runs only what that change maps to.
+    // The suite names the ontology it validates (shapes_body's @covers), so a data change the suite
+    // covers maps to it (exercisers_of). `card_change` is the suite itself (a changed test runs), a
+    // data file the suite covers (maps to the suite), or — for the unregistered / no-label negatives
+    // — a file that selects no suite so the refusal path is reached. It does NOT weaken the refusal.
     let shapes_body = format!("{suite}\n# @covers designing/ontology/tastings.ttl\n");
-    // #5098 AC8 — the retired manifest lives in BASE, not the card diff: AC2 reports it (reported-
-    // not-read) because the file EXISTS, not because it changed. In the card diff it was an unmapped
-    // change the scope refused (#4169) before AC2 could report it. A card that truly CHANGES
-    // werk-test.suites still refuses like any unmapped change; the fixture is not asserting that.
+    let changes_suite = card_change == "designing/tests/test-shapes.sh";
+    // The retired manifest and tastings.ttl live in BASE: AC2 reports the manifest, and the registry
+    // names tastings.ttl, by EXISTENCE, not by a diff (#5098 AC2). base carries the real suite unless
+    // the card itself changes it, in which case base is a stub the card replaces.
+    let base_suite: String = if changes_suite {
+        "#!/usr/bin/env bash\n# base stub, replaced by the card\nexit 0\n".to_string()
+    } else {
+        shapes_body.clone()
+    };
     let mut base_files = vec![
-        ("designing/tests/test-shapes.sh", shapes_body.as_str()),
+        ("designing/tests/test-shapes.sh", base_suite.as_str()),
         ("designing/ontology/tastings.ttl", ""),
         ("designing/tests/check-legacy.sh", "#!/usr/bin/env bash\necho 'FAIL the retired list was read'\nexit 1\n"),
     ];
     if manifest {
         base_files.push(("werk-test.suites", "designing/tests/check-legacy.sh\n"));
     }
+    let card_body: String = if changes_suite { shapes_body.clone() } else { "# changed\n".to_string() };
+    let card_files = vec![(card_change, card_body.as_str())];
     repo(&werk, &base_files, &card_files);
     let label = if labelled { r#", "repo:wine-diary""# } else { "" };
     std::fs::write(t.join("cards"), format!("#!/bin/sh\necho '{{\"domains\": [\"domain:chorus\"{label}]}}'\n")).unwrap();

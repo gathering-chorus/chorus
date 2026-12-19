@@ -25,14 +25,14 @@ fn negative_proof_a_slow_suite_over_its_product_budget_warns_and_the_run_passes_
     assert_eq!(code, 0, "slow warns, never fails: {out}");
     // the same suite inside a generous budget gives no warning: the warning is the budget's
     let roomy = "test\t1650\t600\ntest:wine-diary\t1650\t120\n";
-    let (code, out, _) = run_werk_test_with("budget-roomy", "94528", slow, true, &["designing/tests/test-shapes.sh"], false, Some(roomy));
+    let (code, out, _) = run_werk_test_with("budget-roomy", "94528", slow, true, &["designing/tests/test-shapes.sh"], false, Some(roomy), "designing/ontology/tastings.ttl");
     assert!(!out.contains("budget-over"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 
 #[test]
 fn a_product_without_a_row_is_told_it_is_unbudgeted_5098() {
-    let (code, out, _) = run_werk_test_with("budget-none", "94529", OK_SUITE, true, &["designing/tests/test-shapes.sh"], false, Some("test\t1650\t600\n"));
+    let (code, out, _) = run_werk_test_with("budget-none", "94529", OK_SUITE, true, &["designing/tests/test-shapes.sh"], false, Some("test\t1650\t600\n"), "designing/ontology/tastings.ttl");
     assert!(out.contains("has no test:wine-diary row"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
