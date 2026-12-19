@@ -4,7 +4,7 @@
 // test (the served OpenAPI document and discovery links name the configured base), which otherwise only
 // runs when a product regenerates (#5133, post-land) — so #5076's own run proves base-2 at its go.
 // @card: #5076
-//! #5076 base-2 — a generated product's served OpenAPI document (its paths and its `servers` url) and its
+//! #5076 base-2 — a generated product's served OpenAPI document (its `paths` route keys) and its
 //! discovery links (collection + openapi link) name the configured base (ctx.base_segment), not PRODUCT.
 //! NEGATIVE PROOF: each of the four base-2 sites, reverted ALONE, makes base_2 fail by name — so every
 //! site is independently load-bearing, not merely the four together.
@@ -22,7 +22,7 @@ fn base_2_openapi_and_discovery_name_the_base_in_a_generated_product_5076() {
 
 /// NEGATIVE PROOF: each base-2 site reverted ALONE to the hardcoded PRODUCT is caught by base_2 — the
 /// openapi match, the discovery collection rebase, the discovery openapi-link rebase, and the served-
-/// document rebase (which carries both the path keys and the `servers` url).
+/// document rebase (rebase_doc, which rewrites the served document's `paths` route keys).
 #[test]
 fn negative_proof_each_base_2_site_reverted_alone_fails_base_2_5076() {
     let sites: &[(&str, &str, &str, &str)] = &[

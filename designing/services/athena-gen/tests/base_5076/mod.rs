@@ -1,13 +1,13 @@
 // @domain: domains
 //! #5076 — shared fixture + harness for the base-1/base-2 generated-product tests. A buildable wine
-//! product with a byte operation (base-1 reads a photo) and an OpenAPI class whose document declares a
-//! `servers` url (base-2). Both AC test files run the product's OWN embedded base_1 / base_2 tests
+//! product with a byte operation (base-1 reads a photo) and an OpenAPI class whose served document's
+//! `paths` keys name the configured base (base-2). Both AC test files run the product's OWN embedded base_1 / base_2 tests
 //! through redeem_common's one-build-per-variant harness: a GLOBAL build lock and a per-key cache, so the
 //! several variant builds reuse one warm `target/gen-check` instead of racing or rebuilding from cold.
 #![allow(dead_code)]
 
 /// A product with the full buildable settings, a byte op (photos) and an owned class (Bottle, which gets
-/// an OpenAPI document with a servers url). Not domain-unit, so base_1/base_2 run (not early-return).
+/// an OpenAPI document). Not domain-unit, so base_1/base_2 run (not early-return).
 pub const MODEL: &str = r#"
 @prefix c: <https://jeffbridwell.com/chorus#> .
 @prefix sh: <http://www.w3.org/ns/shacl#> .

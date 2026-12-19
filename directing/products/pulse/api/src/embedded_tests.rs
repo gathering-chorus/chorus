@@ -678,20 +678,21 @@ fn base_2_openapi_and_discovery_name_the_configured_base() {
         "a served openapi path is not under the configured base: {:?}", paths.keys().collect::<Vec<_>>());
     assert!(!paths.keys().any(|k| k.starts_with(&format!("/{}/", crate::model::PRODUCT))),
         "a served openapi path still names the hardcoded base");
-    // the declared server is a base-bearing string VALUE — rebase_doc's string arm rebases it to the base
-    assert_eq!(doc["servers"][0]["url"].as_str(), Some(format!("/{base}").as_str()),
-        "the served openapi servers url must name the configured base, not PRODUCT: {doc}");
     // discovery: each collection AND its openapi link name the configured base
     let (code, disc) = crate::route(&ctx_aws, "GET", "/", None, "");
     assert_eq!(code, 200, "{disc}");
+    let mut openapi_links = 0;
     for p in disc["primitives"].as_array().unwrap() {
         assert!(p["collection"].as_str().unwrap_or("").starts_with(&format!("/{base}/")),
             "a discovery collection is not under the configured base: {p}");
         if let Some(link) = p["openapi"].as_str() {
+            openapi_links += 1;
             assert!(link.starts_with(&format!("/{base}/")),
                 "a discovery openapi link is not under the configured base: {p}");
         }
     }
+    assert!(openapi_links > 0,
+        "no discovery openapi link was checked — the base assertion would pass vacuously if no class declared one");
     // NEGATIVE PROOF: under the configured base the old PRODUCT openapi path is not served
     let (code_old, _) = crate::route(&ctx_aws, "GET", &format!("{lib_route}/openapi.json"), None, "");
     assert_ne!(code_old, 200, "the hardcoded-PRODUCT openapi path must not be served under the configured base");
@@ -700,6 +701,29 @@ fn base_2_openapi_and_discovery_name_the_configured_base() {
     assert_eq!(code_lib, 200, "{doc_lib}");
     assert!(doc_lib["paths"].as_object().unwrap().keys().all(|k| k.starts_with(&format!("/{}/", crate::model::PRODUCT))),
         "Library's served openapi paths changed");
-    assert_eq!(doc_lib["servers"][0]["url"].as_str(), Some(format!("/{}", crate::model::PRODUCT).as_str()),
-        "Library's served openapi servers url changed");
+}
+
+/// #5076 ac-5069-2 — the static page fallback serves under the SAME mount the router dispatches on:
+/// `route_segment` of the base path. A Rust assertion of that normalisation, so the quality gate has Rust
+/// to mutate (a mutant on the PRODUCT fallback or the first-segment split is killed here); the end-to-end
+/// caller — static serving at the default base AND a configured base — is proven by the
+/// test-athena-gen-static-dir bats. #5134 passed the RAW `base_path`, so an unset base ("") stripped only
+/// "/" and missed every page; the normalisation is what makes a page resolve at both bases. Named base_1
+/// so generated_base1_photo_5076 executes it under the same byte-op product (it is dead code otherwise).
+#[test]
+fn base_1_static_mount_is_the_normalised_base_5076() {
+    // unset base → PRODUCT: static serving finds files under /<product>/, byte-identical to before
+    assert_eq!(crate::route_segment(""), crate::model::PRODUCT, "an unset base normalises to PRODUCT");
+    assert_eq!(crate::route_segment("/"), crate::model::PRODUCT, "a bare slash is still PRODUCT");
+    // the exact expression the handler builds for the static mount, for an unset base
+    assert_eq!(format!("/{}", crate::route_segment("")), format!("/{}", crate::model::PRODUCT),
+        "the static mount for an unset base is /<product>");
+    // a configured base → its first segment, no trailing slash
+    assert_eq!(crate::route_segment(&format!("/{}-aws/", crate::model::PRODUCT)), format!("{}-aws", crate::model::PRODUCT),
+        "a configured base normalises to its first segment");
+    assert_eq!(crate::route_segment("/a/b/c"), "a", "a multi-segment base normalises to its first segment");
+    // NEGATIVE PROOF: the RAW base_path #5134 passed is NOT this mount for an unset base — it is empty, so
+    // a lookup given the raw value strips only "/" and misses every page (ac-5069-2 red on main).
+    assert_ne!(crate::route_segment(""), "",
+        "raw unset base_path is empty, not the mount — the #5134 regression the normalisation fixes");
 }

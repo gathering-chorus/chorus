@@ -428,18 +428,19 @@ fn rebase_seg(s: &str, product: &str) -> String {
     }
 }
 
-/// #5076 base-2 — rebase every product-rooted path in a JSON value (an OpenAPI document): its path KEYS
-/// (`/PRODUCT/domain/segment`) AND its base-bearing string VALUES — the `servers[].url` the generator
-/// writes as `/PRODUCT`. Served under /<base>/, both are rebased to that base so every route and the
-/// declared server name it; a namespace IRI or prose (not `/PRODUCT`-rooted) is left untouched. A served
-/// document that still named PRODUCT's base under another base is the drift #5123's parity probe catches.
-fn rebase_doc(v: Value, product: &str) -> Value {
-    match v {
-        Value::String(s) => Value::String(rebase_seg(&s, product)),
-        Value::Array(a) => Value::Array(a.into_iter().map(|x| rebase_doc(x, product)).collect()),
-        Value::Object(o) => Value::Object(o.into_iter().map(|(k, x)| (rebase_seg(&k, product), rebase_doc(x, product))).collect()),
-        other => other,
+/// #5076 base-2 — rebase the served OpenAPI document's route keys to the base the API is served under:
+/// the keys of the top-level `paths` object are `/PRODUCT/domain/segment`, so each is rebased by its
+/// first segment (PRODUCT→product = ctx.base_segment). Only those keys carry `/PRODUCT`; the rest of the
+/// document (schemas, descriptions, enum members) names no route, so nothing else is touched. When
+/// product == PRODUCT (Library, or an unset base) this is a no-op — byte-identical output. A served
+/// document whose paths still named PRODUCT's base under another base is the drift #5123's probe catches.
+fn rebase_doc(mut v: Value, product: &str) -> Value {
+    if let Some(paths) = v.get("paths").and_then(Value::as_object).cloned() {
+        let rebased: serde_json::Map<String, Value> =
+            paths.into_iter().map(|(k, x)| (rebase_seg(&k, product), x)).collect();
+        v["paths"] = Value::Object(rebased);
     }
+    v
 }
 
 pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, body: &str) -> (u16, Value) {
