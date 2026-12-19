@@ -19,6 +19,16 @@ export function signedInVerdict(f) {
   return { ok: why.length === 0, why };
 }
 
+/** PURE (run 22, 12-19): signed in only with no password box, no sign-in title, and no Sign in or
+ *  Log in control still offered. Run 22 read "no password box" alone as signed in on the diary's own
+ *  sign-in screen; this is the predicate the fixtures reach. */
+export function signedInFromPage(p) {
+  if (!p || typeof p !== 'object') return false;
+  if (p.hasPassword) return false;
+  if (/sign in|log in/i.test(p.title || '')) return false;
+  return !(p.controls || []).some((t) => /^\s*(sign in|log in)\s*$/i.test(String(t)));
+}
+
 async function main() {
   const base = process.argv[2];
   const member = process.env.WD_MEMBER || 'aws-probe';
@@ -45,9 +55,14 @@ async function main() {
     if (await page.locator('input[type=password]').count()) {
       await page.fill('input[name=email], input[type=email]', `${member}@wine-diary.test`).catch(() => {});
       await page.fill('input[type=password]', pw);
-      await Promise.all([page.waitForLoadState('networkidle'), page.locator('button[type=submit]').first().click()]);
+      // run 23 (12-19): the login form posts by script and moves on later, so "network idle" came before
+      // the move and the check read the login page. Wait for the page to leave the form (or say why not).
+      await page.locator('button[type=submit]').first().click();
+      const left = await page.waitForURL((u) => !/\/login\/password\//.test(String(u)), { timeout: 20000 }).then(() => true, () => false);
+      if (!left) diag.login = (await page.locator('#error, .error, [role=alert]').allTextContents().catch(() => [])).join(' ').trim().slice(0, 200) || 'stayed on the login form, no error shown';
       const consent = page.locator('button:has-text("Authorize"), button:has-text("Yes")');
-      if (await consent.count()) await Promise.all([page.waitForLoadState('networkidle'), consent.first().click()]);
+      if (await consent.first().waitFor({ timeout: 10000 }).then(() => true, () => false)) await consent.first().click();
+      await page.locator('[data-bottle], .bottle').first().waitFor({ timeout: 20000 }).catch(() => {});
     }
     await page.waitForTimeout(3000);
     const facts = await page.evaluate(() => {
@@ -55,8 +70,9 @@ async function main() {
       return {
         url: location.href,
         // run 22: no password box was read as signed in while the page still offered "Sign in"
-        signedIn: !document.querySelector('input[type=password]') && !/sign in/i.test(document.title)
-          && ![...document.querySelectorAll('button, a')].some((b) => /^\s*sign in\s*$/i.test(b.textContent || '')),
+        hasPassword: !!document.querySelector('input[type=password]'),
+        title: document.title,
+        controls: [...document.querySelectorAll('button, a')].map((b) => (b.textContent || '').trim()).slice(0, 50),
         bottleCount: document.querySelectorAll('[data-bottle], .bottle').length,
         imagesTotal: imgs.length,
         imagesLoaded: imgs.filter((i) => i.complete && i.naturalWidth > 0).length,
@@ -64,6 +80,8 @@ async function main() {
         pageText: (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300),
       };
     });
+    facts.signedIn = signedInFromPage(facts);
+    delete facts.controls;
     const v = signedInVerdict(facts);
     console.log(JSON.stringify({ ...v, facts: { ...facts, url: facts.url.split('?')[0] }, diag }));
     process.exit(v.ok ? 0 : 1);

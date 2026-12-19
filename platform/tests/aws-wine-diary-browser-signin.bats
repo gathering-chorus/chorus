@@ -45,3 +45,18 @@ GOOD='{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorT
   run verdict 'null'
   [ "$status" -eq 1 ] || { echo "$output"; return 1; }
 }
+
+@test "R1 (run 22): the diary page with bottles and no sign-in control reads as signed in" {
+  run node --input-type=module -e "
+    import { signedInFromPage } from '${BATS_TEST_DIRNAME}/../../platform/scripts/aws-wine-diary-browser-signin.mjs';
+    process.exit(signedInFromPage({ hasPassword: false, title: 'Wine Diary', controls: ['Add a bottle', 'Sort', 'Menu'] }) ? 0 : 1);"
+  [ "$status" -eq 0 ] || { echo "a signed-in diary read as not signed in"; return 1; }
+}
+
+@test "R1 NEGATIVE PROOF (run 22): the diary still offering its Sign in button is NOT signed in" {
+  # run 22: no password box, title 'Wine Diary', but the page offered 'Sign in' -> the old check said signed in
+  run node --input-type=module -e "
+    import { signedInFromPage } from '${BATS_TEST_DIRNAME}/../../platform/scripts/aws-wine-diary-browser-signin.mjs';
+    process.exit(signedInFromPage({ hasPassword: false, title: 'Wine Diary', controls: ['⋯', 'Sign in'] }) ? 0 : 1);"
+  [ "$status" -ne 0 ] || { echo "the Sign in screen read as signed in (the run 22 false pass)"; return 1; }
+}
