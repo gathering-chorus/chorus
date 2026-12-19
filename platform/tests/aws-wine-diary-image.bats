@@ -334,3 +334,14 @@ ssm:install headless browser (sign-in check)"
   k2="$(WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" hash)"
   [ -n "$k1" ] && [ "$k1" = "$k2" ] || { echo "the key moved with the live checkout: $k1 vs $k2"; return 1; }
 }
+
+@test "#5123 R3 (run 20): a BAKE never installs the idle stop — a 30+ min compile reads as idle and the timer shut the box mid-step" {
+  # run 20, 12-19: the bake box was up ~33 min compiling with no diary request; once step 8 installed the
+  # timer, its first tick read idle >= 30 and shut the box, killing the browser step (exit 129). A bake
+  # must not install it. NEGATIVE PROOF: drop the is_bake guard and the bake's call log gains the step.
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=miss \
+    WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=bake bash "$BOXDEPLOY" i-testbox
+  [ "$status" -eq 0 ] || { echo "bake failed: $output"; return 1; }
+  ! grep -q "ssm:install idle stop" "$CALLS" || { echo "a BAKE installed the idle stop (it will shut the box mid-build)"; return 1; }
+  grep -q "ssm:install headless browser" "$CALLS" || { echo "vacuous: the bake never reached its last step"; return 1; }
+}

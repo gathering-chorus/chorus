@@ -172,16 +172,23 @@ is_bake || ssm_run "start CSS :13611 + wait ready" 'sudo rm -rf /opt/wine-diary/
 cfg_b64=$(printf 'export const ISSUER = "http://127.0.0.1:13611/";\n' | base64 | tr -d '\n')
 ssm_run "point web/dist/config.js at the box issuer :13611" "printf '%s' '$cfg_b64' | base64 -d | sudo tee /opt/wine-diary/web/dist/config.js >/dev/null && echo config-pointed" || exit 1
 
-# 8. #5123 R3 — the box stops itself: 30 min with no diary request, or 4 h up, whichever first. Every
-#    mode (the bake carries it). Its stop is a `shutdown` inside the box, which main.tf makes a STOP.
+# 8. #5123 R3 — the box stops itself: 30 min with no diary request, or 4 h up, whichever first. START
+#    mode only (see below). Its stop is a `shutdown` inside the box, which main.tf makes a STOP.
 idle_b64=$(base64 < "$(dirname "$0")/aws-wine-diary-idle-stop.sh" | tr -d '\n')
-ssm_run "install idle stop (30 min idle, 4 h cap)" "printf '%s' '$idle_b64' | base64 -d | sudo tee /opt/wine-diary/idle-stop.sh >/dev/null && sudo bash /opt/wine-diary/idle-stop.sh install && systemctl is-enabled wine-diary-idle-stop.timer" || exit 1
+# NOT in bake mode (run 20, 12-19): the bake box is up 30+ min compiling with no diary request, so the
+# timer read it as idle and shut it down mid-step (the browser install died with exit 129, SIGHUP).
+# The image doesn't need it: every full-mode START installs it here before anyone uses the box.
+if is_bake; then
+  note "bake mode: skipping idle stop (a 30+ min compile reads as idle; it installs on START)"
+else
+  ssm_run "install idle stop (30 min idle, 4 h cap)" "printf '%s' '$idle_b64' | base64 -d | sudo tee /opt/wine-diary/idle-stop.sh >/dev/null && sudo bash /opt/wine-diary/idle-stop.sh install && systemctl is-enabled wine-diary-idle-stop.timer" || exit 1
+fi
 
 # 9. #5123 R8 — a headless browser ON the box, so the browser sign-in check signs in as aws-probe with
 #    the password the box itself generated: it never leaves the box (Silas 17:59). Every mode (the bake
 #    carries it). Same playwright line the repo pins. The system libraries are the AL2023 (dnf) names of
 #    what Chromium loads; playwright's own install-deps knows only apt (run 19: libatspi missing).
-ssm_run "install headless browser (sign-in check)" 'set -e; command -v node >/dev/null || sudo dnf -y install nodejs20 >/dev/null 2>&1; sudo dnf -y install nss atk at-spi2-atk at-spi2-core cups-libs libdrm libxkbcommon libXcomposite libXdamage libXrandr libXfixes libXext libX11 libxcb mesa-libgbm pango cairo alsa-lib >/dev/null 2>&1; sudo mkdir -p /opt/wine-diary/browser; cd /opt/wine-diary/browser; sudo npm install --no-save playwright-core@1.60 playwright@1.60 >/dev/null 2>&1; sudo PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright npx playwright install chromium >/dev/null 2>&1; ls /opt/wine-diary/browser/ms-playwright | grep -q chromium && echo browser-installed' 240 || exit 1
+ssm_run "install headless browser (sign-in check)" 'set -e; command -v node >/dev/null || sudo dnf -y install nodejs20 >/dev/null 2>&1; sudo dnf -y install nss atk at-spi2-atk at-spi2-core cups-libs libdrm libxkbcommon libXcomposite libXdamage libXrandr libXfixes libXext libX11 libxcb mesa-libgbm pango cairo alsa-lib >/tmp/pw-dnf.log 2>&1 || { tail -20 /tmp/pw-dnf.log >&2; exit 1; }; sudo mkdir -p /opt/wine-diary/browser; cd /opt/wine-diary/browser; sudo npm install --no-save playwright-core@1.60 playwright@1.60 >/tmp/pw-npm.log 2>&1 || { tail -20 /tmp/pw-npm.log >&2; exit 1; }; sudo PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright npx playwright install chromium >/tmp/pw-install.log 2>&1 || { tail -20 /tmp/pw-install.log >&2; exit 1; }; ls /opt/wine-diary/browser/ms-playwright | grep -q chromium && echo browser-installed' 240 || exit 1
 
 # NOTE(BQ note 1): people::load_at_start seeds the public chorusconsulting.ai WebIDs. aws-probe (used by
 # prove-live + walk) is seeded box-only with its own Read grant, so it does not depend on the people data.
