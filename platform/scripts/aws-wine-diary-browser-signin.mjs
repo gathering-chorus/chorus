@@ -28,6 +28,13 @@ async function main() {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
+    // run 21 (12-19): signed in, 0 bottles, no error text, so the page is blank for a reason the facts
+    // did not show. Record what the browser saw: console errors, failed requests (path + status, never
+    // a query string or a header), and the visible text, so one run names the cause.
+    const diag = { console: [], failed: [] };
+    page.on('console', (m) => { if (m.type() === 'error' && diag.console.length < 10) diag.console.push(m.text().replace(/\?[^\s"']*/g, '?…').slice(0, 200)); });
+    page.on('requestfailed', (r) => { if (diag.failed.length < 10) diag.failed.push(`${r.method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText || 'failed'}`); });
+    page.on('response', (r) => { if (r.status() >= 400 && diag.failed.length < 10) diag.failed.push(`${r.request().method()} ${new URL(r.url()).pathname} ${r.status()}`); });
     await page.goto(base, { waitUntil: 'networkidle', timeout: 60000 });
     // the sign-in form at the identity provider (Solid community server): email + password
     if (await page.locator('input[type=password]').count()) {
@@ -47,10 +54,11 @@ async function main() {
         imagesTotal: imgs.length,
         imagesLoaded: imgs.filter((i) => i.complete && i.naturalWidth > 0).length,
         errorText: document.querySelector('.error, [role=alert]')?.textContent?.trim() || '',
+        pageText: (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300),
       };
     });
     const v = signedInVerdict(facts);
-    console.log(JSON.stringify({ ...v, facts: { ...facts, url: facts.url.split('?')[0] } }));
+    console.log(JSON.stringify({ ...v, facts: { ...facts, url: facts.url.split('?')[0] }, diag }));
     process.exit(v.ok ? 0 : 1);
   } finally { await browser.close(); }
 }
