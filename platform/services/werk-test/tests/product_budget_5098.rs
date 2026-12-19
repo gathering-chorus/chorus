@@ -20,7 +20,7 @@ fn the_product_s_own_row_is_its_budget_5098() {
 fn negative_proof_a_slow_suite_over_its_product_budget_warns_and_the_run_passes_5098() {
     let slow = "#!/usr/bin/env bash\nsleep 2\necho 'ok   slow but right'\nexit 0\n";
     let budgets = "test\t1650\t600\ntest:wine-diary\t1650\t1\n";
-    let (code, out, _) = run_werk_test_with("budget-slow", "94527", slow, true, &["designing/tests/test-shapes.sh"], false, Some(budgets));
+    let (code, out, _) = run_werk_test_with("budget-slow", "94527", slow, true, &["designing/tests/test-shapes.sh"], false, Some(budgets), "designing/ontology/tastings.ttl");
     assert!(out.contains("budget-over") && out.contains("1s target"), "{out}");
     assert_eq!(code, 0, "slow warns, never fails: {out}");
     // the same suite inside a generous budget gives no warning: the warning is the budget's

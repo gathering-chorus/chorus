@@ -77,12 +77,12 @@ pub fn registry(dir: &Path, registered: &[&str]) -> (std::process::Child, String
 /// events are read back here. `labelled`: the card carries repo:wine-diary. `registered`: the
 /// suites the registry knows. `manifest`: the repo still carries a werk-test.suites.
 /// Returns (exit, output, events).
-pub fn run_werk_test(tag: &str, card: &str, suite: &str, labelled: bool, registered: &[&str], manifest: bool) -> (i32, String, String) {
-    run_werk_test_with(tag, card, suite, labelled, registered, manifest, None)
+pub fn run_werk_test(tag: &str, card: &str, suite: &str, labelled: bool, registered: &[&str], manifest: bool, card_change: &str) -> (i32, String, String) {
+    run_werk_test_with(tag, card, suite, labelled, registered, manifest, None, card_change)
 }
 
 /// The same, with `budgets` as CHORUS_HOME's platform/config/werk-phase-budgets.tsv (#5098 AC4).
-pub fn run_werk_test_with(tag: &str, card: &str, suite: &str, labelled: bool, registered: &[&str], manifest: bool, budgets: Option<&str>) -> (i32, String, String) {
+pub fn run_werk_test_with(tag: &str, card: &str, suite: &str, labelled: bool, registered: &[&str], manifest: bool, budgets: Option<&str>, card_change: &str) -> (i32, String, String) {
     let t = tmp(tag);
     let home = t.join("chorus");
     let mut home_files = vec![("platform/scripts/chorus-log", LOG_STUB)];
