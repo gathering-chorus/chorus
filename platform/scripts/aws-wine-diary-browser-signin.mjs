@@ -36,6 +36,11 @@ async function main() {
     page.on('requestfailed', (r) => { if (diag.failed.length < 10) diag.failed.push(`${r.method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText || 'failed'}`); });
     page.on('response', (r) => { if (r.status() >= 400 && diag.failed.length < 10) diag.failed.push(`${r.request().method()} ${new URL(r.url()).pathname} ${r.status()}`); });
     await page.goto(base, { waitUntil: 'networkidle', timeout: 60000 });
+    // run 22 (12-19): the diary opens on its own "Sign in" button; the identity provider's form comes
+    // only after it is pressed. Press it first, or the check never signs in at all.
+    const start = page.getByRole('button', { name: /^sign in$/i });
+    if (await start.count()) await Promise.all([page.waitForLoadState('networkidle'), start.first().click()]);
+    await page.waitForLoadState('networkidle');
     // the sign-in form at the identity provider (Solid community server): email + password
     if (await page.locator('input[type=password]').count()) {
       await page.fill('input[name=email], input[type=email]', `${member}@wine-diary.test`).catch(() => {});
@@ -49,7 +54,9 @@ async function main() {
       const imgs = [...document.querySelectorAll('img')].filter((i) => i.closest('[data-bottle], .bottle, li'));
       return {
         url: location.href,
-        signedIn: !document.querySelector('input[type=password]') && !/sign in/i.test(document.title),
+        // run 22: no password box was read as signed in while the page still offered "Sign in"
+        signedIn: !document.querySelector('input[type=password]') && !/sign in/i.test(document.title)
+          && ![...document.querySelectorAll('button, a')].some((b) => /^\s*sign in\s*$/i.test(b.textContent || '')),
         bottleCount: document.querySelectorAll('[data-bottle], .bottle').length,
         imagesTotal: imgs.length,
         imagesLoaded: imgs.filter((i) => i.complete && i.naturalWidth > 0).length,
