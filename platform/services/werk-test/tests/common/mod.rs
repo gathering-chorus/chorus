@@ -98,7 +98,11 @@ pub fn run_werk_test_with(tag: &str, card: &str, suite: &str, labelled: bool, re
         // #5098 AC2 — the leftover list names a red suite the registry does not: it must not run
         card_files.push(("werk-test.suites", "designing/tests/check-legacy.sh\n"));
     }
-    repo(&werk, &[("designing/tests/test-shapes.sh", suite), ("designing/ontology/tastings.ttl", ""),
+    // #5098 AC8 — the suite names the ontology it validates, so a card's tastings.ttl change maps to
+    // it (exercisers_of: a test that names a data file exercises it). This gives the fixture's data
+    // change its real exerciser; it does NOT weaken the refusal — a change no suite names still refuses.
+    let shapes_body = format!("{suite}\n# @covers designing/ontology/tastings.ttl\n");
+    repo(&werk, &[("designing/tests/test-shapes.sh", shapes_body.as_str()), ("designing/ontology/tastings.ttl", ""),
         ("designing/tests/check-legacy.sh", "#!/usr/bin/env bash\necho 'FAIL the retired list was read'\nexit 1\n")], &card_files);
     let label = if labelled { r#", "repo:wine-diary""# } else { "" };
     std::fs::write(t.join("cards"), format!("#!/bin/sh\necho '{{\"domains\": [\"domain:chorus\"{label}]}}'\n")).unwrap();
