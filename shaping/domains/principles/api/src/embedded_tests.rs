@@ -678,6 +678,10 @@ fn base_2_openapi_and_discovery_name_the_configured_base() {
         "a served openapi path is not under the configured base: {:?}", paths.keys().collect::<Vec<_>>());
     assert!(!paths.keys().any(|k| k.starts_with(&format!("/{}/", crate::model::PRODUCT))),
         "a served openapi path still names the hardcoded base");
+    // #5076 — rebase_doc rewrites only the paths keys; prove that is complete — NO string anywhere in the
+    // served document is /PRODUCT/-rooted under the configured base (a route value left elsewhere would leak).
+    assert!(!doc.to_string().contains(&format!("/{}/", crate::model::PRODUCT)),
+        "a /PRODUCT/-rooted string survived in the served document under the configured base: {doc}");
     // discovery: each collection AND its openapi link name the configured base
     let (code, disc) = crate::route(&ctx_aws, "GET", "/", None, "");
     assert_eq!(code, 200, "{disc}");

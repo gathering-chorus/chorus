@@ -431,6 +431,9 @@ fn rebase_seg(s: &str, product: &str) -> String {
 /// product == PRODUCT (Library, or an unset base) this is a no-op — byte-identical output. A served
 /// document whose paths still named PRODUCT's base under another base is the drift #5123's probe catches.
 fn rebase_doc(mut v: Value, product: &str) -> Value {
+    // at the default base (product == PRODUCT: Library, or an unset base) the rebase is a no-op, so
+    // return the document untouched rather than clone its paths on every openapi.json read.
+    if product == PRODUCT { return v; }
     if let Some(paths) = v.get("paths").and_then(Value::as_object).cloned() {
         let rebased: serde_json::Map<String, Value> =
             paths.into_iter().map(|(k, x)| (rebase_seg(&k, product), x)).collect();
