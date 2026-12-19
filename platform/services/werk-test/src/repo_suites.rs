@@ -60,3 +60,73 @@ pub fn not_suites(registered: &[String], tracked: &[String]) -> Vec<String> {
     out.dedup();
     out
 }
+
+/// #5098 AC8 — the whole product-CARD scope decision, PER CHANGED FILE, pure so the AC8 check tests
+/// the step_scope wiring itself (which rows reach the selector, the empty-diff path, the
+/// registry-unavailable path, the per-file mapping) — not a helper in isolation (the #4895 gap).
+/// The nightly does not use this (it runs every suite via all_scope); this is a card-only decision:
+/// - no diff → every registered suite (nothing selects a subset);
+/// - the product's registry rows unavailable (`rows_available` false: a failed or empty read,
+///   `domain_select` returning None) → REFUSE, never widen — a card that cannot scope does not run
+///   the whole repo (#4169);
+/// - otherwise each non-scope-irrelevant changed file must map to at least one registered suite that
+///   will RUN, else the card refuses by name (#4169 / #3734 — never pass having run nothing, never
+///   widen, and — unlike a whole-plan check — never let one unmapped file ride on another's suite).
+///   A file maps to: ITSELF, if it is a registered .sh suite in the diff (a changed suite runs); the
+///   registered suites that EXERCISE it (`exercisers` ∩ suites — a served route a suite calls); or
+///   the suites that run cargo (`cargo_suites`), if it is a Rust file (.rs) with no other mapping — a
+///   product's Rust #[test], changed, runs through the .sh suite that runs `cargo test`.
+pub fn target_scope(
+    suites: &[String],
+    changed: &[String],
+    exercisers: &std::collections::BTreeMap<String, Vec<String>>,
+    cargo_suites: &[String],
+    irrelevant: &dyn Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
+    if changed.is_empty() {
+        let mut s = suites.to_vec();
+        s.sort();
+        s.dedup();
+        return Ok(s);
+    }
+    // No registry-unavailable branch: the caller runs target_suites (the same registry read) first
+    // and refuses if the registry is unreadable, so a reached target_scope always has rows. A rare
+    // transient (rows fetched empty here but not there) degrades safely below — each changed file
+    // with no exerciser is an orphan and refuses; it never widens to the whole repo.
+    let suite_set: std::collections::HashSet<&str> = suites.iter().map(String::as_str).collect();
+    let mut plan: Vec<String> = Vec::new();
+    let mut orphans: Vec<&str> = Vec::new();
+    for f in changed {
+        let mut mapped: Vec<String> = Vec::new();
+        if is_suite(f) && suite_set.contains(f.as_str()) {
+            mapped.push(f.clone());
+        } else {
+            if let Some(ts) = exercisers.get(f.as_str()) {
+                mapped.extend(ts.iter().filter(|t| suite_set.contains(t.as_str())).cloned());
+            }
+            if mapped.is_empty() && f.ends_with(".rs") {
+                mapped.extend(cargo_suites.iter().filter(|s| suite_set.contains(s.as_str())).cloned());
+            }
+        }
+        // scope-irrelevant is checked AFTER mapping: a suite that exercises the file still runs it
+        // (a SHACL suite covers an ontology .ttl even though a .ttl alone is "irrelevant"). Only a
+        // file that maps to NOTHING is either skipped (irrelevant: nothing to run) or an orphan
+        // (relevant but unmapped → refuse). Checking irrelevant first dropped exercised data files.
+        if !mapped.is_empty() {
+            plan.extend(mapped);
+        } else if !irrelevant(f) {
+            orphans.push(f.as_str());
+        }
+    }
+    orphans.sort();
+    orphans.dedup();
+    if !orphans.is_empty() {
+        return Err(format!(
+            "scope-empty: the diff changed {} but it maps to no suite to run — a card never passes having run nothing (#4169); register a suite that covers it (chorus-crawl --target) and re-run",
+            orphans.join(", ")
+        ));
+    }
+    plan.sort();
+    plan.dedup();
+    Ok(plan)
+}

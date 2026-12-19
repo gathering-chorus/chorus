@@ -77,12 +77,12 @@ pub fn registry(dir: &Path, registered: &[&str]) -> (std::process::Child, String
 /// events are read back here. `labelled`: the card carries repo:wine-diary. `registered`: the
 /// suites the registry knows. `manifest`: the repo still carries a werk-test.suites.
 /// Returns (exit, output, events).
-pub fn run_werk_test(tag: &str, card: &str, suite: &str, labelled: bool, registered: &[&str], manifest: bool) -> (i32, String, String) {
-    run_werk_test_with(tag, card, suite, labelled, registered, manifest, None)
+pub fn run_werk_test(tag: &str, card: &str, suite: &str, labelled: bool, registered: &[&str], manifest: bool, card_change: &str) -> (i32, String, String) {
+    run_werk_test_with(tag, card, suite, labelled, registered, manifest, None, card_change)
 }
 
 /// The same, with `budgets` as CHORUS_HOME's platform/config/werk-phase-budgets.tsv (#5098 AC4).
-pub fn run_werk_test_with(tag: &str, card: &str, suite: &str, labelled: bool, registered: &[&str], manifest: bool, budgets: Option<&str>) -> (i32, String, String) {
+pub fn run_werk_test_with(tag: &str, card: &str, suite: &str, labelled: bool, registered: &[&str], manifest: bool, budgets: Option<&str>, card_change: &str) -> (i32, String, String) {
     let t = tmp(tag);
     let home = t.join("chorus");
     let mut home_files = vec![("platform/scripts/chorus-log", LOG_STUB)];
@@ -93,13 +93,32 @@ pub fn run_werk_test_with(tag: &str, card: &str, suite: &str, labelled: bool, re
     Command::new("chmod").arg("+x").arg(home.join("platform/scripts/chorus-log")).status().unwrap();
     let base = t.join("werks");
     let werk = base.join(format!("silas-{card}"));
-    let mut card_files = vec![("designing/ontology/tastings.ttl", "# changed\n")];
+    // #5098 AC8 — the card changes `card_change`, and the scope runs only what that change maps to.
+    // The suite names the ontology it validates (shapes_body's @covers), so a data change the suite
+    // covers maps to it (exercisers_of). `card_change` is the suite itself (a changed test runs), a
+    // data file the suite covers (maps to the suite), or — for the unregistered / no-label negatives
+    // — a file that selects no suite so the refusal path is reached. It does NOT weaken the refusal.
+    let shapes_body = format!("{suite}\n# @covers designing/ontology/tastings.ttl\n");
+    let changes_suite = card_change == "designing/tests/test-shapes.sh";
+    // The retired manifest and tastings.ttl live in BASE: AC2 reports the manifest, and the registry
+    // names tastings.ttl, by EXISTENCE, not by a diff (#5098 AC2). base carries the real suite unless
+    // the card itself changes it, in which case base is a stub the card replaces.
+    let base_suite: String = if changes_suite {
+        "#!/usr/bin/env bash\n# base stub, replaced by the card\nexit 0\n".to_string()
+    } else {
+        shapes_body.clone()
+    };
+    let mut base_files = vec![
+        ("designing/tests/test-shapes.sh", base_suite.as_str()),
+        ("designing/ontology/tastings.ttl", ""),
+        ("designing/tests/check-legacy.sh", "#!/usr/bin/env bash\necho 'FAIL the retired list was read'\nexit 1\n"),
+    ];
     if manifest {
-        // #5098 AC2 — the leftover list names a red suite the registry does not: it must not run
-        card_files.push(("werk-test.suites", "designing/tests/check-legacy.sh\n"));
+        base_files.push(("werk-test.suites", "designing/tests/check-legacy.sh\n"));
     }
-    repo(&werk, &[("designing/tests/test-shapes.sh", suite), ("designing/ontology/tastings.ttl", ""),
-        ("designing/tests/check-legacy.sh", "#!/usr/bin/env bash\necho 'FAIL the retired list was read'\nexit 1\n")], &card_files);
+    let card_body: String = if changes_suite { shapes_body.clone() } else { "# changed\n".to_string() };
+    let card_files = vec![(card_change, card_body.as_str())];
+    repo(&werk, &base_files, &card_files);
     let label = if labelled { r#", "repo:wine-diary""# } else { "" };
     std::fs::write(t.join("cards"), format!("#!/bin/sh\necho '{{\"domains\": [\"domain:chorus\"{label}]}}'\n")).unwrap();
     let (mut server, door) = registry(&t.join("registry"), registered);

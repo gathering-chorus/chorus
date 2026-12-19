@@ -444,7 +444,61 @@ fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
                 Ok((suites, others)) => {
                     // Wren 17:21 — a registered test that is not a suite is named, never dropped
                     for o in &others { println!("scope(registry):   not a suite: {o}"); }
-                    return plan_target(ctx, &repo, &suites);
+                    // #5098 AC8 — a CARD run runs only the registered suites that EXERCISE the diff,
+                    // by the one rule domain_select uses — fed the PRODUCT's own Test rows
+                    // (fetch_product_rows_tsv), never Chorus's. target_scope is the whole decision:
+                    // empty diff → every suite; the product's registry rows unavailable → REFUSE
+                    // (never widen, #4169); else the exercising suites, refusing an unexercised
+                    // change. The nightly keeps every suite (all_scope, not this arm).
+                    // #5098 AC8 — the product's registry rows are a SECOND read, separate from the
+                    // suite list above (wren 13:15): if that read FAILS the card cannot scope and
+                    // REFUSES by name — it never widens to the whole repo (#4169). An explicit match
+                    // (no is_some() boolean) so the refusal cannot be mutated away. On an empty diff
+                    // there is no second read; target_scope returns every suite. parse_rows_and_names
+                    // (not rows_of_tsv): the Target path must not set the process-wide PRIOR_RESULTS.
+                    let dsel: Option<werk_test::DomainSelection> = if changed.is_empty() {
+                        None
+                    } else {
+                        match fetch_product_rows_tsv(&repo) {
+                            None => {
+                                eprintln!("scope(diff): REFUSED — scope-unavailable: could not read {}'s registry test rows (a read separate from the suite list); a card never runs the whole repo (#4169); re-run, or fix the registry", repo);
+                                emit_spine("test.scope.refused", role, card, trace, &[("reason", "scope-unavailable"), ("repo", &repo)]);
+                                std::process::exit(2);
+                            }
+                            Some(tsv) => {
+                                let (rows, _n, _e) = parse_rows_and_names(&tsv);
+                                domain_select(werk, changed, &rows)
+                            }
+                        }
+                    };
+                    // #5098 AC8 — per-file mapping: a changed file maps to the suites that exercise
+                    // it, a changed .sh suite to itself, a changed Rust file to the suite(s) that run
+                    // cargo. Each non-irrelevant changed file must map to a runnable suite or refuse.
+                    let empty_exr: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+                    let exercisers = dsel.as_ref().map(|d| &d.exercisers).unwrap_or(&empty_exr);
+                    let cargo_suites: Vec<String> = suites.iter()
+                        .filter(|s| std::fs::read_to_string(format!("{}/{}", werk, s))
+                            .map(|t| t.contains("cargo test") || t.contains("cargo nextest"))
+                            .unwrap_or(false))
+                        .cloned()
+                        .collect();
+                    match repo_suites::target_scope(&suites, changed, exercisers, &cargo_suites, &|f| werk_test::scope_irrelevant(f)) {
+                        Ok(scoped) => {
+                            println!("scope(diff): {} of {} registered suite(s){} (#5098 AC8)",
+                                scoped.len(), suites.len(),
+                                if changed.is_empty() { " — no diff, every suite" } else { " exercise the diff" });
+                            emit_spine("test.scoped", role, card, trace,
+                                &[("changed", &changed.len().to_string()), ("scoped", &scoped.len().to_string()), ("of", &suites.len().to_string())]);
+                            return plan_target(ctx, &repo, &scoped);
+                        }
+                        Err(why) => {
+                            eprintln!("scope(diff): REFUSED — {why}");
+                            eprintln!("  Nothing ran. A product card never runs the whole repo (#4169); the nightly does.");
+                            emit_spine("test.scope.refused", role, card, trace,
+                                &[("reason", "product-scope"), ("repo", &repo), ("detail", &why)]);
+                            std::process::exit(2);
+                        }
+                    }
                 }
                 Err(why) => refuse(&why),
             }
@@ -3997,37 +4051,52 @@ fn fetch_rows_tsv() -> Option<String> {
     // ui/perf/security), so the jq splits testType into them. A row the
     // crawler has not rewritten yet still carries the retired pair; it is
     // read as-is until the crawler's next pass migrates it.
+    // #5090 AC4 — Chorus's own Test rows only (chorus_test_rows); fetch_product_rows_tsv below keeps
+    // a product's rows instead, through the identical TSV projection (rows_tsv_from_body).
+    rows_tsv_from_body(&fetch_chorus_tests_body(&endpoint)?)
+}
+
+/// #5098 AC8 — the registry's jq→TSV projection applied to an already-fetched `{"data":[…]}` body,
+/// so a product's rows reach the selector in the identical shape Chorus's do (ONE projection, not
+/// two). None when jq fails.
+fn rows_tsv_from_body(body: &[u8]) -> Option<String> {
+    // #3634 — no shell interpolation: jq is argv-exec'd. The filter emits one TSV row PER covers
+    // value (a multi-valued covers fans out, never dropped). #4162 — testType splits into the layer
+    // and concern columns the lanes select on.
     let jq_filter = r#".data[] | .filePath as $f | (.testType // "") as $tt | (if ($tt | IN("ui","perf","security")) then "" elif $tt != "" then $tt else (.pyramidLayer // "") end) as $l | .testName as $n | .name as $e | .hermeticity as $h | (if ($tt | IN("ui","perf","security")) then $tt elif $tt != "" then "" else (.testConcern // "") end) as $tc | (.covers | if type=="array" then .[] else . end) as $c | [$f,$c,($l // ""),($n // ""),($e // ""),($h // ""),($tc // ""),(.result // ""),(.testNeeds // "")] | @tsv"#;
-    // #4419 — read the registry a page at a time. One 10,000-row read took
-    // 12.8 s (measured 10-02: 1,000 rows 1.5 s, linear) against this 10 s cap,
-    // so a run sometimes got 0 rows and "0 tests" read as an answer. Pages of
-    // 1,000 each fit the cap; the links.next cursor walks them.
-    // #5090 AC4 — Chorus's own Test rows only: a product's untagged test sits in domain
-    // `tests` and would otherwise widen a Chorus card's plan to the product's paths
-    let body = match fetch_chorus_tests_body(&endpoint) {
-        Some(b) => b,
-        None => return None,
-    };
-    let mut jq = match Command::new("jq")
+    let mut jq = Command::new("jq")
         .args(["-r", jq_filter])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
+        .ok()?;
     {
-        Ok(c) => c,
-        Err(_) => return None,
-    };
-    if let Some(mut stdin) = jq.stdin.take() {
         use std::io::Write;
-        if stdin.write_all(&body).is_err() {
-            return None;
-        }
+        jq.stdin.take()?.write_all(body).ok()?;
     }
-    let out = match jq.wait_with_output() {
-        Ok(o) if o.status.success() => o.stdout,
-        _ => return None,
-    };
-    Some(String::from_utf8_lossy(&out).into_owned())
+    let out = jq.wait_with_output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// #5098 AC8 — a PRODUCT repo's own Test rows as TSV (never Chorus's). The selector must see the
+/// product's suites to scope a product card's diff; feeding it fetch_rows_tsv (Chorus-only) left
+/// every product suite invisible, so no product diff could ever be scoped (gate-code, round
+/// b5e5ad3f). Mirrors fetch_rows_tsv but keeps `repo`'s rows (repo_test_rows) where that keeps
+/// Chorus's (chorus_test_rows).
+fn fetch_product_rows_tsv(repo: &str) -> Option<String> {
+    let endpoint = std::env::var("OWL_API_TESTS")
+        .unwrap_or_else(|_| "http://localhost:3360/tests?limit=10000".to_string());
+    rows_tsv_from_body(&fetch_product_tests_body(&endpoint, repo)?)
+}
+
+/// #5098 AC8 — `repo`'s Test rows as one `{"data":[…]}` body (the product mirror of
+/// fetch_chorus_tests_body). None when any read fails: a reader that cannot tell a product's tests
+/// does not guess.
+fn fetch_product_tests_body(endpoint: &str, repo: &str) -> Option<Vec<u8>> {
+    let rows = fetch_all_rows(endpoint)?;
+    let index = foreign_file_index(endpoint)?;
+    let kept = werk_test::run_record::repo_test_rows(rows, &index, repo);
+    Some(format!("{{\"data\":[{}]}}", kept.join(",")).into_bytes())
 }
 
 /// #4540 — rows, names and entities from the registry TSV; no TSV = the fallback plan.
