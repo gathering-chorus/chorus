@@ -93,17 +93,24 @@ pub fn run_werk_test_with(tag: &str, card: &str, suite: &str, labelled: bool, re
     Command::new("chmod").arg("+x").arg(home.join("platform/scripts/chorus-log")).status().unwrap();
     let base = t.join("werks");
     let werk = base.join(format!("silas-{card}"));
-    let mut card_files = vec![("designing/ontology/tastings.ttl", "# changed\n")];
-    if manifest {
-        // #5098 AC2 — the leftover list names a red suite the registry does not: it must not run
-        card_files.push(("werk-test.suites", "designing/tests/check-legacy.sh\n"));
-    }
+    let card_files = vec![("designing/ontology/tastings.ttl", "# changed\n")];
     // #5098 AC8 — the suite names the ontology it validates, so a card's tastings.ttl change maps to
     // it (exercisers_of: a test that names a data file exercises it). This gives the fixture's data
     // change its real exerciser; it does NOT weaken the refusal — a change no suite names still refuses.
     let shapes_body = format!("{suite}\n# @covers designing/ontology/tastings.ttl\n");
-    repo(&werk, &[("designing/tests/test-shapes.sh", shapes_body.as_str()), ("designing/ontology/tastings.ttl", ""),
-        ("designing/tests/check-legacy.sh", "#!/usr/bin/env bash\necho 'FAIL the retired list was read'\nexit 1\n")], &card_files);
+    // #5098 AC8 — the retired manifest lives in BASE, not the card diff: AC2 reports it (reported-
+    // not-read) because the file EXISTS, not because it changed. In the card diff it was an unmapped
+    // change the scope refused (#4169) before AC2 could report it. A card that truly CHANGES
+    // werk-test.suites still refuses like any unmapped change; the fixture is not asserting that.
+    let mut base_files = vec![
+        ("designing/tests/test-shapes.sh", shapes_body.as_str()),
+        ("designing/ontology/tastings.ttl", ""),
+        ("designing/tests/check-legacy.sh", "#!/usr/bin/env bash\necho 'FAIL the retired list was read'\nexit 1\n"),
+    ];
+    if manifest {
+        base_files.push(("werk-test.suites", "designing/tests/check-legacy.sh\n"));
+    }
+    repo(&werk, &base_files, &card_files);
     let label = if labelled { r#", "repo:wine-diary""# } else { "" };
     std::fs::write(t.join("cards"), format!("#!/bin/sh\necho '{{\"domains\": [\"domain:chorus\"{label}]}}'\n")).unwrap();
     let (mut server, door) = registry(&t.join("registry"), registered);
