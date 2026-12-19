@@ -63,16 +63,22 @@ fn run(tag: &str, revert: bool) -> String {
         .arg("--verifier").arg(repo().join("platform/services/chorus-oidc")).output().unwrap();
     assert!(gen.status.success(), "generate: {}", String::from_utf8_lossy(&gen.stderr));
     if revert {
-        // a generated router that still keys on the hardcoded PRODUCT — base_1/base_2 must catch it.
-        // Each replacement must hit exactly once, so a moved line fails here, never a silent no-op.
-        let patch = |rel: &str, from: &str, to: &str| {
+        // a generated router that still keys on the hardcoded PRODUCT at ALL FIVE base-aware sites —
+        // base_1 (bytes) and base_2 (openapi match + both discovery links + the served-document rebase)
+        // must each catch it. Each replacement must hit its expected count, so a moved line fails here,
+        // never a silent no-op.
+        let patch = |rel: &str, from: &str, to: &str, n: usize| {
             let p = out.join(rel);
             let s = std::fs::read_to_string(&p).unwrap();
-            assert_eq!(s.matches(from).count(), 1, "{rel}: expected exactly one {from:?}");
+            assert_eq!(s.matches(from).count(), n, "{rel}: expected {n}x {from:?}");
             std::fs::write(&p, s.replace(from, to)).unwrap();
         };
-        patch("src/bytes.rs", "parts[0] != base_segment", "parts[0] != PRODUCT");
-        patch("src/main.rs", "rebase_seg(&model::route_of(c), product) == base", "model::route_of(c) == base");
+        // 1: bytes::find keys on PRODUCT again (base_1)
+        patch("src/bytes.rs", "parts[0] != base_segment", "parts[0] != PRODUCT", 1);
+        // 2,3,4: the three route_of rebases (openapi match + discovery collection + discovery openapi link)
+        patch("src/main.rs", "rebase_seg(&model::route_of(c), product)", "model::route_of(c)", 3);
+        // 5: the served OpenAPI document is no longer rebased (base_2's served-doc paths site)
+        patch("src/main.rs", "rebase_doc(v, product)", "v", 1);
     }
     let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("target")).join("gen-check");
     let o = Command::new(env!("CARGO")).args(["test", "--offline", "--manifest-path"]).arg(out.join("Cargo.toml"))
