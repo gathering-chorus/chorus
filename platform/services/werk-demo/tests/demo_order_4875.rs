@@ -76,8 +76,8 @@ fn the_wine_diary_owner_vouch_accepts_lan_link_and_refuses_localhost_5070() {
         werk_demo::vouch_missing(&w, 5067, "r1", "p1", "silas")
     };
 
-    assert!(with_url("http://192.168.86.36:3511/v1/wine-diary-tastings/tastings").is_empty(), "LAN API link must be accepted");
-    assert!(with_url("http://192.168.86.36:3521/").is_empty(), "LAN page link must be accepted");
+    assert!(with_url("http://10.0.0.36:3511/v1/wine-diary-tastings/tastings").is_empty(), "LAN API link must be accepted");
+    assert!(with_url("http://10.0.0.36:3521/").is_empty(), "LAN page link must be accepted");
     // NEGATIVE PROOF: localhost and 127.0.0.1 are refused
     let local = with_url("http://localhost:3511/v1/wine-diary-tastings/tastings");
     assert!(local.iter().any(|m| m.contains("not reachable from Jeff's phone")), "localhost must be refused: {local:?}");

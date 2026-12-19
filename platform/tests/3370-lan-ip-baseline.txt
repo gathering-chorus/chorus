@@ -63,11 +63,3 @@ designing/data/machine-instances.ttl:2
 # #4745 (2026-10-26) — the signer's DIAL address is the Bedroom relay on the home
 # network (it names the public relay in the handshake, #4737); config, not code.
 platform/services/chorus-jeff-signer/com.chorus.jeff-signer.plist:1
-# #5076 (2026-12-19) — two LAN addresses UNDER TEST, baselined citing the cards that added them
-# (both are test fixtures, like the #4111 CORS fixtures above — nothing calls these addresses):
-#   demo_order_4875.rs (#5070 borg-queen 12-05): asserts a LAN API/page link is accepted (the
-#     192.168.86.36 in the assert is the address being tested, not a pin anything dials).
-#   reqlog.rs (#4085 kade 12-12): a client_ip test under #[cfg(test)] parses a 192.168.86.20
-#     SocketAddr to prove X-Forwarded-For handling; test code, never shipped in release.
-platform/services/werk-demo/tests/demo_order_4875.rs:2
-designing/services/athena-gen/templates/reqlog.rs:2
