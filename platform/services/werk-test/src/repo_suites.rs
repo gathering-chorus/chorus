@@ -96,3 +96,36 @@ pub fn plan_from_dsel(
     out.dedup();
     Ok(out)
 }
+
+/// #5098 AC8 — the whole product-CARD scope decision, pure so the AC8 check tests the step_scope
+/// wiring itself (which rows reach the selector, the empty-diff path, the registry-unavailable
+/// path), not only `plan_from_dsel` in isolation (the #4895 gap: a unit test of the helper cannot
+/// see a bug in the calling code). The nightly does not use this — it runs every suite via
+/// all_scope — so this is a card-only decision:
+/// - no diff (`changed_empty`) → every registered suite (nothing selects a subset);
+/// - the product's registry rows unavailable (`rows_available` false: a failed or empty read, which
+///   is `domain_select` returning None) → REFUSE, never widen to every suite — a card that cannot
+///   scope does not run the whole repo (#4169; AC8's negative proof forbids the fall-back);
+/// - otherwise → the suites that exercise the diff (`plan_from_dsel`), refusing an unexercised change.
+pub fn target_scope(
+    suites: &[String],
+    changed_empty: bool,
+    rows_available: bool,
+    exercised: &[String],
+    untagged: &[String],
+    irrelevant: &dyn Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
+    if changed_empty {
+        let mut s = suites.to_vec();
+        s.sort();
+        s.dedup();
+        return Ok(s);
+    }
+    if !rows_available {
+        return Err(format!(
+            "scope-unavailable: the test registry's rows for this product could not be read, so the diff cannot be scoped — a card never runs the whole repo (#4169); re-run, or fix the registry ({} suite(s) held back)",
+            suites.len()
+        ));
+    }
+    plan_from_dsel(suites, exercised, untagged, irrelevant)
+}
