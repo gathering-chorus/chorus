@@ -60,3 +60,39 @@ pub fn not_suites(registered: &[String], tracked: &[String]) -> Vec<String> {
     out.dedup();
     out
 }
+
+/// #5098 AC8 — a product CARD run's plan: of the registered suites the repo holds, only those that
+/// EXERCISE the diff, by the one rule the chorus path already uses — `domain_select`'s selection.
+/// `exercised` is that selection (its `tests` keys): the suites a changed file reaches, by import,
+/// route or crate. `untagged` is the changed files no registered test exercises. A changed file in
+/// `untagged` that is not scope-irrelevant is REFUSED by name — a card never widens to the whole
+/// repo (#4169). The nightly does not call this (it runs every suite via all_scope), so its
+/// coverage is unchanged. Pure, so the AC8 check tests it directly, with its negative proofs.
+pub fn plan_from_dsel(
+    suites: &[String],
+    exercised: &[String],
+    untagged: &[String],
+    irrelevant: &dyn Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
+    let mut unexercised: Vec<&str> = untagged
+        .iter()
+        .map(String::as_str)
+        .filter(|f| !irrelevant(f))
+        .collect();
+    unexercised.sort();
+    unexercised.dedup();
+    if !unexercised.is_empty() {
+        return Err(format!(
+            "scope-unmapped: no registered suite exercises {} — add or register a test that does (chorus-crawl --target) and re-run; a card never runs the whole repo (#4169)",
+            unexercised.join(", ")
+        ));
+    }
+    let mut out: Vec<String> = suites
+        .iter()
+        .filter(|s| exercised.iter().any(|e| e == *s))
+        .cloned()
+        .collect();
+    out.sort();
+    out.dedup();
+    Ok(out)
+}

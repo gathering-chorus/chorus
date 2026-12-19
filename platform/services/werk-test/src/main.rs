@@ -444,6 +444,36 @@ fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
                 Ok((suites, others)) => {
                     // Wren 17:21 — a registered test that is not a suite is named, never dropped
                     for o in &others { println!("scope(registry):   not a suite: {o}"); }
+                    // #5098 AC8 — a product CARD run (non-empty diff) runs only the registered suites
+                    // that EXERCISE the diff (the one rule, domain_select); the nightly keeps every
+                    // suite (all_scope, or an empty diff here). A changed file no suite exercises is
+                    // refused by name, never widened to the whole repo (#4169).
+                    if !changed.is_empty() {
+                        let tsv = fetch_rows_tsv();
+                        let (rows, _n, _e, _src) = rows_of_tsv(tsv.as_deref());
+                        match domain_select(werk, changed, &rows) {
+                            Some(dsel) => {
+                                let exercised: Vec<String> = dsel.tests.keys().cloned().collect();
+                                match repo_suites::plan_from_dsel(&suites, &exercised, &dsel.untagged, &|f| werk_test::scope_irrelevant(f)) {
+                                    Ok(scoped) => {
+                                        println!("scope(diff): {} of {} registered suite(s) exercise the diff (#5098 AC8)", scoped.len(), suites.len());
+                                        emit_spine("test.scoped", role, card, trace,
+                                            &[("changed", &changed.len().to_string()), ("scoped", &scoped.len().to_string()), ("of", &suites.len().to_string())]);
+                                        return plan_target(ctx, &repo, &scoped);
+                                    }
+                                    Err(why) => {
+                                        eprintln!("scope(diff): REFUSED — {why}");
+                                        eprintln!("  Nothing ran. A product card never runs the whole repo (#4169); the nightly does.");
+                                        emit_spine("test.scope.refused", role, card, trace, &[("reason", "untagged")]);
+                                        std::process::exit(2);
+                                    }
+                                }
+                            }
+                            None => {
+                                println!("scope(diff): UNMEASURED — no registered tests to read; running every registered suite");
+                            }
+                        }
+                    }
                     return plan_target(ctx, &repo, &suites);
                 }
                 Err(why) => refuse(&why),
