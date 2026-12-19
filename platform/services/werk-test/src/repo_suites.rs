@@ -97,9 +97,6 @@ pub fn target_scope(
     let mut plan: Vec<String> = Vec::new();
     let mut orphans: Vec<&str> = Vec::new();
     for f in changed {
-        if irrelevant(f) {
-            continue;
-        }
         let mut mapped: Vec<String> = Vec::new();
         if is_suite(f) && suite_set.contains(f.as_str()) {
             mapped.push(f.clone());
@@ -111,10 +108,14 @@ pub fn target_scope(
                 mapped.extend(cargo_suites.iter().filter(|s| suite_set.contains(s.as_str())).cloned());
             }
         }
-        if mapped.is_empty() {
-            orphans.push(f.as_str());
-        } else {
+        // scope-irrelevant is checked AFTER mapping: a suite that exercises the file still runs it
+        // (a SHACL suite covers an ontology .ttl even though a .ttl alone is "irrelevant"). Only a
+        // file that maps to NOTHING is either skipped (irrelevant: nothing to run) or an orphan
+        // (relevant but unmapped → refuse). Checking irrelevant first dropped exercised data files.
+        if !mapped.is_empty() {
             plan.extend(mapped);
+        } else if !irrelevant(f) {
+            orphans.push(f.as_str());
         }
     }
     orphans.sort();

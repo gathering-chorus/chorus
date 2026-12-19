@@ -114,3 +114,15 @@ fn a_scope_irrelevant_change_maps_to_nothing_and_is_not_refused_5098() {
     let plan = target_scope(&suites(), &changed, &BTreeMap::new(), &cargo(), &docs_irrelevant).unwrap();
     assert!(plan.is_empty(), "a docs-only change plans nothing and is not refused: {plan:?}");
 }
+
+#[test]
+fn an_irrelevant_file_that_a_suite_exercises_still_runs_that_suite_5098() {
+    // regression: a scope-irrelevant data file (an ontology .ttl) that a suite EXERCISES (a SHACL
+    // suite covers it) must still run that suite — irrelevance only skips a file nothing maps to,
+    // not an exercised one. Before the reorder the .ttl was skipped before mapping, planning zero.
+    fn ttl_irrelevant(f: &str) -> bool { f.ends_with(".ttl") }
+    let changed = v(&["designing/ontology/tastings.ttl"]);
+    let exercisers = exr(&[("designing/ontology/tastings.ttl", &["designing/tests/test-base-path.sh"])]);
+    let plan = target_scope(&suites(), &changed, &exercisers, &cargo(), &ttl_irrelevant).unwrap();
+    assert_eq!(plan, ["designing/tests/test-base-path.sh"], "the exercising suite runs despite the file being scope-irrelevant");
+}
