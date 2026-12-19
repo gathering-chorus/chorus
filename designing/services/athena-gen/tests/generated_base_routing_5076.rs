@@ -76,7 +76,7 @@ fn run(tag: &str, revert: bool) -> String {
     }
     let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| repo().join("target")).join("gen-check");
     let o = Command::new(env!("CARGO")).args(["test", "--offline", "--manifest-path"]).arg(out.join("Cargo.toml"))
-        .args(["base_1", "base_2", "--", "--test-threads=1"]).env("CARGO_TARGET_DIR", &target)
+        .args(["--", "base_1", "base_2", "--test-threads=1"]).env("CARGO_TARGET_DIR", &target)
         .env("CARGO_BUILD_JOBS", "2").output().unwrap();
     let _ = std::fs::remove_dir_all(Path::new(&base));
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))

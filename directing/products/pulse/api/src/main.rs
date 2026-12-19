@@ -413,6 +413,30 @@ fn undo(ctx: &Ctx, class: &ClassDef, s: &str, prior: Option<&store::Row>, kept_v
     Ok(())
 }
 
+/// #5076 base-1/base-2 — `model::route_of` and the embedded OpenAPI bake the product base (PRODUCT);
+/// rebase the first path segment to the base the API is actually served under (`product` =
+/// ctx.base_segment), so under /wine-diary-aws/ every route, discovery link and document stays there.
+/// When product == PRODUCT (Library, or an unset base) this is a no-op — byte-identical output.
+fn rebase_seg(s: &str, product: &str) -> String {
+    match s.strip_prefix('/').and_then(|r| r.strip_prefix(PRODUCT)) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("/{product}{rest}"),
+        _ => s.to_string(),
+    }
+}
+
+/// #5076 base-2 — rebase every product-rooted path in a JSON value (an OpenAPI document): its path
+/// keys and any string value that is a `/PRODUCT/…` path, leaving namespace IRIs and prose untouched
+/// (they do not start with `/PRODUCT`). A served document that still named PRODUCT's base under
+/// another base is the drift #5123's parity probe catches.
+fn rebase_doc(v: Value, product: &str) -> Value {
+    match v {
+        Value::String(s) => Value::String(rebase_seg(&s, product)),
+        Value::Array(a) => Value::Array(a.into_iter().map(|x| rebase_doc(x, product)).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, x)| (rebase_seg(&k, product), rebase_doc(x, product))).collect()),
+        other => other,
+    }
+}
+
 pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, body: &str) -> (u16, Value) {
     let (store, who) = (ctx.store, ctx.who);
     // #5134 reopen — the API answers under the configured base prefix, not the hardcoded PRODUCT, so
@@ -430,9 +454,9 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
         let primitives: Vec<Value> = CLASSES
             .iter()
             .map(|c| {
-                let mut p = json!({ "kind": c.name, "collection": model::route_of(c), "composed": c.composed });
+                let mut p = json!({ "kind": c.name, "collection": rebase_seg(&model::route_of(c), product), "composed": c.composed });
                 if c.openapi.is_some() {
-                    p["openapi"] = json!(format!("{}/openapi.json", model::route_of(c)));
+                    p["openapi"] = json!(format!("{}/openapi.json", rebase_seg(&model::route_of(c), product)));
                 }
                 p
             })
@@ -445,9 +469,9 @@ pub fn route(ctx: &Ctx, method: &str, url: &str, authorization: Option<&str>, bo
     // embedded at build time; it is the API's public description, read without a caller.
     if method == "GET" {
         if let Some(base) = path.strip_suffix("/openapi.json") {
-            if let Some(doc) = CLASSES.iter().find(|c| model::route_of(c) == base).and_then(|c| c.openapi) {
+            if let Some(doc) = CLASSES.iter().find(|c| rebase_seg(&model::route_of(c), product) == base).and_then(|c| c.openapi) {
                 return match serde_json::from_str::<Value>(doc) {
-                    Ok(v) => (200, v),
+                    Ok(v) => (200, rebase_doc(v, product)),
                     Err(e) => error(500, "openapi", &format!("the embedded document does not parse: {e}")),
                 };
             }
@@ -812,7 +836,7 @@ fn handle(req: &mut tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setting
     let method = req.method().as_str().to_string();
     // #5069 AC1 — a byte route reads its own body (raw bytes, capped at the model's max),
     // before the 1 MiB text read below would truncate or mangle it
-    if let Some((op, sha)) = bytes::find(path) {
+    if let Some((op, sha)) = bytes::find(path, &ctx.base_segment) {
         let (authorization, content_type) = (header(req, "Authorization"), header(req, "Content-Type"));
         let length = req.body_length().map(|n| n as u64);
         return match bytes::serve(who, ctx, &s.bytes_dir, op, &sha, path, &method, authorization.as_deref(), content_type.as_deref(), length, req.as_reader()) {
