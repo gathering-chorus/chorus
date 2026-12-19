@@ -685,15 +685,20 @@ fn base_2_openapi_and_discovery_name_the_configured_base() {
     // discovery: each collection AND its openapi link name the configured base
     let (code, disc) = crate::route(&ctx_aws, "GET", "/", None, "");
     assert_eq!(code, 200, "{disc}");
+    // #5076 — a machine-checked vacuity guard (quality is right, not the prose comment): count the
+    // openapi links asserted and require at least one, so the loop cannot pass by checking nothing.
+    let mut openapi_links = 0;
     for p in disc["primitives"].as_array().unwrap() {
         assert!(p["collection"].as_str().unwrap_or("").starts_with(&format!("/{base}/")),
             "a discovery collection is not under the configured base: {p}");
-        // base_2 returned early unless a class declares openapi, so an openapi primitive is present here
         if let Some(link) = p["openapi"].as_str() {
+            openapi_links += 1;
             assert!(link.starts_with(&format!("/{base}/")),
                 "a discovery openapi link is not under the configured base: {p}");
         }
     }
+    assert!(openapi_links > 0,
+        "no discovery openapi link was checked — the base assertion would pass vacuously if none declared one");
     // NEGATIVE PROOF: under the configured base the old PRODUCT openapi path is not served
     let (code_old, _) = crate::route(&ctx_aws, "GET", &format!("{lib_route}/openapi.json"), None, "");
     assert_ne!(code_old, 200, "the hardcoded-PRODUCT openapi path must not be served under the configured base");
