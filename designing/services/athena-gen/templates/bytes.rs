@@ -50,12 +50,15 @@ fn refuse(status: u16, kind: &str, detail: &str, instance: &str) -> Reply {
 }
 
 /// The byte operation `path` names, and the sha it ends in. `None`: not a byte route.
-pub fn find(path: &str) -> Option<(&'static ByteOpDef, String)> {
+/// #5076 base-1 — the path's first segment is the base the API is served under (`base_segment` =
+/// ctx.base_segment), not the hardcoded PRODUCT, so the AWS copy at /wine-diary-aws/ resolves its
+/// byte routes there too; unset, base_segment IS PRODUCT (byte-identical). Mirrors redeem::find.
+pub fn find(path: &str, base_segment: &str) -> Option<(&'static ByteOpDef, String)> {
     let mut parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     if DOMAIN_UNIT {
-        parts.insert(0, PRODUCT);
+        parts.insert(0, base_segment);
     }
-    if parts.len() != 4 || parts[0] != PRODUCT {
+    if parts.len() != 4 || parts[0] != base_segment {
         return None;
     }
     BYTE_OPS.iter().find(|o| o.domain == parts[1] && o.segment == parts[2]).map(|o| (o, parts[3].to_string()))
