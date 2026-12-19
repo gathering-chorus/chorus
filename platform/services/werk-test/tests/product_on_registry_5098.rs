@@ -54,3 +54,17 @@ fn negative_proof_a_target_repo_card_without_its_label_runs_nothing_5098() {
     assert!(out.contains("target-repo-no-label"), "{out}");
     assert!(case_events(&events, "94524", SUITE).is_empty(), "nothing ran: {events}");
 }
+
+#[test]
+fn a_changed_rust_file_runs_the_cargo_suite_5098() {
+    // #5098 AC8 (wren) — through the built werk-test (step_scope), end to end: a product's Rust file,
+    // changed, maps to the suite that runs cargo. SUITE here is the cargo-runner (its body runs
+    // `cargo test`); the card changes a registered Rust file (api/src/bytes.rs, a non-suite row),
+    // which has no exerciser and so routes to the cargo suite — not refused, not every suite.
+    let cargo_suite = "#!/usr/bin/env bash\n# this suite runs cargo test\necho 'ok   cargo tests pass'\nexit 0\n";
+    let (code, out, events) = run_werk_test("e2e-rust-cargo", "94526", cargo_suite, true, &[SUITE, "api/src/bytes.rs"], false, "api/src/bytes.rs");
+    assert!(out.contains("not a suite: api/src/bytes.rs"), "the Rust file is a registered non-suite: {out}");
+    assert!(out.contains(SUITE), "the cargo suite is planned for the Rust change: {out}");
+    assert_eq!(code, 0, "{out}");
+    assert!(!case_events(&events, "94526", SUITE).is_empty(), "the cargo suite ran for the Rust change: {events}");
+}

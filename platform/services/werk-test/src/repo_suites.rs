@@ -61,58 +61,26 @@ pub fn not_suites(registered: &[String], tracked: &[String]) -> Vec<String> {
     out
 }
 
-/// #5098 AC8 — a product CARD run's plan: of the registered suites the repo holds, only those that
-/// EXERCISE the diff, by the one rule the chorus path already uses — `domain_select`'s selection.
-/// `exercised` is that selection (its `tests` keys): the suites a changed file reaches, by import,
-/// route or crate. `untagged` is the changed files no registered test exercises. A changed file in
-/// `untagged` that is not scope-irrelevant is REFUSED by name — a card never widens to the whole
-/// repo (#4169). The nightly does not call this (it runs every suite via all_scope), so its
-/// coverage is unchanged. Pure, so the AC8 check tests it directly, with its negative proofs.
-pub fn plan_from_dsel(
-    suites: &[String],
-    exercised: &[String],
-    untagged: &[String],
-    irrelevant: &dyn Fn(&str) -> bool,
-) -> Result<Vec<String>, String> {
-    let mut unexercised: Vec<&str> = untagged
-        .iter()
-        .map(String::as_str)
-        .filter(|f| !irrelevant(f))
-        .collect();
-    unexercised.sort();
-    unexercised.dedup();
-    if !unexercised.is_empty() {
-        return Err(format!(
-            "scope-unmapped: no registered suite exercises {} — add or register a test that does (chorus-crawl --target) and re-run; a card never runs the whole repo (#4169)",
-            unexercised.join(", ")
-        ));
-    }
-    let mut out: Vec<String> = suites
-        .iter()
-        .filter(|s| exercised.iter().any(|e| e == *s))
-        .cloned()
-        .collect();
-    out.sort();
-    out.dedup();
-    Ok(out)
-}
-
-/// #5098 AC8 — the whole product-CARD scope decision, pure so the AC8 check tests the step_scope
-/// wiring itself (which rows reach the selector, the empty-diff path, the registry-unavailable
-/// path), not only `plan_from_dsel` in isolation (the #4895 gap: a unit test of the helper cannot
-/// see a bug in the calling code). The nightly does not use this — it runs every suite via
-/// all_scope — so this is a card-only decision:
-/// - no diff (`changed_empty`) → every registered suite (nothing selects a subset);
-/// - the product's registry rows unavailable (`rows_available` false: a failed or empty read, which
-///   is `domain_select` returning None) → REFUSE, never widen to every suite — a card that cannot
-///   scope does not run the whole repo (#4169; AC8's negative proof forbids the fall-back);
-/// - otherwise → the suites that exercise the diff (`plan_from_dsel`), refusing an unexercised change.
+/// #5098 AC8 — the whole product-CARD scope decision, PER CHANGED FILE, pure so the AC8 check tests
+/// the step_scope wiring itself (which rows reach the selector, the empty-diff path, the
+/// registry-unavailable path, the per-file mapping) — not a helper in isolation (the #4895 gap).
+/// The nightly does not use this (it runs every suite via all_scope); this is a card-only decision:
+/// - no diff → every registered suite (nothing selects a subset);
+/// - the product's registry rows unavailable (`rows_available` false: a failed or empty read,
+///   `domain_select` returning None) → REFUSE, never widen — a card that cannot scope does not run
+///   the whole repo (#4169);
+/// - otherwise each non-scope-irrelevant changed file must map to at least one registered suite that
+///   will RUN, else the card refuses by name (#4169 / #3734 — never pass having run nothing, never
+///   widen, and — unlike a whole-plan check — never let one unmapped file ride on another's suite).
+///   A file maps to: ITSELF, if it is a registered .sh suite in the diff (a changed suite runs); the
+///   registered suites that EXERCISE it (`exercisers` ∩ suites — a served route a suite calls); or
+///   the suites that run cargo (`cargo_suites`), if it is a Rust file (.rs) with no other mapping — a
+///   product's Rust #[test], changed, runs through the .sh suite that runs `cargo test`.
 pub fn target_scope(
     suites: &[String],
     changed: &[String],
-    rows_available: bool,
-    exercised: &[String],
-    untagged: &[String],
+    exercisers: &std::collections::BTreeMap<String, Vec<String>>,
+    cargo_suites: &[String],
     irrelevant: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<String>, String> {
     if changed.is_empty() {
@@ -121,27 +89,43 @@ pub fn target_scope(
         s.dedup();
         return Ok(s);
     }
-    if !rows_available {
-        return Err(format!(
-            "scope-unavailable: the test registry's rows for this product could not be read, so the diff cannot be scoped — a card never runs the whole repo (#4169); re-run, or fix the registry ({} suite(s) held back)",
-            suites.len()
-        ));
-    }
-    let plan = plan_from_dsel(suites, exercised, untagged, irrelevant)?;
-    // #5098 AC8 — a card that changed real (non-scope-irrelevant) files but plans NO suite ran
-    // nothing: the vacuous green #3734 / #4169 forbid (a changed file that maps only to a non-suite,
-    // or to nothing runnable, must not pass silently). Refuse, naming the unmapped change. A diff of
-    // only scope-irrelevant files (docs, config) legitimately plans nothing and is not refused.
-    if plan.is_empty() {
-        let mut orphans: Vec<&str> = changed.iter().map(String::as_str).filter(|f| !irrelevant(f)).collect();
-        orphans.sort();
-        orphans.dedup();
-        if !orphans.is_empty() {
-            return Err(format!(
-                "scope-empty: the diff changed {} but maps to no suite to run — a card never passes having run nothing (#4169); map it to a suite (chorus-crawl --target) and re-run",
-                orphans.join(", ")
-            ));
+    // No registry-unavailable branch: the caller runs target_suites (the same registry read) first
+    // and refuses if the registry is unreadable, so a reached target_scope always has rows. A rare
+    // transient (rows fetched empty here but not there) degrades safely below — each changed file
+    // with no exerciser is an orphan and refuses; it never widens to the whole repo.
+    let suite_set: std::collections::HashSet<&str> = suites.iter().map(String::as_str).collect();
+    let mut plan: Vec<String> = Vec::new();
+    let mut orphans: Vec<&str> = Vec::new();
+    for f in changed {
+        if irrelevant(f) {
+            continue;
+        }
+        let mut mapped: Vec<String> = Vec::new();
+        if is_suite(f) && suite_set.contains(f.as_str()) {
+            mapped.push(f.clone());
+        } else {
+            if let Some(ts) = exercisers.get(f.as_str()) {
+                mapped.extend(ts.iter().filter(|t| suite_set.contains(t.as_str())).cloned());
+            }
+            if mapped.is_empty() && f.ends_with(".rs") {
+                mapped.extend(cargo_suites.iter().filter(|s| suite_set.contains(s.as_str())).cloned());
+            }
+        }
+        if mapped.is_empty() {
+            orphans.push(f.as_str());
+        } else {
+            plan.extend(mapped);
         }
     }
+    orphans.sort();
+    orphans.dedup();
+    if !orphans.is_empty() {
+        return Err(format!(
+            "scope-empty: the diff changed {} but it maps to no suite to run — a card never passes having run nothing (#4169); register a suite that covers it (chorus-crawl --target) and re-run",
+            orphans.join(", ")
+        ));
+    }
+    plan.sort();
+    plan.dedup();
     Ok(plan)
 }

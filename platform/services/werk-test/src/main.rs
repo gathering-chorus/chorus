@@ -450,21 +450,39 @@ fn step_scope(ctx: &Ctx, take_rerun: bool) -> Result<Option<i32>, String> {
                     // empty diff → every suite; the product's registry rows unavailable → REFUSE
                     // (never widen, #4169); else the exercising suites, refusing an unexercised
                     // change. The nightly keeps every suite (all_scope, not this arm).
-                    let dsel = if changed.is_empty() {
+                    // #5098 AC8 — the product's registry rows are a SECOND read, separate from the
+                    // suite list above (wren 13:15): if that read FAILS the card cannot scope and
+                    // REFUSES by name — it never widens to the whole repo (#4169). An explicit match
+                    // (no is_some() boolean) so the refusal cannot be mutated away. On an empty diff
+                    // there is no second read; target_scope returns every suite. parse_rows_and_names
+                    // (not rows_of_tsv): the Target path must not set the process-wide PRIOR_RESULTS.
+                    let dsel: Option<werk_test::DomainSelection> = if changed.is_empty() {
                         None
                     } else {
-                        // parse_rows_and_names (not rows_of_tsv): the Target path must not set the
-                        // process-wide PRIOR_RESULTS OnceLock from a product read.
-                        let (rows, _n, _e) = fetch_product_rows_tsv(&repo)
-                            .map(|t| parse_rows_and_names(&t))
-                            .unwrap_or_default();
-                        domain_select(werk, changed, &rows)
+                        match fetch_product_rows_tsv(&repo) {
+                            None => {
+                                eprintln!("scope(diff): REFUSED — scope-unavailable: could not read {}'s registry test rows (a read separate from the suite list); a card never runs the whole repo (#4169); re-run, or fix the registry", repo);
+                                emit_spine("test.scope.refused", role, card, trace, &[("reason", "scope-unavailable"), ("repo", &repo)]);
+                                std::process::exit(2);
+                            }
+                            Some(tsv) => {
+                                let (rows, _n, _e) = parse_rows_and_names(&tsv);
+                                domain_select(werk, changed, &rows)
+                            }
+                        }
                     };
-                    let (exercised, untagged): (Vec<String>, Vec<String>) = match &dsel {
-                        Some(d) => (d.tests.keys().cloned().collect(), d.untagged.clone()),
-                        None => (Vec::new(), Vec::new()),
-                    };
-                    match repo_suites::target_scope(&suites, changed, dsel.is_some(), &exercised, &untagged, &|f| werk_test::scope_irrelevant(f)) {
+                    // #5098 AC8 — per-file mapping: a changed file maps to the suites that exercise
+                    // it, a changed .sh suite to itself, a changed Rust file to the suite(s) that run
+                    // cargo. Each non-irrelevant changed file must map to a runnable suite or refuse.
+                    let empty_exr: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+                    let exercisers = dsel.as_ref().map(|d| &d.exercisers).unwrap_or(&empty_exr);
+                    let cargo_suites: Vec<String> = suites.iter()
+                        .filter(|s| std::fs::read_to_string(format!("{}/{}", werk, s))
+                            .map(|t| t.contains("cargo test") || t.contains("cargo nextest"))
+                            .unwrap_or(false))
+                        .cloned()
+                        .collect();
+                    match repo_suites::target_scope(&suites, changed, exercisers, &cargo_suites, &|f| werk_test::scope_irrelevant(f)) {
                         Ok(scoped) => {
                             println!("scope(diff): {} of {} registered suite(s){} (#5098 AC8)",
                                 scoped.len(), suites.len(),
