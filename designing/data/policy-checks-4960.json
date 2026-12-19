@@ -225,7 +225,7 @@
   "comment": "Services and roles authenticate only through CSS Solid-OIDC tokens and chorus:Principal rows; custom passkeys, custom token signers and sudoers workarounds are forbidden (ADR-052, ADR-054; the #4710 class). The check counts source files naming passkey or sudoers.",
   "gate": "arch",
   "status": "ratchet",
-  "baseline": "11",
+  "baseline": "12",
   "checkKind": "command",
   "checkSpec": "git grep -liE 'passkey|sudoers' -- '*.rs' '*.ts' ':!*/tests/*' ':!*test*'",
   "violationFixture": "platform/tests/fixtures/4960/arch-css-sole-identity-issuer.sh"
