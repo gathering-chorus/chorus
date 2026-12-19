@@ -156,14 +156,14 @@ import {
   id = "i-0bda1b28730bbfa47"
 }
 resource "aws_instance" "box" {
-  ami                  = var.box_ami # required by validate; live id supplied at plan time
-  instance_type        = "t4g.small"
+  ami           = var.box_ami # required by validate; live id supplied at plan time
+  instance_type = "t4g.small"
   # #5123 R3 — the idle stop is a `shutdown` from inside the box: it must STOP (box + disk survive),
   # never terminate. "stop" is AWS's default, so the plan shows no change; named so a change is reviewed.
   instance_initiated_shutdown_behavior = "stop"
-  iam_instance_profile = aws_iam_instance_profile.instance.name
-  tags                 = { Project = var.project_tag }
-  volume_tags          = { Project = var.project_tag }
+  iam_instance_profile                 = aws_iam_instance_profile.instance.name
+  tags                                 = { Project = var.project_tag }
+  volume_tags                          = { Project = var.project_tag }
 
   lifecycle {
     # the box is started/stopped out-of-band (#5115 walk); its power state is not drift

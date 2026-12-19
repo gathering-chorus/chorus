@@ -179,8 +179,9 @@ ssm_run "install idle stop (30 min idle, 4 h cap)" "printf '%s' '$idle_b64' | ba
 
 # 9. #5123 R8 — a headless browser ON the box, so the browser sign-in check signs in as aws-probe with
 #    the password the box itself generated: it never leaves the box (Silas 17:59). Every mode (the bake
-#    carries it). Same playwright line the repo pins.
-ssm_run "install headless browser (sign-in check)" 'set -e; command -v node >/dev/null || sudo dnf -y install nodejs20 >/dev/null 2>&1; sudo mkdir -p /opt/wine-diary/browser; cd /opt/wine-diary/browser; sudo npm install --no-save playwright-core@1.60 playwright@1.60 >/dev/null 2>&1; sudo PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright npx playwright install chromium >/dev/null 2>&1; ls /opt/wine-diary/browser/ms-playwright | grep -q chromium && echo browser-installed' 240 || exit 1
+#    carries it). Same playwright line the repo pins. The system libraries are the AL2023 (dnf) names of
+#    what Chromium loads; playwright's own install-deps knows only apt (run 19: libatspi missing).
+ssm_run "install headless browser (sign-in check)" 'set -e; command -v node >/dev/null || sudo dnf -y install nodejs20 >/dev/null 2>&1; sudo dnf -y install nss atk at-spi2-atk at-spi2-core cups-libs libdrm libxkbcommon libXcomposite libXdamage libXrandr libXfixes libXext libX11 libxcb mesa-libgbm pango cairo alsa-lib >/dev/null 2>&1; sudo mkdir -p /opt/wine-diary/browser; cd /opt/wine-diary/browser; sudo npm install --no-save playwright-core@1.60 playwright@1.60 >/dev/null 2>&1; sudo PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright npx playwright install chromium >/dev/null 2>&1; ls /opt/wine-diary/browser/ms-playwright | grep -q chromium && echo browser-installed' 240 || exit 1
 
 # NOTE(BQ note 1): people::load_at_start seeds the public chorusconsulting.ai WebIDs. aws-probe (used by
 # prove-live + walk) is seeded box-only with its own Read grant, so it does not depend on the people data.

@@ -273,7 +273,7 @@ teardown() {
   if ssm_run "browser sign-in (on the box)" "printf '%s' '$bs_b64' | base64 -d > /opt/wine-diary/browser/signin.mjs && cd /opt/wine-diary/browser && WD_MEMBER_PW=\$(sudo cat /opt/wine-diary/css/aws-probe.pw) PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright node signin.mjs $AWS" > "$BATS_TEST_TMPDIR/browser" 2>&1; then
     echo "ok  a browser signs in on AWS and sees bottles with photos: $(tail -1 "$BATS_TEST_TMPDIR/browser")"
   else
-    echo "FAIL browser sign-in on AWS:"; tail -5 "$BATS_TEST_TMPDIR/browser"; fail=1
+    echo "FAIL browser sign-in on AWS:"; grep -vE '^[║╔╚ ]*$' "$BATS_TEST_TMPDIR/browser" | tail -40; fail=1
   fi
 
   # (#5123 R3 live) the box STOPS ITSELF and survives: run the installed idle stop with the cap at 0 so
