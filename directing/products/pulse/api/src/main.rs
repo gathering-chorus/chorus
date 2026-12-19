@@ -868,7 +868,12 @@ fn handle(req: &mut tiny_http::Request, ctx: &Ctx, who: &auth::Auth, s: &setting
     };
     // #5069 AC2 — the page: only a GET the router found no route for, under /<product>/
     if method == "GET" && is_unknown_route(code, &out) && !DOMAIN_UNIT {
-        if let Some(served) = static_files::lookup(&s.static_dir, &s.base_path, &s.public_base, path) {
+        // #5076 — static_files strips the mount prefix to find the file; pass the NORMALISED base
+        // (route_segment: empty→PRODUCT, a configured base→its first segment, no trailing slash), the
+        // same prefix the router dispatches on. #5134 passed raw s.base_path, so an unset base ("") made
+        // lookup strip only "/" and miss every page (ac-5069-2 red). Static serving now works at the
+        // default base AND any configured base.
+        if let Some(served) = static_files::lookup(&s.static_dir, &format!("/{}", route_segment(&s.base_path)), &s.public_base, path) {
             return match served {
                 static_files::Served::File(media_type, data) => {
                     // #5101 reopen AC29 — every page file, not only index.html, revalidates on each
