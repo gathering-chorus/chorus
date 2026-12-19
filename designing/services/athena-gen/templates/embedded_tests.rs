@@ -616,9 +616,10 @@ fn ac26_the_start_up_backfill_gives_old_files_their_earliest_uploader() {
 
 // ── #5076 base-1/base-2: the generated router serves photo bytes, OpenAPI documents and discovery
 // links at the configured base (ctx.base_segment), not the hardcoded PRODUCT. This is the BEHAVIOURAL
-// proof of #5076, embedded in the product so it runs under its own cargo test (the text-level template
-// wiring is athena-gen's tests/public_base_bytes_openapi_5076). #5134 embedded its base proof the same way.
-// Skipped for a domain-unit crate: the base-path feature is for product crates served under /<base>/.
+// proof of #5076, embedded in the product so it runs under its own cargo test; athena-gen's
+// tests/generated_base1_photo_5076 and generated_base2_openapi_5076 run exactly these under a generated
+// byte-op product (#5134 embedded its base proof the same way). Skipped for a domain-unit crate: the
+// base-path feature is for product crates served under /<base>/.
 
 /// base-1 — a stored photo resolves at the configured base and a grantee's GET answers 200 WITH its
 /// bytes; the Library path is unchanged. NEGATIVE PROOF: the same path does not resolve under the
@@ -678,12 +679,20 @@ fn base_2_openapi_and_discovery_name_the_configured_base() {
         "a served openapi path is not under the configured base: {:?}", paths.keys().collect::<Vec<_>>());
     assert!(!paths.keys().any(|k| k.starts_with(&format!("/{}/", crate::model::PRODUCT))),
         "a served openapi path still names the hardcoded base");
-    // discovery links name the configured base too
+    // the declared server is a base-bearing string VALUE — rebase_doc's string arm rebases it to the base
+    assert_eq!(doc["servers"][0]["url"].as_str(), Some(format!("/{base}").as_str()),
+        "the served openapi servers url must name the configured base, not PRODUCT: {doc}");
+    // discovery: each collection AND its openapi link name the configured base
     let (code, disc) = crate::route(&ctx_aws, "GET", "/", None, "");
     assert_eq!(code, 200, "{disc}");
-    assert!(disc["primitives"].as_array().unwrap().iter()
-        .all(|p| p["collection"].as_str().unwrap_or("").starts_with(&format!("/{base}/"))),
-        "a discovery collection is not under the configured base: {disc}");
+    for p in disc["primitives"].as_array().unwrap() {
+        assert!(p["collection"].as_str().unwrap_or("").starts_with(&format!("/{base}/")),
+            "a discovery collection is not under the configured base: {p}");
+        if let Some(link) = p["openapi"].as_str() {
+            assert!(link.starts_with(&format!("/{base}/")),
+                "a discovery openapi link is not under the configured base: {p}");
+        }
+    }
     // NEGATIVE PROOF: under the configured base the old PRODUCT openapi path is not served
     let (code_old, _) = crate::route(&ctx_aws, "GET", &format!("{lib_route}/openapi.json"), None, "");
     assert_ne!(code_old, 200, "the hardcoded-PRODUCT openapi path must not be served under the configured base");
@@ -692,4 +701,6 @@ fn base_2_openapi_and_discovery_name_the_configured_base() {
     assert_eq!(code_lib, 200, "{doc_lib}");
     assert!(doc_lib["paths"].as_object().unwrap().keys().all(|k| k.starts_with(&format!("/{}/", crate::model::PRODUCT))),
         "Library's served openapi paths changed");
+    assert_eq!(doc_lib["servers"][0]["url"].as_str(), Some(format!("/{}", crate::model::PRODUCT).as_str()),
+        "Library's served openapi servers url changed");
 }

@@ -424,14 +424,14 @@ fn rebase_seg(s: &str, product: &str) -> String {
     }
 }
 
-/// #5076 base-2 — rebase every product-rooted PATH KEY in a JSON value (an OpenAPI document): a served
-/// document carries its routes as object keys (`/PRODUCT/domain/segment`), so only keys are rewritten.
-/// A scalar — a string value, number or bool — is a leaf and passes through unchanged, because no served
-/// OpenAPI document holds a base-bearing string VALUE (no servers block, no string-typed path field); the
-/// only `/PRODUCT` strings are the keys. A document that still named PRODUCT's base under another base is
-/// the drift #5123's parity probe catches.
+/// #5076 base-2 — rebase every product-rooted path in a JSON value (an OpenAPI document): its path KEYS
+/// (`/PRODUCT/domain/segment`) AND its base-bearing string VALUES — the `servers[].url` the generator
+/// writes as `/PRODUCT`. Served under /<base>/, both are rebased to that base so every route and the
+/// declared server name it; a namespace IRI or prose (not `/PRODUCT`-rooted) is left untouched. A served
+/// document that still named PRODUCT's base under another base is the drift #5123's parity probe catches.
 fn rebase_doc(v: Value, product: &str) -> Value {
     match v {
+        Value::String(s) => Value::String(rebase_seg(&s, product)),
         Value::Array(a) => Value::Array(a.into_iter().map(|x| rebase_doc(x, product)).collect()),
         Value::Object(o) => Value::Object(o.into_iter().map(|(k, x)| (rebase_seg(&k, product), rebase_doc(x, product))).collect()),
         other => other,
