@@ -18,7 +18,9 @@ setup() {
 #!/bin/sh
 out=""; url=""
 while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -w|--max-time) shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
-dir="${url#file://}"; base="${dir%%/__/*}"; path="${dir#*/__/}"; [ "$path" = "$dir" ] && path=""
+# the copy is the dir ending in /lib or /aws; the segment after it is that copy's base (e.g. __)
+dir="${url#file://}"; base="$(printf '%s' "$dir" | sed -E 's#^(.*/(lib|aws))/[^/]+.*#\1#')"
+path="$(printf '%s' "$dir" | sed -E 's#^.*/(lib|aws)/[^/]+/?##')"
 f="$base/$(printf '%s' "${path:-index}" | tr '/' '_')"
 cat "$f.body" > "$out" 2>/dev/null || : > "$out"
 printf '%s 0.10\n' "$(cat "$f.code" 2>/dev/null || echo 000)"
@@ -121,4 +123,18 @@ record_world() {
   run env WD_PRODUCT_ROOT="$PR" WD_SRC_DIR="$REPO" WD_GO_STORE="$T/go" WD_LIBRARY_URL="file://$T/lib/__" WD_AWS_URL="file://$T/aws/__" bash "$R" "$T/aws-release"
   [ "$status" -eq 2 ] || { echo "$output"; return 1; }
   [ ! -e "$T/go/ops/wine-diary-parity.json" ] || { echo "a down check wrote a record"; cat "$T/go/ops/wine-diary-parity.json"; return 1; }
+}
+
+@test "#5133: each copy naming its OWN base in its API paths is the same, not drift" {
+  echo '{"paths":{"/wine-diary/x/bottles":{}},"components":{"schemas":{"bottles":{}}}}' > "$T/lib/wd-bottles_bottles_openapi.json.body"
+  echo '{"paths":{"/wine-diary-aws/x/bottles":{}},"components":{"schemas":{"bottles":{}}}}' > "$T/aws/wd-bottles_bottles_openapi.json.body"
+  run bash "$P" "file://$T/lib/wine-diary" "file://$T/aws/wine-diary-aws" "$T/model.rs"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "#5133 NEGATIVE PROOF: an AWS document that names Library's base is drift (the link would leave the AWS copy)" {
+  echo '{"paths":{"/wine-diary/x/bottles":{}},"components":{"schemas":{"bottles":{}}}}' > "$T/lib/wd-bottles_bottles_openapi.json.body"
+  echo '{"paths":{"/wine-diary/x/bottles":{}},"components":{"schemas":{"bottles":{}}}}' > "$T/aws/wd-bottles_bottles_openapi.json.body"
+  run bash "$P" "file://$T/lib/wine-diary" "file://$T/aws/wine-diary-aws" "$T/model.rs"
+  [ "$status" -eq 1 ] && [[ "$output" == *"wd-bottles/bottles/openapi.json"*"drift"* ]] || { echo "$output"; return 1; }
 }

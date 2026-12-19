@@ -23,8 +23,12 @@ answer() {
   read -r code t < <("$CURL" -s -o "$body" -w '%{http_code} %{time_total}\n' --max-time 30 "$base/$path" 2>/dev/null || echo "000 0")
   echo "$t" >> "$tfile"
   local shape
-  shape="$(python3 - "$body" <<'PY' 2>/dev/null
+  # each copy's own base segment (wine-diary, wine-diary-aws): a document's paths are compared with it
+  # removed, so two copies that each name their own base correctly are the same (#5133, Silas 19:26)
+  shape="$(python3 - "$body" "${base##*/}" <<'PY' 2>/dev/null
 import json, re, sys
+seg = "/" + sys.argv[2] + "/"
+rel = lambda p: "/" + p[len(seg):] if p.startswith(seg) else p
 raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 try:
     v = json.loads(raw)
@@ -32,7 +36,7 @@ except Exception:
     print("html:" + ",".join(sorted(set(re.findall(r"\?v=[0-9a-f]+", raw)))))
     sys.exit()
 if isinstance(v, dict) and "paths" in v:
-    print("openapi:" + ",".join(sorted(v.get("paths", {}))) + "|" + ",".join(sorted(v.get("components", {}).get("schemas", {}))))
+    print("openapi:" + ",".join(sorted(rel(p) for p in v.get("paths", {}))) + "|" + ",".join(sorted(v.get("components", {}).get("schemas", {}))))
 elif isinstance(v, dict):
     print("json:" + ",".join(sorted(k for k in v if k not in ("instance", "traceId"))))
 else:
