@@ -52,7 +52,11 @@ async function main() {
     if (await start.count()) await Promise.all([page.waitForLoadState('networkidle'), start.first().click()]);
     await page.waitForLoadState('networkidle');
     // the sign-in form at the identity provider (Solid community server): email + password
-    if (await page.locator('input[type=password]').count()) {
+    // run 24 (12-19): the login form is drawn by script after the page loads, so a count() taken at once
+    // saw no form and the login was skipped (no login attempt was ever recorded). Wait for it to appear.
+    const form = await page.locator('input[type=password]').first().waitFor({ timeout: 20000 }).then(() => true, () => false);
+    if (!form) diag.login = 'no login form appeared within 20 s';
+    if (form) {
       await page.fill('input[name=email], input[type=email]', `${member}@wine-diary.test`).catch(() => {});
       await page.fill('input[type=password]', pw);
       // run 23 (12-19): the login form posts by script and moves on later, so "network idle" came before
