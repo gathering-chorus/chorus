@@ -160,11 +160,11 @@ mod tests {
     #[test]
     fn the_forwarded_ip_is_believed_only_from_loopback() {
         let lo: std::net::SocketAddr = "127.0.0.1:5000".parse().unwrap();
-        let lan: std::net::SocketAddr = "192.168.86.20:5000".parse().unwrap();
+        let lan: std::net::SocketAddr = "10.0.0.20:5000".parse().unwrap();
         assert_eq!(client_ip(Some(lo), Some("203.0.113.9"), None), "203.0.113.9");
         assert_eq!(client_ip(Some(lo), None, Some("198.51.100.7, 10.0.0.1")), "198.51.100.7");
         // NEGATIVE PROOF: a LAN caller cannot claim another address
-        assert_eq!(client_ip(Some(lan), Some("203.0.113.9"), None), "192.168.86.20");
+        assert_eq!(client_ip(Some(lan), Some("203.0.113.9"), None), "10.0.0.20");
         assert_eq!(client_ip(Some(lo), Some("not-an-ip"), None), "127.0.0.1");
     }
 

@@ -613,3 +613,117 @@ fn ac26_the_start_up_backfill_gives_old_files_their_earliest_uploader() {
     assert!(!crate::bytes::may_read(&s, "jennifer", &sha, Some(&["art".to_string()])).unwrap(), "her planted row opens nothing now");
     assert_eq!(crate::bytes::backfill_owners_in(&s, root.to_str().unwrap(), ops).unwrap().0, 0, "once: a second start gives none");
 }
+
+// ── #5076 base-1/base-2: the generated router serves photo bytes, OpenAPI documents and discovery
+// links at the configured base (ctx.base_segment), not the hardcoded PRODUCT. This is the BEHAVIOURAL
+// proof of #5076, embedded in the product so it runs under its own cargo test; athena-gen's
+// tests/generated_base1_photo_5076 and generated_base2_openapi_5076 run exactly these under a generated
+// byte-op product (#5134 embedded its base proof the same way). Skipped for a domain-unit crate: the
+// base-path feature is for product crates served under /<base>/.
+
+/// base-1 — a stored photo resolves at the configured base and a grantee's GET answers 200 WITH its
+/// bytes; the Library path is unchanged. NEGATIVE PROOF: the same path does not resolve under the
+/// hardcoded PRODUCT (so a router that still matched PRODUCT would 404 it — the drift the AWS copy hit).
+#[test]
+fn base_1_a_photo_resolves_and_a_grantee_gets_200_at_the_configured_base() {
+    if crate::model::DOMAIN_UNIT { return; }
+    let Some(op) = crate::model::BYTE_OPS.first() else { return };
+    let Some(&media) = op.media_types.first() else { return };
+    let base = format!("{}-aws", crate::model::PRODUCT);
+    let body: &[u8] = b"front-label-bytes";
+    let sha = crate::bytes::sha256_hex(body);
+    let root = std::env::temp_dir().join(format!("base1-5076-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let store = two_owners(None);
+    // Art uploads through the route at the configured base: he is the uploader (a grantee)
+    let up_ctx = Ctx { reads_public: false, base_segment: base.clone(), ..ctx(&store) };
+    let up = crate::bytes::serve_as("art", &up_ctx, root.to_str().unwrap(), op, &sha, "/p", "POST",
+        Some(media), Some(body.len() as u64), &mut &body[..]);
+    assert!(matches!(up, crate::bytes::Reply::Json(201 | 200, ..)), "the photo is stored");
+    // the generated router resolves the photo route at the configured base
+    let path = format!("/{base}/{}/{}/{sha}", op.domain, op.segment);
+    let (found, found_sha) = crate::bytes::find(&path, &base).expect("find resolves the photo at the configured base");
+    // a grantee (the uploader) GET answers 200 WITH its bytes, gated (reads_public = false)
+    let get_ctx = Ctx { reads_public: false, base_segment: base.clone(), ..ctx(&store) };
+    match crate::bytes::serve_as("art", &get_ctx, root.to_str().unwrap(), found, &found_sha, &path, "GET",
+        None, None, &mut std::io::empty()) {
+        crate::bytes::Reply::Bytes(200, _t, b) => assert_eq!(b, body.to_vec(), "the grantee gets the photo bytes"),
+        crate::bytes::Reply::Bytes(code, ..) | crate::bytes::Reply::Json(code, ..) =>
+            panic!("base-1: grantee GET answered {code}, want 200 with its bytes"),
+    }
+    // NEGATIVE PROOF: under the hardcoded PRODUCT the configured-base path does not resolve
+    assert!(crate::bytes::find(&path, crate::model::PRODUCT).is_none(),
+        "the configured-base photo path must not resolve under the hardcoded PRODUCT — else the fix is vacuous");
+    // Library byte-identical: the PRODUCT path still resolves under PRODUCT
+    let lib_path = format!("/{}/{}/{}/{sha}", crate::model::PRODUCT, op.domain, op.segment);
+    assert!(crate::bytes::find(&lib_path, crate::model::PRODUCT).is_some(), "Library's photo route still resolves");
+}
+
+/// base-2 — a served OpenAPI document and the discovery links name the configured base, never the old
+/// one; the Library output is unchanged. NEGATIVE PROOF: under the configured base the old PRODUCT
+/// OpenAPI path is not served (so an unrebased match would leave the AWS copy's docs unreachable).
+#[test]
+fn base_2_openapi_and_discovery_name_the_configured_base() {
+    if crate::model::DOMAIN_UNIT { return; }
+    let Some(c) = CLASSES.iter().find(|c| c.openapi.is_some()) else { return };
+    let store = Sparql::over(Box::new(Embedded::memory()));
+    let base = format!("{}-aws", crate::model::PRODUCT);
+    let lib_route = crate::model::route_of(c);
+    let aws_route = lib_route.replacen(&format!("/{}/", crate::model::PRODUCT), &format!("/{base}/"), 1);
+    // the OpenAPI document is served at the configured base, 200, with every path under that base
+    let ctx_aws = Ctx { base_segment: base.clone(), ..ctx(&store) };
+    let (code, doc) = crate::route(&ctx_aws, "GET", &format!("{aws_route}/openapi.json"), None, "");
+    assert_eq!(code, 200, "openapi at the configured base: {doc}");
+    let paths = doc["paths"].as_object().expect("the openapi document has paths");
+    assert!(paths.keys().all(|k| k.starts_with(&format!("/{base}/"))),
+        "a served openapi path is not under the configured base: {:?}", paths.keys().collect::<Vec<_>>());
+    assert!(!paths.keys().any(|k| k.starts_with(&format!("/{}/", crate::model::PRODUCT))),
+        "a served openapi path still names the hardcoded base");
+    // #5076 — rebase_doc rewrites only the paths keys; prove that is complete — NO string anywhere in the
+    // served document is /PRODUCT/-rooted under the configured base (a route value left elsewhere would leak).
+    assert!(!doc.to_string().contains(&format!("/{}/", crate::model::PRODUCT)),
+        "a /PRODUCT/-rooted string survived in the served document under the configured base: {doc}");
+    // discovery: each collection AND its openapi link name the configured base
+    let (code, disc) = crate::route(&ctx_aws, "GET", "/", None, "");
+    assert_eq!(code, 200, "{disc}");
+    // #5076 — a machine-checked vacuity guard (quality is right, not the prose comment): count the
+    // openapi links asserted and require at least one, so the loop cannot pass by checking nothing.
+    let mut openapi_links = 0;
+    for p in disc["primitives"].as_array().unwrap() {
+        assert!(p["collection"].as_str().unwrap_or("").starts_with(&format!("/{base}/")),
+            "a discovery collection is not under the configured base: {p}");
+        if let Some(link) = p["openapi"].as_str() {
+            openapi_links += 1;
+            assert!(link.starts_with(&format!("/{base}/")),
+                "a discovery openapi link is not under the configured base: {p}");
+        }
+    }
+    assert!(openapi_links > 0,
+        "no discovery openapi link was checked — the base assertion would pass vacuously if none declared one");
+    // NEGATIVE PROOF: under the configured base the old PRODUCT openapi path is not served
+    let (code_old, _) = crate::route(&ctx_aws, "GET", &format!("{lib_route}/openapi.json"), None, "");
+    assert_ne!(code_old, 200, "the hardcoded-PRODUCT openapi path must not be served under the configured base");
+    // Library byte-identical: at base = PRODUCT the document serves and names the PRODUCT base
+    let (code_lib, doc_lib) = crate::route(&ctx(&store), "GET", &format!("{lib_route}/openapi.json"), None, "");
+    assert_eq!(code_lib, 200, "{doc_lib}");
+    assert!(doc_lib["paths"].as_object().unwrap().keys().all(|k| k.starts_with(&format!("/{}/", crate::model::PRODUCT))),
+        "Library's served openapi paths changed");
+}
+
+/// #5076 ac-5069-2 — the static page fallback serves under the SAME mount the router dispatches on:
+/// `route_segment` of the base path. A Rust assertion of that normalisation, so the quality gate has Rust
+/// to mutate (a mutant on the PRODUCT fallback or the first-segment split is killed here); the end-to-end
+/// caller — static serving at the default base AND a configured base — is proven by the
+/// test-athena-gen-static-dir bats. #5134 passed the RAW `base_path`, so an unset base ("") stripped only
+/// "/" and missed every page; the normalisation is what makes a page resolve at both bases. Named base_1
+/// so generated_base1_photo_5076 executes it under the same byte-op product (it is dead code otherwise).
+#[test]
+fn base_1_static_mount_is_the_normalised_base_5076() {
+    // unset or bare base → PRODUCT: static serving finds files under /<product>/, byte-identical to before
+    assert_eq!(crate::route_segment(""), crate::model::PRODUCT, "an unset base normalises to PRODUCT");
+    assert_eq!(crate::route_segment("/"), crate::model::PRODUCT, "a bare slash is still PRODUCT");
+    // a configured base → its first segment, no trailing slash
+    assert_eq!(crate::route_segment(&format!("/{}-aws/", crate::model::PRODUCT)), format!("{}-aws", crate::model::PRODUCT),
+        "a configured base normalises to its first segment");
+    assert_eq!(crate::route_segment("/a/b/c"), "a", "a multi-segment base normalises to its first segment");
+}

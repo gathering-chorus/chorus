@@ -18,8 +18,9 @@ const LOOKUP_SIG: &str = "pub fn lookup(dir: &str, base: &str, public_base: &str
 const BASE_PREFIX: &str = "let prefix = format!(\"{base}/\");";
 const OG_ON_INDEX: &str = "rel == \"index.html\" => match template_og(b, public_base)";
 const OG_STAMP: &str = "replace_meta(&s, \"og:url\", public_base)";
-// main.rs: the page fallback passes the base + public_base into lookup
-const MAIN_CALL: &str = "static_files::lookup(&s.static_dir, &s.base_path, &s.public_base, path)";
+// main.rs: the page fallback passes the NORMALISED base (route_segment, empty→PRODUCT; #5076) and
+// public_base into lookup — so static serving finds files at the default base and any configured base.
+const MAIN_CALL: &str = "static_files::lookup(&s.static_dir, &format!(\"/{}\", route_segment(&s.base_path)), &s.public_base, path)";
 
 fn static_files_wired(t: &str) -> bool {
     t.contains(LOOKUP_SIG) && t.contains(BASE_PREFIX) && t.contains(OG_ON_INDEX) && t.contains(OG_STAMP)
