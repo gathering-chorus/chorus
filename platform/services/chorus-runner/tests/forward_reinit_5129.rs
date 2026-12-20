@@ -67,13 +67,13 @@ fn helper(dir: &Path) -> PathBuf {
     h
 }
 
-fn run(mode: &str) -> (i32, String) {
-    let d = tmp(mode);
+fn run(role: &str, mode: &str) -> (i32, String) {
+    let d = tmp(&format!("{role}-{mode}"));
     let (mut s, port) = stub(&d, mode);
     let h = helper(&d);
     std::env::set_var("CHORUS_RUNNER_URL", format!("http://127.0.0.1:{port}/mcp"));
     std::env::set_var("CHORUS_MCP_HEADERS_BIN", &h);
-    let (mut f, dir) = Forwarder::for_role("abby-normal", mode).unwrap();
+    let (mut f, dir) = Forwarder::for_role(role, mode).unwrap();
     let code = call_with(&mut f, "task_status", &serde_json::json!({"id": "probe"}), std::time::Duration::from_millis(10));
     let _ = s.kill();
     let _ = std::fs::remove_dir_all(dir);
@@ -84,22 +84,25 @@ fn run(mode: &str) -> (i32, String) {
 // One test drives both cases: they share the process env (CHORUS_RUNNER_URL), so they never run in parallel.
 #[test]
 fn a_runner_restart_no_longer_wedges_a_role_and_a_real_404_still_fails() {
-    // AC8: the runner restarted between the session's start and the call; the forwarder
-    // reopens the session once and the call goes through on the new one.
-    let (code, seen) = run("restart");
-    assert_eq!(code, 0, "the call succeeds after one reopen:\n{seen}");
-    assert!(seen.contains("tools/call s-1") && seen.contains("tools/call s-2"), "it retried on the fresh session:\n{seen}");
-    assert_eq!(seen.matches("initialize ").count(), 2, "exactly one reopen:\n{seen}");
-    // The reopen must go out WITHOUT the stale session: an initialize carrying the old s-1
-    // (`initialize s-1`) would be the runner refusing the same dead session again.
-    assert!(seen.lines().filter(|l| l.starts_with("initialize")).all(|l| l == "initialize "),
-        "every initialize is sent with no session header:\n{seen}");
+    // AC8 names both accounts: Abby's and Borg Queen's sessions were the ones wedged.
+    for role in ["abby-normal", "borg-queen"] {
+        // AC8: the runner restarted between the session's start and the call; the forwarder
+        // reopens the session once and the call goes through on the new one.
+        let (code, seen) = run(role, "restart");
+        assert_eq!(code, 0, "the call succeeds after one reopen ({role}):\n{seen}");
+        assert!(seen.contains("tools/call s-1") && seen.contains("tools/call s-2"), "it retried on the fresh session ({role}):\n{seen}");
+        assert_eq!(seen.matches("initialize ").count(), 2, "exactly one reopen ({role}):\n{seen}");
+        // The reopen must go out WITHOUT the stale session: an initialize carrying the old s-1
+        // (`initialize s-1`) would be the runner refusing the same dead session again.
+        assert!(seen.lines().filter(|l| l.starts_with("initialize")).all(|l| l == "initialize "),
+            "every initialize is sent with no session header ({role}):\n{seen}");
 
-    // Negative proof: a runner that answers 404 whatever the session is still an error,
-    // and the forwarder reopens once, never in a loop.
-    let (code, seen) = run("always404");
-    assert_ne!(code, 0, "a real 404 is not swallowed:\n{seen}");
-    assert_eq!(seen.matches("initialize ").count(), 2, "one reopen, no loop:\n{seen}");
+        // Negative proof: a runner that answers 404 whatever the session is still an error,
+        // and the forwarder reopens once, never in a loop.
+        let (code, seen) = run(role, "always404");
+        assert_ne!(code, 0, "a real 404 is not swallowed ({role}):\n{seen}");
+        assert_eq!(seen.matches("initialize ").count(), 2, "one reopen, no loop ({role}):\n{seen}");
+    }
     std::env::remove_var("CHORUS_RUNNER_URL");
     std::env::remove_var("CHORUS_MCP_HEADERS_BIN");
 }

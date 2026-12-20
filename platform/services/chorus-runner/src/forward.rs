@@ -170,8 +170,7 @@ impl Forwarder {
             return Err(format!("the HTTP runner answered {} to a fresh session", reply.status));
         }
         self.session = reply.session;
-        // A lost notification is not a failed reopen: the session is already open.
-        let _ = self.post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        let _ = self.post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?;
         Ok(())
     }
 
