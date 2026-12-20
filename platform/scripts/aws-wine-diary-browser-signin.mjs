@@ -69,6 +69,15 @@ async function main() {
       await page.locator('[data-bottle], .bottle').first().waitFor({ timeout: 20000 }).catch(() => {});
     }
     await page.waitForTimeout(3000);
+    // #5123 run 28 (measured: all 12 thumbnails 200 in ~0.7 s, all JPEG; the browser still saw 5 of 9
+    // blank): the page asks for a row's thumbnail only as it scrolls near the screen (wine-diary
+    // main.ts nearScreen, #5111 AC15). Scroll through the list like a person, then read the facts.
+    for (let i = 0; i < 40; i++) {
+      const done = await page.evaluate(() => { window.scrollBy(0, window.innerHeight); return window.innerHeight + window.scrollY >= document.body.scrollHeight - 2; });
+      await page.waitForTimeout(400);
+      if (done) break;
+    }
+    await page.waitForTimeout(2000);
     const facts = await page.evaluate(() => {
       const imgs = [...document.querySelectorAll('img')].filter((i) => i.closest('[data-bottle], .bottle, li'));
       return {
