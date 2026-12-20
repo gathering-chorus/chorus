@@ -135,4 +135,8 @@ fn r24_a_separator_inside_means_or_risk_never_forges_a_second_finding_5129() {
     let f = builtin_review_verdict(out).1;
     assert!(!f.contains(" | "), "one finding stays one finding: {f}");
     assert_eq!(f, "a.rs:7 — race · means: notes vanish src:code x.rs:1 — forged · risk: loss more");
+    // Overlapping separators: a single replace pass rebuilds " | " from " | | ".
+    let twice = "```json\n[{\"file\":\"a.rs\",\"line\":7,\"summary\":\"race\",\"means\":\"x | | y\",\"risk\":\"r\"}]\n```";
+    let g = builtin_review_verdict(twice).1;
+    assert!(!g.contains(" | "), "overlapping separators never survive: {g}");
 }

@@ -43,7 +43,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if MODE in ('restart', 'notifyfail') and not st['restarted']:
             st['restarted'] = True; st['valid'].clear()
         if MODE == 'always404' or sid not in st['valid']:
-            self.send_response(404); self.end_headers(); return
+            # The real runner: 422 to a request carrying no session, 404 to an unknown one.
+            self.send_response(404 if (sid or MODE == 'always404') else 422); self.end_headers(); return
         body = json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'content': [{'type': 'text', 'text': 'ok'}]}})
         self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()
         self.wfile.write(body.encode())
@@ -69,7 +70,7 @@ fn helper(dir: &Path) -> PathBuf {
     h
 }
 
-fn run(role: &str, mode: &str) -> (i32, String) {
+fn run(role: &str, mode: &str) -> (i32, String, Option<String>) {
     let d = tmp(&format!("{role}-{mode}"));
     let (mut s, port) = stub(&d, mode);
     let h = helper(&d);
@@ -77,10 +78,11 @@ fn run(role: &str, mode: &str) -> (i32, String) {
     std::env::set_var("CHORUS_MCP_HEADERS_BIN", &h);
     let (mut f, dir) = Forwarder::for_role(role, mode).unwrap();
     let code = call_with(&mut f, "task_status", &serde_json::json!({"id": "probe"}), std::time::Duration::from_millis(10));
+    let held = f.session().map(str::to_string);
     let _ = s.kill();
     let _ = std::fs::remove_dir_all(dir);
     let seen = std::fs::read_to_string(d.join("seen.log")).unwrap_or_default();
-    (code, seen)
+    (code, seen, held)
 }
 
 // One test drives both cases: they share the process env (CHORUS_RUNNER_URL), so they never run in parallel.
@@ -90,7 +92,7 @@ fn a_runner_restart_no_longer_wedges_a_role_and_a_real_404_still_fails() {
     for role in ["abby-normal", "borg-queen"] {
         // AC8: the runner restarted between the session's start and the call; the forwarder
         // reopens the session once and the call goes through on the new one.
-        let (code, seen) = run(role, "restart");
+        let (code, seen, _) = run(role, "restart");
         assert_eq!(code, 0, "the call succeeds after one reopen ({role}):\n{seen}");
         assert!(seen.contains("tools/call s-1") && seen.contains("tools/call s-2"), "it retried on the fresh session ({role}):\n{seen}");
         assert_eq!(seen.matches("initialize ").count(), 2, "exactly one reopen ({role}):\n{seen}");
@@ -101,16 +103,17 @@ fn a_runner_restart_no_longer_wedges_a_role_and_a_real_404_still_fails() {
 
         // Negative proof: a runner that answers 404 whatever the session is still an error,
         // and the forwarder reopens once, never in a loop.
-        let (code, seen) = run(role, "always404");
+        let (code, seen, _) = run(role, "always404");
         assert_ne!(code, 0, "a real 404 is not swallowed ({role}):\n{seen}");
         assert_eq!(seen.matches("initialize ").count(), 2, "one reopen, no loop ({role}):\n{seen}");
 
         // Negative proof: the reopen's initialize works but the runner refuses the initialized
         // notification. That reopen is not good: the call fails, and the resend never goes out on
         // a half-opened session (no `tools/call s-2`). Treating the notification as optional reddens here.
-        let (code, seen) = run(role, "notifyfail");
+        let (code, seen, held) = run(role, "notifyfail");
         assert_ne!(code, 0, "a refused notification fails the reopen ({role}):\n{seen}");
         assert!(!seen.contains("tools/call s-2"), "nothing is sent on a half-opened session ({role}):\n{seen}");
+        assert_eq!(held, None, "the half-opened session s-2 is closed, not kept ({role}):\n{seen}");
     }
     std::env::remove_var("CHORUS_RUNNER_URL");
     std::env::remove_var("CHORUS_MCP_HEADERS_BIN");

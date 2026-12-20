@@ -180,6 +180,9 @@ impl Forwarder {
         }
     }
 
+    /// The session this forwarder holds now (tests read it to prove a half-open is closed).
+    pub fn session(&self) -> Option<&str> { self.session.as_deref() }
+
     /// One stdin line → the stdout lines for it. A 401/403 re-mints once; a 404 reopens the
     /// session once.
     fn forward(&mut self, line: &str) -> Result<Vec<String>, String> {
@@ -196,7 +199,9 @@ impl Forwarder {
         // stayed wedged from 12-16. On a 404: drop the session, open a fresh one, send the line
         // once more (once per line, never a loop). Not gated on a held session, so a reopen that
         // failed on an earlier line (session left None) is tried again on the next 404.
-        if reply.status == 404 {
+        // A request with no session at all (a reopen failed on an earlier line) is answered 422 by
+        // the runner, not 404: that too reopens, or a forwarder that lost its session stays wedged.
+        if reply.status == 404 || (reply.status == 422 && self.session.is_none()) {
             self.session = None;
             self.reinit()?;
             (reply, body) = self.post(line)?;

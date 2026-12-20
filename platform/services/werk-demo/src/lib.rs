@@ -1937,7 +1937,9 @@ pub fn gate_verdict(stdout: &str, fail_on: &[u32]) -> (String, String) {
 /// separator " | " is stripped from each, so a finding's own text can never fake a finding
 /// boundary in the " | "-joined verdict string. Pure.
 fn with_means_risk(base: &str, means: Option<String>, risk: Option<String>) -> String {
-    let clean = |o: Option<String>| o.map(|v| json_unescape(&v).replace(" | ", " ")).filter(|s| !s.trim().is_empty());
+    // Strip until none is left: one pass turns " | | " back into " | ".
+    let strip = |mut v: String| { while v.contains(" | ") { v = v.replace(" | ", " "); } v };
+    let clean = |o: Option<String>| o.map(|v| strip(json_unescape(&v))).filter(|s| !s.trim().is_empty());
     let mut out = base.to_string();
     if let Some(m) = clean(means) { out += &format!(" · means: {m}"); }
     if let Some(r) = clean(risk) { out += &format!(" · risk: {r}"); }

@@ -68,3 +68,11 @@ render_red() {
   [[ "$output" == *'"cls":"f","text":"src:quality c.rs:1 — item 2 — a failure is swallowed"'* ]] || { echo "$output"; return 1; }
   [[ "$output" != *'"tag":"details"'* && "$output" != *'"cls":"means"'* ]] || { echo "no fold and no blank meaning for a raw issue: $output"; return 1; }
 }
+
+@test "AC6: a plain line that runs over two lines still shows as meaning and risk (multi-line regex)" {
+  in=$'src:code a.rs:3 — item 1 — x · means: saved notes\ncan vanish · risk: data loss\non save'
+  run run_page_fn "$in"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" != *'"plain":null'* ]] || { echo "a multi-line means/risk must still parse: $output"; return 1; }
+  [[ "$output" == *'"means":"saved notes\ncan vanish"'* ]] || { echo "$output"; return 1; }
+}
