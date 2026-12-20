@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # @test-type: unit
-# @domain: chorus
+# @domain: cicd
 # @card: #5129
 # @owner: wren
 # Covers: platform/services/chorus-go/src/page.html
