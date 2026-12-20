@@ -34,5 +34,10 @@ while IFS=$'\t' read -r label sha; do
   code="$(get -o /dev/null -w '%{http_code}' "${BASE}wine-diary-bottles/photos/${sha}")"
   if [ "$code" = 200 ]; then v=ok; else v=missing; bad=1; fi
   printf '%s\t%s\t%s\n' "$label" "$code" "$v"
+  # #5123 run 27 (6 of 9 thumbnails did not load in the browser): MEASURE each thumbnail, one line
+  # per photo, so the cause is read, not guessed. Reported only; the exit stays the photos' verdict.
+  kind="$(get "${BASE}wine-diary-bottles/photos/${sha}" | head -c 12 | od -An -tx1 | tr -d ' \n')"
+  t="$(get -o /dev/null -w '%{http_code} %{time_total}' "${BASE}wine-diary-bottles/thumbs/${sha}")"
+  printf 'thumb\t%s\t%s\t%ss\tfirst-bytes=%s\n' "$label" "${t%% *}" "${t#* }" "$kind"
 done <<< "$rows"
 exit "$bad"

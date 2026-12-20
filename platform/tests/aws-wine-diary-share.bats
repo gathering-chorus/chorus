@@ -262,6 +262,7 @@ teardown() {
   lp_b64=$(base64 < "$ROOT/platform/scripts/aws-wine-diary-label-photos.sh" | tr -d '\n')
   if ssm_run "label photos load (on the box)" "printf '%s' '$lp_b64' | base64 -d > /tmp/lp.sh && WD_TOKEN=\$(/opt/wine-diary/mint-by-name.sh aws-probe) bash /tmp/lp.sh http://127.0.0.1:3510/wine-diary-aws/" > "$BATS_TEST_TMPDIR/photos" 2>&1; then
     echo "ok  every label photo loads on AWS ($(grep -c $'\tok$' "$BATS_TEST_TMPDIR/photos") photos)"
+    grep '^thumb' "$BATS_TEST_TMPDIR/photos" | sed 's/^/    /'   # measured, read in the log (run 27)
   else
     echo "FAIL label photos on AWS:"; grep -v $'\tok$' "$BATS_TEST_TMPDIR/photos" | head -20; fail=1
   fi
