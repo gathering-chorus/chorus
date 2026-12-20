@@ -45,12 +45,15 @@ async function main() {
     page.on('console', (m) => { if (m.type() === 'error' && diag.console.length < 10) diag.console.push(m.text().replace(/\?[^\s"']*/g, '?…').slice(0, 200)); });
     page.on('requestfailed', (r) => { if (diag.failed.length < 10) diag.failed.push(`${r.method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText || 'failed'}`); });
     page.on('response', (r) => { if (r.status() >= 400 && diag.failed.length < 10) diag.failed.push(`${r.request().method()} ${new URL(r.url()).pathname} ${r.status()}`); });
-    await page.goto(base, { waitUntil: 'networkidle', timeout: 60000 });
+    // #5123 run 29: 'networkidle' never came (timed out 60 s) — wait for the document, then the steps below wait for the page's own elements
+    await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 60000 });
     // run 22 (12-19): the diary opens on its own "Sign in" button; the identity provider's form comes
     // only after it is pressed. Press it first, or the check never signs in at all.
     const start = page.getByRole('button', { name: /^sign in$/i });
-    if (await start.count()) await Promise.all([page.waitForLoadState('networkidle'), start.first().click()]);
-    await page.waitForLoadState('networkidle');
+    // run 29: network idle may never come; a short bounded wait, never a failure on its own
+    const settle = () => page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+    if (await start.count()) await Promise.all([settle(), start.first().click()]);
+    await settle();
     // the sign-in form at the identity provider (Solid community server): email + password
     // run 24 (12-19): the login form is drawn by script after the page loads, so a count() taken at once
     // saw no form and the login was skipped (no login attempt was ever recorded). Wait for it to appear.

@@ -163,13 +163,17 @@ teardown() {
   t_start=$(date +%s)   # AC3: measure start-to-ready (box start -> diary serving + sign-in) for the <300s assert
   aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || true
   aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
+  t_running=$(( $(date +%s) - t_start ))   # #5123 run 29: where start-to-ready goes (302/256/305 s)
   online=""; for _ in $(seq 1 60); do [ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$iid" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null)" = Online ] && { online=1; break; }; sleep 5; done
   [ -n "$online" ] || { echo "FAIL SSM agent never came Online on $iid"; return 1; }
+  t_online=$(( $(date +%s) - t_start ))
   WD_SRC_KEY="${WD_SRC_KEY:-src/wine-diary-src.tgz}" WD_DUMP_KEY="${WD_DUMP_KEY:-data/latest.trig}" WD_PHOTOS_KEY="${WD_PHOTOS_KEY:-data/photos.tgz}" \
     bash "$ROOT/platform/scripts/aws-wine-diary-box-deploy.sh" "$iid" || { echo "FAIL box-deploy (start: install cached binary + data + seed, no compile)"; return 1; }
+  t_deploy=$(( $(date +%s) - t_start ))
 
   # (2) re-base the box to the public path (issuer/CSP/base + CSS shim) and bring up the tunnel
   bash "$SHARE" up || { echo "share up failed — cannot run the public-URL checks"; return 1; }
+  t_share=$(( $(date +%s) - t_start ))
 
   # (#5123 R4, Silas 17:55 gap 1) the parity record goes in the pipeline's own go store, which only
   # jeffbridwell can write — a run under any other account would leave the page without a record.
@@ -181,6 +185,8 @@ teardown() {
     wc=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$AWS")
     case "$wc" in 000|502|503|524|530) sleep 5 ;; *) warm="$wc"; break ;; esac
   done
+  t_warm=$(( $(date +%s) - t_start ))
+  echo "time  since start: running ${t_running}s · ssm online ${t_online}s · deploy done ${t_deploy}s · share up ${t_share}s · url warm ${t_warm}s"
   [ -n "$warm" ] && echo "ok  public URL warm (http $warm)" || { echo "FAIL public URL never answered past the tunnel warm-up (last $wc)"; fail=1; }
 
   # public URL serves the BOX diary. SPLIT into independent checks so the red names the real one, and
