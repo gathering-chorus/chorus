@@ -216,6 +216,7 @@ s3api:head-object"   # probe (miss) -> bake -> re-probe (still miss) -> refuse
   [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: box-deploy compiled in the start path"; return 1; }
   seq_is "ssm:ensure 2GB swap
 ssm:ensure build toolchain
+ssm:ensure ImageMagick (label thumbnails)
 ssm:fetch source
 s3api:head-object"
 }
@@ -233,6 +234,7 @@ s3api:head-object"
   [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: compiled despite an uncomputable hash"; return 1; }
   seq_is "ssm:ensure 2GB swap
 ssm:ensure build toolchain
+ssm:ensure ImageMagick (label thumbnails)
 ssm:fetch source"
 }
 
@@ -248,6 +250,7 @@ ssm:fetch source"
   [[ "$output" == *"FAILED to cache"* ]] || { echo "did NOT fail loud on the cache-write failure: $output"; return 1; }
   seq_is "ssm:ensure 2GB swap
 ssm:ensure build toolchain
+ssm:ensure ImageMagick (label thumbnails)
 ssm:fetch source
 s3api:head-object
 ssm:cargo build --release -j1
@@ -301,6 +304,7 @@ ssm:cache binary to S3"
   # the probe (no install step) and reds here as well as test 5 reds on the miss side.
   seq_is "ssm:ensure 2GB swap
 ssm:ensure build toolchain
+ssm:ensure ImageMagick (label thumbnails)
 ssm:fetch source
 s3api:head-object
 ssm:install cached binary
