@@ -2251,6 +2251,33 @@ pub fn branch_diff_range(werk: &str, range: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
+/// #5123 R11 — the incremental base commit: the last reviewed commit, kept only when it is this
+/// branch's own — an ancestor of HEAD not yet on origin/main (a pre-rebase commit main already
+/// holds would make main's landed work look like this card's change, #5129). Pure over the facts.
+pub fn incremental_base(prior: Option<&str>, is_ancestor_of_head: bool, is_ancestor_of_main: bool) -> Option<String> {
+    prior.filter(|c| !c.is_empty() && is_ancestor_of_head && !is_ancestor_of_main).map(|c| c.to_string())
+}
+
+/// #5123 R11 — the SKILL review's diff range for `gate`: the whole branch (origin/main...HEAD)
+/// for gate-code, else `incremental`. gate-code's AC item (does each AC's check really test it)
+/// must see a proof added in an earlier round, so it reads the whole branch; the other findings
+/// keep #4889's incremental range. Pure.
+pub fn skill_review_range(gate: &str, incremental: &str) -> String {
+    if gate == "code" { "origin/main...HEAD".to_string() } else { incremental.to_string() }
+}
+
+/// #5123 R11 — both ranges a gate round reads, measured from `werk`: `.0` the incremental base
+/// (None = whole branch) that /code-review, /security-review and the ledger carry read from; `.1`
+/// the SKILL review's diff range (the whole branch for gate-code, the incremental range
+/// otherwise). run_one_gate and the R11a temp-repo test share this one path, so deleting the
+/// gate-code choice reddens the test.
+pub fn gate_ranges(werk: &str, gate: &str, prior: Option<&str>) -> (Option<String>, String) {
+    let anc = |target: &str, c: &str| run_in_dir(werk, "git", &["merge-base", "--is-ancestor", c, target]).is_ok();
+    let since = prior.and_then(|c| incremental_base(Some(c), !c.is_empty() && anc("HEAD", c), anc("origin/main", c)));
+    let incremental = since.as_deref().map(|c| format!("{c}..HEAD")).unwrap_or_else(|| "origin/main...HEAD".to_string());
+    (since, skill_review_range(gate, &incremental))
+}
+
 fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
     if !wait_for_memory_floor(home, role, card, gate, round) {
         record_gate(home, role, card, gate, "error",
@@ -2290,10 +2317,11 @@ fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
     // reviewed commit only when that commit is this branch's own: one that main already holds (a
     // round from before a rebase onto a landed card) would make main's landed work look like this
     // card's change. Then the round reads the whole branch.
-    let since = prior.as_ref().map(|(c, _)| c.clone())
-        .filter(|c| !c.is_empty() && run_in_dir(&werk, "git", &["merge-base", "--is-ancestor", c, "HEAD"]).is_ok())
-        .filter(|c| run_in_dir(&werk, "git", &["merge-base", "--is-ancestor", c, "origin/main"]).is_err());
-    let range = since.as_ref().map(|c| format!("{c}..HEAD")).unwrap_or_else(|| "origin/main...HEAD".to_string());
+    // #5123 R11 — gate_ranges makes both choices from the werk: `since` (incremental base for
+    // /code-review, /security-review and the ledger) and `range` (the SKILL review's diff — the
+    // whole branch for gate-code, so an AC proof from an earlier round is in range; incremental
+    // otherwise). One path, shared with the R11a temp-repo test.
+    let (since, range) = gate_ranges(&werk, gate, prior.as_ref().map(|(c, _)| c.as_str()));
     let delta_files: Option<Vec<String>> = since.as_ref().map(|c| {
         run_in_dir(&werk, "git", &["diff", "--name-only", &format!("{c}..HEAD")]).unwrap_or_default()
             .lines().map(str::to_string).filter(|l| !l.is_empty()).collect()

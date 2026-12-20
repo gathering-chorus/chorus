@@ -76,7 +76,9 @@ async function main() {
         // run 22: no password box was read as signed in while the page still offered "Sign in"
         hasPassword: !!document.querySelector('input[type=password]'),
         title: document.title,
-        controls: [...document.querySelectorAll('button, a')].map((b) => (b.textContent || '').trim()).slice(0, 50),
+        // only controls a person can see: a hidden Sign in link in the signed-in page is not an offer
+        controls: [...document.querySelectorAll('button, a')].filter((b) => b.getClientRects().length > 0 && getComputedStyle(b).visibility !== 'hidden')
+          .map((b) => (b.textContent || '').trim()).slice(0, 50),
         bottleCount: document.querySelectorAll('[data-bottle], .bottle').length,
         imagesTotal: imgs.length,
         imagesLoaded: imgs.filter((i) => i.complete && i.naturalWidth > 0).length,

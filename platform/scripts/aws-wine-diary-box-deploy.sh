@@ -28,6 +28,10 @@ ssm_run "ensure 2GB swap" 'test -f /swapfile || (sudo dd if=/dev/zero of=/swapfi
 # 2. toolchain (idempotent): rustup + clang/cmake for librocksdb-sys
 ssm_run "ensure build toolchain" 'command -v cargo >/dev/null || (sudo dnf -y install gcc gcc-c++ clang cmake make >/dev/null 2>&1; curl -sSf https://sh.rustup.rs | sh -s -- -y >/dev/null 2>&1); ~/.cargo/bin/cargo --version 2>/dev/null || cargo --version' || exit 1
 
+# 2b. label thumbnails (#5141): the diary shrinks label photos with ImageMagick at /usr/bin/convert on
+#     Linux (sips on macOS). AL2023 packages ImageMagick 6, whose convert is at that path. Idempotent.
+ssm_run "ensure ImageMagick (label thumbnails)" 'test -x /usr/bin/convert || sudo dnf -y install ImageMagick >/dev/null 2>&1; test -x /usr/bin/convert && /usr/bin/convert -version | head -1' || exit 1
+
 # 3. source + build (cache the binary on S3 by the DETERMINISTIC SOURCE CONTENT HASH — NOT the tarball
 #    ETag, which was non-deterministic and never hit, so every run recompiled; that was the #5123 run-16
 #    timeout. image.sh hash is the same key the AMI is tagged with, so build + image agree on "source".)
