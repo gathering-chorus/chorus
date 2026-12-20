@@ -160,7 +160,22 @@ impl Forwarder {
         Ok((reply, String::from_utf8_lossy(&out.stdout).to_string()))
     }
 
-    /// One stdin line → the stdout lines for it. A 401/403 re-mints once.
+    /// #5129 AC8 — open a new MCP session after the runner dropped the old one: initialize,
+    /// keep the new Mcp-Session-Id, then the initialized notification.
+    fn reinit(&mut self) -> Result<(), String> {
+        let init = json!({"jsonrpc": "2.0", "id": "chorus-runner-reinit", "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "chorus-runner-forward", "version": "1"}}});
+        let (reply, _) = self.post(&init.to_string())?;
+        if reply.status >= 400 || reply.status == 0 {
+            return Err(format!("the HTTP runner answered {} to a fresh session", reply.status));
+        }
+        self.session = reply.session;
+        let _ = self.post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?;
+        Ok(())
+    }
+
+    /// One stdin line → the stdout lines for it. A 401/403 re-mints once; a 404 on a held
+    /// session reopens the session once.
     fn forward(&mut self, line: &str) -> Result<Vec<String>, String> {
         let (mut reply, mut body) = self.post(line)?;
         if reply.status == 401 || reply.status == 403 {
@@ -169,6 +184,15 @@ impl Forwarder {
         }
         if reply.status == 401 || reply.status == 403 {
             return Err(format!("the HTTP runner refused {}'s credential ({}) after a fresh mint", self.role, reply.status));
+        }
+        // #5129 AC8 — the runner answers 404 to an Mcp-Session-Id it no longer holds (it expired,
+        // measured 12-20; a runner restart does the same), and Abby's and Borg Queen's sessions
+        // stayed wedged from 12-16. On a 404 with a session held: drop it, open a fresh session,
+        // send the line once more.
+        if reply.status == 404 && self.session.is_some() {
+            self.session = None;
+            self.reinit()?;
+            (reply, body) = self.post(line)?;
         }
         if reply.status >= 400 || reply.status == 0 {
             return Err(format!("the HTTP runner answered {}", reply.status));

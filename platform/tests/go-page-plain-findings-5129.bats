@@ -1,0 +1,40 @@
+#!/usr/bin/env bats
+# @test-type: unit
+# @domain: chorus
+# @card: #5129
+# @owner: wren
+# Covers: platform/services/chorus-go/src/page.html
+# #5129 AC6 (Jeff 12-20: "i get 1000 words on each issue that i cant understand") — the go page
+# shows each red issue as its plain meaning and the risk if not fixed now, with the raw finding
+# folded shut. The page reads them from the stored finding text, so the signed digest covers them.
+
+PAGE="${BATS_TEST_DIRNAME}/../services/chorus-go/src/page.html"
+
+# Run the page's own two functions (not a copy) on an input and print JSON.
+run_page_fn() {
+  node -e '
+    const fs = require("fs");
+    const src = fs.readFileSync(process.argv[1], "utf8");
+    const pick = (name) => { const m = new RegExp("function " + name + "\\([\\s\\S]*?\\n}").exec(src); if (!m) throw new Error("missing " + name); return m[0]; };
+    eval(pick("splitFindings") + "\n" + pick("plainOf") + "\nglobalThis.splitFindings=splitFindings; globalThis.plainOf=plainOf;");
+    const out = splitFindings(process.argv[2]).map((r) => ({ raw: r, plain: plainOf(r) }));
+    console.log(JSON.stringify(out));
+  ' "$PAGE" "$1"
+}
+
+@test "AC6: an issue with plain lines shows its meaning and risk, raw kept for the fold" {
+  in='src:code a.rs:3 — item 1 — the start is detached · means: a failed box start still says starting · risk: you think the copy is up when it is not | src:arch b.rs:9 — item 3 — reads the store · means: a script writes the page store directly · risk: low, one script'
+  run run_page_fn "$in"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'"means":"a failed box start still says starting"'* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *'"risk":"you think the copy is up when it is not"'* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *'"means":"a script writes the page store directly"'* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *'item 1 — the start is detached'* ]] || { echo "the raw finding must stay for the fold: $output"; return 1; }
+}
+
+@test "AC6 NEGATIVE PROOF: an issue without plain lines is shown raw, never hidden behind an empty summary" {
+  in='src:quality c.rs:1 — item 2 — a failure is swallowed | src:code d.rs:4 — item 1 — x · means:  · risk: '
+  run run_page_fn "$in"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(printf '%s' "$output" | grep -o '"plain":null' | wc -l | tr -d ' ')" = 2 ] || { echo "both must fall back to raw: $output"; return 1; }
+}

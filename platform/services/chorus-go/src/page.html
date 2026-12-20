@@ -26,6 +26,12 @@ button:disabled { opacity:.45; }
 .red { border-left:4px solid var(--no); padding:8px 10px; border-radius:6px; background:color-mix(in srgb, var(--no) 10%, transparent); }
 .red b { color:var(--no); }
 .red .f { font-size:.92rem; white-space:pre-wrap; overflow-wrap:anywhere; }
+/* #5129 AC6 — per issue: what it means, the risk if not fixed now; the raw finding folded shut */
+.red .issue { margin-top:8px; }
+.red .means { font-weight:600; }
+.red .risk { color:var(--muted); font-size:.95rem; }
+.red details { font-size:.85rem; color:var(--muted); }
+.red details .f { margin-top:4px; }
 </style>
 </head>
 <body>
@@ -66,6 +72,13 @@ async function registerPage() {
     } catch (e) { say(`Not registered: ${e.message || e}`); $("reg").disabled = false; }
   };
 }
+// #5129 AC6 — a gate's stored findings are issues joined by " | "; each may end with
+// " · means: <plain line> · risk: <if not fixed now>", written by the review.
+function splitFindings(s) { return String(s || "").split(" | ").map((x) => x.trim()).filter(Boolean); }
+function plainOf(raw) {
+  const m = /\s·\s*means:\s*(.+?)\s·\s*risk:\s*(.+)$/.exec(raw);
+  return m && m[1].trim() && m[2].trim() ? { means: m[1].trim(), risk: m[2].trim() } : null;
+}
 // #4505: Jeff's one list of asks. Each decision is its own passkey signature over that ask's exact action.
 async function approvalsPage() {
   $("head").textContent = "Waiting on you";
@@ -90,12 +103,26 @@ async function approvalsPage() {
     const yes = document.createElement("button"); yes.className = "go"; yes.textContent = "Approve";
     const no = document.createElement("button"); no.className = "no"; no.textContent = "Decline";
     const note = document.createElement("div"); note.className = "meta";
-    // #5129 S2 — each red review this go overrules, with the stored findings (text only, never HTML)
+    // #5129 S2 — each red review this go overrules, with the stored findings (text only, never HTML).
+    // #5129 AC6 (Jeff 12-20: "i get 1000 words on each issue that i cant understand") — each issue
+    // shows its plain meaning and the risk if not fixed now, both written by the review inside the
+    // stored finding (so the signed digest covers them); the raw finding is folded shut underneath.
+    // An issue with no plain lines shows its raw text open: a finding is never hidden.
     const reds = (a.reds || []).map((r) => {
       const box = document.createElement("div"); box.className = "red";
       const h = document.createElement("b"); h.textContent = `${r.gate} review: RED`;
-      const f = document.createElement("div"); f.className = "f"; f.textContent = r.findings;
-      box.append(h, f); return box;
+      box.append(h);
+      for (const raw of splitFindings(r.findings)) {
+        const issue = document.createElement("div"); issue.className = "issue";
+        const p = plainOf(raw);
+        if (!p) { const f = document.createElement("div"); f.className = "f"; f.textContent = raw; issue.append(f); box.append(issue); continue; }
+        const means = document.createElement("div"); means.className = "means"; means.textContent = p.means;
+        const risk = document.createElement("div"); risk.className = "risk"; risk.textContent = `Risk if not fixed now: ${p.risk}`;
+        const more = document.createElement("details"); const s = document.createElement("summary"); s.textContent = "the review's words";
+        const f = document.createElement("div"); f.className = "f"; f.textContent = raw; more.append(s, f);
+        issue.append(means, risk, more); box.append(issue);
+      }
+      return box;
     });
     if (reds.length) { yes.textContent = `Go, overruling ${reds.length} red review${reds.length > 1 ? "s" : ""}`; }
     row.append(yes, no); card.append(t, m, act, ...reds, row, note); $("asks").append(card);

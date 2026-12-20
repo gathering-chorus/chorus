@@ -18,6 +18,24 @@ fn findings_in_the_reply_fail_with_file_line_and_summary() {
     assert_eq!(f, "a/b.rs:42 — race between read and truncate drops bytes");
 }
 
+// #5129 AC6 — means/risk ride the finding text as one string, so the existing waiver digest covers
+// exactly what Jeff is shown. They are appended only when present.
+#[test]
+fn ac6_means_and_risk_ride_the_finding_text_and_are_optional_5129() {
+    let with = "```json\n[{\"file\":\"a.rs\",\"line\":7,\"summary\":\"race drops bytes\",\"means\":\"saved notes can vanish\",\"risk\":\"data loss on every concurrent save\"}]\n```";
+    assert_eq!(builtin_review_verdict(with).1,
+        "a.rs:7 — race drops bytes · means: saved notes can vanish · risk: data loss on every concurrent save");
+
+    // Negative proof: a finding WITHOUT means/risk (e.g. /code-review) renders raw — never an empty
+    // " · means:" suffix that would show Jeff a blank summary and hide the finding behind it. An
+    // implementation that appended the suffix unconditionally reddens here.
+    let without = "```json\n[{\"file\":\"a.rs\",\"line\":7,\"summary\":\"race drops bytes\"}]\n```";
+    let f = builtin_review_verdict(without).1;
+    assert_eq!(f, "a.rs:7 — race drops bytes");
+    assert!(!f.contains("means:") && !f.contains("risk:") && !f.contains(" · "),
+        "no empty means/risk suffix when the finding carries neither: {f}");
+}
+
 #[test]
 fn an_empty_findings_list_passes() {
     assert_eq!(builtin_review_verdict("No issues found.\n```json\n[]\n```\n"), ("pass".to_string(), "no findings".to_string()));

@@ -83,6 +83,27 @@ fn negative_proof_a_go_already_asked_this_round_is_not_asked_again() {
     assert!(!go_already_asked(&(w + &asked.replace(R, "next").replace(P, "next-p")), 7, R, P), "another round's ask does not count");
 }
 
+// #5129 AC7 — the ask is ROUND-STRICT: a go asked in an EARLIER round must NOT suppress the row
+// for a NEW round that shares the patch (a content-preserving rebase churns the round sha but
+// keeps the patch). The go row Jeff signs is bound to the round, so the new round needs its own
+// row. Under the old patch-first key this read "already asked" and #5123 showed Jeff "nothing
+// waiting" while run 33 waited (12-20). Negative proof: same patch P, earlier round, not asked.
+#[test]
+fn ac7_a_new_round_is_asked_even_when_the_patch_is_unchanged_5129() {
+    let base = gates("pass") + &owner() + &nav();
+    // An ask recorded in an EARLIER round "r-old", at the SAME patch P as the current round R.
+    let asked_earlier_round_same_patch =
+        format!("{{\"ts\":2,\"event\":\"demo.go.asked\",\"role\":\"wren\",\"card_id\":7,\"trace_id\":\"run\",\"round\":\"r-old\",\"patch_id\":\"{P}\"}}\n");
+    // Round-strict: the earlier round's ask does not count for round R, so a fresh row must post.
+    // (Under the old `line_keyed` patch-first key this returned true and wedged the land.)
+    assert!(!go_already_asked(&(base.clone() + &asked_earlier_round_same_patch), 7, R, P),
+        "a new round (same patch {P}) must still be asked — the go signature is round-bound");
+    // The SAME round is still deduped: one round never posts a second row.
+    let asked_this_round =
+        format!("{{\"ts\":3,\"event\":\"demo.go.asked\",\"role\":\"wren\",\"card_id\":7,\"trace_id\":\"run\",\"round\":\"{R}\",\"patch_id\":\"{P}\"}}\n");
+    assert!(go_already_asked(&(base + &asked_this_round), 7, R, P), "the same round is asked only once");
+}
+
 #[test]
 fn negative_proof_a_localhost_show_link_blocks_the_go() {
     // AC8 (Jeff 08:53): "all links must be wifi not localhost"
