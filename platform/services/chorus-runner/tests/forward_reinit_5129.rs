@@ -90,6 +90,10 @@ fn a_runner_restart_no_longer_wedges_a_role_and_a_real_404_still_fails() {
     assert_eq!(code, 0, "the call succeeds after one reopen:\n{seen}");
     assert!(seen.contains("tools/call s-1") && seen.contains("tools/call s-2"), "it retried on the fresh session:\n{seen}");
     assert_eq!(seen.matches("initialize ").count(), 2, "exactly one reopen:\n{seen}");
+    // The reopen must go out WITHOUT the stale session: an initialize carrying the old s-1
+    // (`initialize s-1`) would be the runner refusing the same dead session again.
+    assert!(seen.lines().filter(|l| l.starts_with("initialize")).all(|l| l == "initialize "),
+        "every initialize is sent with no session header:\n{seen}");
 
     // Negative proof: a runner that answers 404 whatever the session is still an error,
     // and the forwarder reopens once, never in a loop.

@@ -1107,10 +1107,16 @@ pub fn vouch_missing(witness: &str, card: u64, round: &str, patch: &str, owner: 
 /// (the old `line_keyed`) matched run 33's unchanged patch to an earlier round's ask and posted
 /// nothing, so #5123 showed Jeff "nothing waiting" while it waited (12-20). The land's rebase
 /// tolerance (`line_keyed`/`jeff_go_recorded`) is deliberately left unchanged — only the ask is
-/// strict; `_patch` stays for call-site parity.
-pub fn go_already_asked(witness: &str, card: u64, round: &str, _patch: &str) -> bool {
+/// strict.
+/// #5129 r23 — keyed on RUN + round, not round alone: the signed go is bound to card+run+round, so
+/// a later run of the same round (a re-run on the same HEAD) needs its own ask. The demo.go.asked
+/// line carries the run as its `trace_id`.
+pub fn go_already_asked(witness: &str, card: u64, run: &str, round: &str) -> bool {
     let card_key = format!("\"card_id\":{},", card);
-    witness.lines().any(|l| l.contains("\"event\":\"demo.go.asked\"") && l.contains(&card_key) && line_in_round(l, round))
+    let run_key = format!("\"trace_id\":\"{run}\"");
+    witness.lines().any(|l| {
+        l.contains("\"event\":\"demo.go.asked\"") && l.contains(&card_key) && l.contains(&run_key) && line_in_round(l, round)
+    })
 }
 
 /// #4875 (Jeff 09:17 "yes add the ac"; 09:28 one parser) — the card's AC as a phone-sized
@@ -1914,19 +1920,28 @@ pub fn gate_verdict(stdout: &str, fail_on: &[u32]) -> (String, String) {
         };
         let at = extract_json_str(o, "where").map(|v| json_unescape(&v)).unwrap_or_default();
         let what = extract_json_str(o, "what").map(|v| json_unescape(&v)).unwrap_or_default();
-        // #5129 AC6 — means/risk ride the finding text (one string the waiver digest covers),
-        // each appended only when present so a finding without them stays raw, never an empty suffix.
-        let means = extract_json_str(o, "means").map(|v| json_unescape(&v)).unwrap_or_default();
-        let risk = extract_json_str(o, "risk").map(|v| json_unescape(&v)).unwrap_or_default();
-        let mut line = format!("{at} — item {item} — {what}");
-        if !means.is_empty() { line += &format!(" · means: {means}"); }
-        if !risk.is_empty() { line += &format!(" · risk: {risk}"); }
-        if fail_on.is_empty() || fail_on.contains(&item) { fails.push(line) } else { notes.push(line) }
+        // #5129 r23 — classify block vs note on the RAW finding (by its item number), THEN decorate.
+        // means/risk are a display concern (AC6), never a basis for the verdict.
+        let raw = format!("{at} — item {item} — {what}");
+        let decorated = with_means_risk(&raw, extract_json_str(o, "means"), extract_json_str(o, "risk"));
+        if fail_on.is_empty() || fail_on.contains(&item) { fails.push(decorated) } else { notes.push(decorated) }
     }
     let result = if fails.is_empty() { "pass" } else { "fail" };
     let mut all = fails;
     all.extend(notes.into_iter().map(|n| format!("note: {n}")));
     (result.to_string(), if all.is_empty() { "no findings".to_string() } else { all.join(" | ") })
+}
+
+/// #5129 r23 — append the plain-words means/risk to a finding, each only when present. ONE place
+/// (arch review: the append was duplicated in gate_verdict and builtin_review_verdict). The join
+/// separator " | " is stripped from each, so a finding's own text can never fake a finding
+/// boundary in the " | "-joined verdict string. Pure.
+fn with_means_risk(base: &str, means: Option<String>, risk: Option<String>) -> String {
+    let clean = |o: Option<String>| o.map(|v| json_unescape(&v).replace(" | ", " ")).filter(|s| !s.trim().is_empty());
+    let mut out = base.to_string();
+    if let Some(m) = clean(means) { out += &format!(" · means: {m}"); }
+    if let Some(r) = clean(risk) { out += &format!(" · risk: {r}"); }
+    out
 }
 
 /// Build the headless system prompt for a review: its SKILL.md plus a strict output
@@ -3095,15 +3110,9 @@ pub fn builtin_review_verdict(stdout: &str) -> (String, String) {
         let line = o.find("\"line\"").map(|k| o[k + 6..].trim_start().trim_start_matches(':').trim_start()
             .chars().take_while(|c| c.is_ascii_digit()).collect::<String>()).unwrap_or_default();
         let what = extract_json_str(o, "summary").map(|v| json_unescape(&v)).unwrap_or_default();
-        // #5129 AC6 — means/risk ride the finding text (one string), so the existing waiver digest
-        // covers exactly what Jeff is shown. Each is appended only when present; a finding without
-        // them (e.g. /code-review) stays raw, never an empty " · means:" that hides behind a blank.
-        let means = extract_json_str(o, "means").map(|v| json_unescape(&v)).unwrap_or_default();
-        let risk = extract_json_str(o, "risk").map(|v| json_unescape(&v)).unwrap_or_default();
-        let mut rendered = format!("{file}:{line} — {what}");
-        if !means.is_empty() { rendered += &format!(" · means: {means}"); }
-        if !risk.is_empty() { rendered += &format!(" · risk: {risk}"); }
-        rendered
+        // #5129 AC6 — means/risk ride the finding text (one string the waiver digest covers), each
+        // only when present; absent (e.g. /code-review) stays raw. Shared helper with gate_verdict (r23).
+        with_means_risk(&format!("{file}:{line} — {what}"), extract_json_str(o, "means"), extract_json_str(o, "risk"))
     }).collect();
     if lines.is_empty() { ("pass".to_string(), "no findings".to_string()) } else { ("fail".to_string(), lines.join(" | ")) }
 }
@@ -3447,7 +3456,7 @@ pub fn run_demo() -> R<DemoOutcome> {
         let line = vouch_line(card, &by, &as_, &round, &patch, &opt("--shown"), &opt("--proven"), &opt("--not-proven"), &opt("--why"));
         { use std::io::Write as _; let mut f = fs::OpenOptions::new().create(true).append(true).open(&witness_path).map_err(|e| e.to_string())?; f.write_all(line.as_bytes()).map_err(|e| e.to_string())?; }
         let witness = fs::read_to_string(&witness_path).unwrap_or_default();
-        if go_already_asked(&witness, card, &round, &patch) {
+        if go_already_asked(&witness, card, &run_id, &round) {
             return Ok(DemoOutcome { message: format!("{as_} vouch recorded for #{card}; the go already reached Jeff for this round — nothing more sent"), exit: 0 });
         }
         // one reader of the card's AC: borg-prove's (Jeff 09:28); a failed read is "" → refused

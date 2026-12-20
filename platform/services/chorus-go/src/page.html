@@ -79,6 +79,24 @@ function plainOf(raw) {
   const m = /\s·\s*means:\s*(.+?)\s·\s*risk:\s*(.+)$/.exec(raw);
   return m && m[1].trim() && m[2].trim() ? { means: m[1].trim(), risk: m[2].trim() } : null;
 }
+// #5129 AC6 — one red review as Jeff sees it: per issue its plain meaning, the risk if not
+// fixed now, and the review's own words folded shut; an issue with no plain lines shows raw, open.
+function redBox(r) {
+  const box = document.createElement("div"); box.className = "red";
+  const h = document.createElement("b"); h.textContent = `${r.gate} review: RED`;
+  box.append(h);
+  for (const raw of splitFindings(r.findings)) {
+    const issue = document.createElement("div"); issue.className = "issue";
+    const p = plainOf(raw);
+    if (!p) { const f = document.createElement("div"); f.className = "f"; f.textContent = raw; issue.append(f); box.append(issue); continue; }
+    const means = document.createElement("div"); means.className = "means"; means.textContent = p.means;
+    const risk = document.createElement("div"); risk.className = "risk"; risk.textContent = `Risk if not fixed now: ${p.risk}`;
+    const more = document.createElement("details"); const s = document.createElement("summary"); s.textContent = "the review's words";
+    const f = document.createElement("div"); f.className = "f"; f.textContent = raw; more.append(s, f);
+    issue.append(means, risk, more); box.append(issue);
+  }
+  return box;
+}
 // #4505: Jeff's one list of asks. Each decision is its own passkey signature over that ask's exact action.
 async function approvalsPage() {
   $("head").textContent = "Waiting on you";
@@ -108,22 +126,7 @@ async function approvalsPage() {
     // shows its plain meaning and the risk if not fixed now, both written by the review inside the
     // stored finding (so the signed digest covers them); the raw finding is folded shut underneath.
     // An issue with no plain lines shows its raw text open: a finding is never hidden.
-    const reds = (a.reds || []).map((r) => {
-      const box = document.createElement("div"); box.className = "red";
-      const h = document.createElement("b"); h.textContent = `${r.gate} review: RED`;
-      box.append(h);
-      for (const raw of splitFindings(r.findings)) {
-        const issue = document.createElement("div"); issue.className = "issue";
-        const p = plainOf(raw);
-        if (!p) { const f = document.createElement("div"); f.className = "f"; f.textContent = raw; issue.append(f); box.append(issue); continue; }
-        const means = document.createElement("div"); means.className = "means"; means.textContent = p.means;
-        const risk = document.createElement("div"); risk.className = "risk"; risk.textContent = `Risk if not fixed now: ${p.risk}`;
-        const more = document.createElement("details"); const s = document.createElement("summary"); s.textContent = "the review's words";
-        const f = document.createElement("div"); f.className = "f"; f.textContent = raw; more.append(s, f);
-        issue.append(means, risk, more); box.append(issue);
-      }
-      return box;
-    });
+    const reds = (a.reds || []).map(redBox);
     if (reds.length) { yes.textContent = `Go, overruling ${reds.length} red review${reds.length > 1 ? "s" : ""}`; }
     row.append(yes, no); card.append(t, m, act, ...reds, row, note); $("asks").append(card);
     if (a.state && a.state !== "signed-not-sent") { note.textContent = a.state; }

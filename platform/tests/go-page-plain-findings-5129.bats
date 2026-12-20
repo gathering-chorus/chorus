@@ -15,7 +15,7 @@ run_page_fn() {
   node -e '
     const fs = require("fs");
     const src = fs.readFileSync(process.argv[1], "utf8");
-    const pick = (name) => { const m = new RegExp("function " + name + "\\([\\s\\S]*?\\n}").exec(src); if (!m) throw new Error("missing " + name); return m[0]; };
+    const pick = (name) => { const one = new RegExp("^function " + name + "\\(.*\\}$", "m").exec(src); const m = one || new RegExp("^function " + name + "\\([\\s\\S]*?\\n}", "m").exec(src); if (!m) throw new Error("missing " + name); return m[0]; };
     eval(pick("splitFindings") + "\n" + pick("plainOf") + "\nglobalThis.splitFindings=splitFindings; globalThis.plainOf=plainOf;");
     const out = splitFindings(process.argv[2]).map((r) => ({ raw: r, plain: plainOf(r) }));
     console.log(JSON.stringify(out));
@@ -37,4 +37,34 @@ run_page_fn() {
   run run_page_fn "$in"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ "$(printf '%s' "$output" | grep -o '"plain":null' | wc -l | tr -d ' ')" = 2 ] || { echo "both must fall back to raw: $output"; return 1; }
+}
+
+# The page's real redBox, run against a minimal stand-in document; prints what each issue shows.
+render_red() {
+  node -e '
+    const fs = require("fs");
+    const src = fs.readFileSync(process.argv[1], "utf8");
+    const pick = (name) => { const one = new RegExp("^function " + name + "\\(.*\\}$", "m").exec(src); const m = one || new RegExp("^function " + name + "\\([\\s\\S]*?\\n}", "m").exec(src); if (!m) throw new Error("missing " + name); return m[0]; };
+    const el = (tag) => ({ tag, className: "", textContent: "", children: [], append(...c) { this.children.push(...c); } });
+    globalThis.document = { createElement: el };
+    eval(pick("splitFindings") + "\n" + pick("plainOf") + "\n" + pick("redBox") + "\nglobalThis.redBox=redBox;");
+    const box = redBox({ gate: "code", findings: process.argv[2] });
+    const show = (n) => ({ tag: n.tag, cls: n.className, text: n.textContent, kids: n.children.map(show) });
+    console.log(JSON.stringify(show(box)));
+  ' "$PAGE" "$1"
+}
+
+@test "AC6: the go page renders meaning and risk up front, the review's words folded in details" {
+  run render_red 'src:code a.rs:3 — item 1 — the start is detached · means: a failed box start still says starting · risk: you think the copy is up when it is not'
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'"cls":"means","text":"a failed box start still says starting"'* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *'"text":"Risk if not fixed now: you think the copy is up when it is not"'* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *'"tag":"details"'*'"text":"src:code a.rs:3 — item 1 — the start is detached'* ]] || { echo "the raw words must sit inside details: $output"; return 1; }
+}
+
+@test "AC6 NEGATIVE PROOF: the go page renders an issue without plain lines raw and open, no details fold" {
+  run render_red 'src:quality c.rs:1 — item 2 — a failure is swallowed'
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *'"cls":"f","text":"src:quality c.rs:1 — item 2 — a failure is swallowed"'* ]] || { echo "$output"; return 1; }
+  [[ "$output" != *'"tag":"details"'* && "$output" != *'"cls":"means"'* ]] || { echo "no fold and no blank meaning for a raw issue: $output"; return 1; }
 }
