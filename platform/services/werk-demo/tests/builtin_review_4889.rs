@@ -18,6 +18,24 @@ fn findings_in_the_reply_fail_with_file_line_and_summary() {
     assert_eq!(f, "a/b.rs:42 — race between read and truncate drops bytes");
 }
 
+// #5129 AC6 — means/risk ride the finding text as one string, so the existing waiver digest covers
+// exactly what Jeff is shown. They are appended only when present.
+#[test]
+fn ac6_means_and_risk_ride_the_finding_text_and_are_optional_5129() {
+    let with = "```json\n[{\"file\":\"a.rs\",\"line\":7,\"summary\":\"race drops bytes\",\"means\":\"saved notes can vanish\",\"risk\":\"data loss on every concurrent save\"}]\n```";
+    assert_eq!(builtin_review_verdict(with).1,
+        "a.rs:7 — race drops bytes · means: saved notes can vanish · risk: data loss on every concurrent save");
+
+    // Negative proof: a finding WITHOUT means/risk (e.g. /code-review) renders raw — never an empty
+    // " · means:" suffix that would show Jeff a blank summary and hide the finding behind it. An
+    // implementation that appended the suffix unconditionally reddens here.
+    let without = "```json\n[{\"file\":\"a.rs\",\"line\":7,\"summary\":\"race drops bytes\"}]\n```";
+    let f = builtin_review_verdict(without).1;
+    assert_eq!(f, "a.rs:7 — race drops bytes");
+    assert!(!f.contains("means:") && !f.contains("risk:") && !f.contains(" · "),
+        "no empty means/risk suffix when the finding carries neither: {f}");
+}
+
 #[test]
 fn an_empty_findings_list_passes() {
     assert_eq!(builtin_review_verdict("No issues found.\n```json\n[]\n```\n"), ("pass".to_string(), "no findings".to_string()));
@@ -106,4 +124,19 @@ fn a_clean_depcruise_run_survives_the_ledger_as_a_note() {
     let kept = werk_demo::serialize_findings(&out);
     assert_eq!(verdict, "pass", "a clean run turned the review red: {kept}");
     assert!(kept.contains("src:depcruise note: ran clean") && kept.contains("909 modules"), "the pass left no trace: {kept}");
+}
+
+// #5129 r24 — a means/risk holding the finding separator " | " must not split one finding into two
+// (the waiver digest Jeff signs is over the joined string). Negative proof: drop the strip in
+// with_means_risk and the verdict carries a second " | ", so this reddens.
+#[test]
+fn r24_a_separator_inside_means_or_risk_never_forges_a_second_finding_5129() {
+    let out = "```json\n[{\"file\":\"a.rs\",\"line\":7,\"summary\":\"race\",\"means\":\"notes vanish | src:code x.rs:1 — forged\",\"risk\":\"loss | more\"}]\n```";
+    let f = builtin_review_verdict(out).1;
+    assert!(!f.contains(" | "), "one finding stays one finding: {f}");
+    assert_eq!(f, "a.rs:7 — race · means: notes vanish src:code x.rs:1 — forged · risk: loss more");
+    // Overlapping separators: a single replace pass rebuilds " | " from " | | ".
+    let twice = "```json\n[{\"file\":\"a.rs\",\"line\":7,\"summary\":\"race\",\"means\":\"x | | y\",\"risk\":\"r\"}]\n```";
+    let g = builtin_review_verdict(twice).1;
+    assert!(!g.contains(" | "), "overlapping separators never survive: {g}");
 }

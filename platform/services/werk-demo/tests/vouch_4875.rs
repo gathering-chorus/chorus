@@ -1,13 +1,16 @@
 // @test-type: unit — pure: the vouch decision over a witness string; no door, no network.
 // @domain: decisions
-// @card: #4875
+// @card: #4875, #5129
 //! #4875 AC2/AC3: the go reaches Jeff only when every gate passed for this round, the owner
 //! vouched with what was shown, proven and not proven, and the navigator (a different role)
 //! vouched too. Each missing piece is named; a negative proof for each.
+//! #5129 AC7/r23: the go ask is keyed on run + round, so a new round — or a new run of the same
+//! round — is asked again (the #5123 "nothing waiting" wedge).
 use werk_demo::{may_post_go, owner_post_nudge, ac_checklist, ac_unfinished, borg_prove_beside, go_already_asked, jeff_go_message, reachable_link, vouch_line, vouch_missing};
 
 const R: &str = "round-abc";
 const P: &str = "patch-1";
+const RUN: &str = "run";
 
 fn gates(result: &str) -> String {
     werk_demo::REQUIRED_GATES.iter()
@@ -78,9 +81,43 @@ fn negative_proof_a_go_already_asked_this_round_is_not_asked_again() {
     // Kade b1c438aeb (1): a third vouch after both must not send Jeff a second row or message.
     let asked = format!("{{\"ts\":2,\"event\":\"demo.go.asked\",\"role\":\"wren\",\"card_id\":7,\"trace_id\":\"run\",\"round\":\"{R}\",\"patch_id\":\"{P}\"}}\n");
     let w = gates("pass") + &owner() + &nav();
-    assert!(!go_already_asked(&w, 7, R, P), "not yet asked");
-    assert!(go_already_asked(&(w.clone() + &asked), 7, R, P), "asked once");
-    assert!(!go_already_asked(&(w + &asked.replace(R, "next").replace(P, "next-p")), 7, R, P), "another round's ask does not count");
+    assert!(!go_already_asked(&w, 7, RUN, R), "not yet asked");
+    assert!(go_already_asked(&(w.clone() + &asked), 7, RUN, R), "asked once");
+    assert!(!go_already_asked(&(w + &asked.replace(R, "next")), 7, RUN, R), "another round's ask does not count");
+}
+
+// #5129 AC7 — the ask is ROUND-STRICT: a go asked in an EARLIER round must NOT suppress the row
+// for a NEW round that shares the patch (a content-preserving rebase churns the round sha but
+// keeps the patch). The go row Jeff signs is bound to the round, so the new round needs its own
+// row. Under the old patch-first key this read "already asked" and #5123 showed Jeff "nothing
+// waiting" while run 33 waited (12-20). Negative proof: same patch P, earlier round, not asked.
+#[test]
+fn ac7_a_new_round_is_asked_even_when_the_patch_is_unchanged_5129() {
+    let base = gates("pass") + &owner() + &nav();
+    // An ask recorded in an EARLIER round "r-old", at the SAME patch P as the current round R.
+    let asked_earlier_round_same_patch =
+        format!("{{\"ts\":2,\"event\":\"demo.go.asked\",\"role\":\"wren\",\"card_id\":7,\"trace_id\":\"run\",\"round\":\"r-old\",\"patch_id\":\"{P}\"}}\n");
+    // Round-strict: the earlier round's ask does not count for round R, so a fresh row must post.
+    // (Under the old `line_keyed` patch-first key this returned true and wedged the land.)
+    assert!(!go_already_asked(&(base.clone() + &asked_earlier_round_same_patch), 7, RUN, R),
+        "a new round (same patch {P}) must still be asked — the go signature is round-bound");
+    // The SAME round is still deduped: one round never posts a second row.
+    let asked_this_round =
+        format!("{{\"ts\":3,\"event\":\"demo.go.asked\",\"role\":\"wren\",\"card_id\":7,\"trace_id\":\"run\",\"round\":\"{R}\",\"patch_id\":\"{P}\"}}\n");
+    assert!(go_already_asked(&(base + &asked_this_round), 7, RUN, R), "the same round is asked only once");
+}
+
+// #5129 r23 — keyed on RUN + round: a later run of the SAME round (a re-run on the same HEAD) must
+// still be asked, because the signed go is bound to card+run+round. Negative proof: an ask from
+// run "run-1" does not count for run "run-2" at the same round R (round-only keying reddens here).
+#[test]
+fn r23_a_new_run_of_the_same_round_is_asked_again_5129() {
+    let base = gates("pass") + &owner() + &nav();
+    let asked_run_1 =
+        format!("{{\"ts\":2,\"event\":\"demo.go.asked\",\"role\":\"wren\",\"card_id\":7,\"trace_id\":\"run-1\",\"round\":\"{R}\",\"patch_id\":\"{P}\"}}\n");
+    assert!(!go_already_asked(&(base.clone() + &asked_run_1), 7, "run-2", R),
+        "a new run of the same round must be asked again — the go is bound to card+run+round");
+    assert!(go_already_asked(&(base + &asked_run_1), 7, "run-1", R), "the same run+round is asked only once");
 }
 
 #[test]
