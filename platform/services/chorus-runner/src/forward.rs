@@ -170,8 +170,14 @@ impl Forwarder {
             return Err(format!("the HTTP runner answered {} to a fresh session", reply.status));
         }
         self.session = reply.session;
-        let _ = self.post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?;
-        Ok(())
+        // The session is open only once the runner took the initialized notification. A refused or
+        // lost notification closes it again here, never leaving a half-opened session behind.
+        let note = self.post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        match note {
+            Ok((r, _)) if r.status < 400 && r.status != 0 => Ok(()),
+            Ok((r, _)) => { self.session = None; Err(format!("the HTTP runner answered {} to the new session's notification", r.status)) }
+            Err(e) => { self.session = None; Err(e) }
+        }
     }
 
     /// One stdin line → the stdout lines for it. A 401/403 re-mints once; a 404 reopens the

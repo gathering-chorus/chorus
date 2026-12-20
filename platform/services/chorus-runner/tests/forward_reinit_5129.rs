@@ -37,8 +37,10 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Mcp-Session-Id', new); self.end_headers()
             self.wfile.write(body.encode()); return
         if 'id' not in msg:
+            if MODE == 'notifyfail' and st['restarted']:
+                self.send_response(500); self.end_headers(); return
             self.send_response(202); self.end_headers(); return
-        if MODE == 'restart' and not st['restarted']:
+        if MODE in ('restart', 'notifyfail') and not st['restarted']:
             st['restarted'] = True; st['valid'].clear()
         if MODE == 'always404' or sid not in st['valid']:
             self.send_response(404); self.end_headers(); return
@@ -102,6 +104,13 @@ fn a_runner_restart_no_longer_wedges_a_role_and_a_real_404_still_fails() {
         let (code, seen) = run(role, "always404");
         assert_ne!(code, 0, "a real 404 is not swallowed ({role}):\n{seen}");
         assert_eq!(seen.matches("initialize ").count(), 2, "one reopen, no loop ({role}):\n{seen}");
+
+        // Negative proof: the reopen's initialize works but the runner refuses the initialized
+        // notification. That reopen is not good: the call fails, and the resend never goes out on
+        // a half-opened session (no `tools/call s-2`). Treating the notification as optional reddens here.
+        let (code, seen) = run(role, "notifyfail");
+        assert_ne!(code, 0, "a refused notification fails the reopen ({role}):\n{seen}");
+        assert!(!seen.contains("tools/call s-2"), "nothing is sent on a half-opened session ({role}):\n{seen}");
     }
     std::env::remove_var("CHORUS_RUNNER_URL");
     std::env::remove_var("CHORUS_MCP_HEADERS_BIN");

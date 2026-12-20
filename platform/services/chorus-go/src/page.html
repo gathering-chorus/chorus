@@ -76,7 +76,7 @@ async function registerPage() {
 // " · means: <plain line> · risk: <if not fixed now>", written by the review.
 function splitFindings(s) { return String(s || "").split(" | ").map((x) => x.trim()).filter(Boolean); }
 function plainOf(raw) {
-  const m = /\s·\s*means:\s*(.+?)\s·\s*risk:\s*(.+)$/.exec(raw);
+  const m = /\s·\s*means:\s*([\s\S]+?)\s·\s*risk:\s*([\s\S]+)$/.exec(raw);
   return m && m[1].trim() && m[2].trim() ? { means: m[1].trim(), risk: m[2].trim() } : null;
 }
 // #5129 AC6 — one red review as Jeff sees it: per issue its plain meaning, the risk if not
