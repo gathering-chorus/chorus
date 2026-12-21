@@ -21,6 +21,13 @@ TOKEN_PARAM="${WD_TUNNEL_PARAM:-/wine-diary-test-tunnel-token}"
 # sign-in round-trip stays under the same path prefix, and the CSP connect-src allows it.
 export WD_PUBLIC_BASE="https://chorusconsulting.ai/wine-diary-aws/"
 export WD_PUBLIC_ISSUER="https://chorusconsulting.ai/wine-diary-aws/id/"
+# #5147 (Jeff 12-21 "users then data", "a"): the box runs its own sign-in server, loaded with
+# LIBRARY's accounts on every start. Library's issuer is the home of every WebID; the box maps its own
+# WebIDs to it (CHORUS_WEBID_ALIAS, read by chorus-oidc) so each person is the same person on both.
+export WD_HOME_ISSUER="${WD_HOME_ISSUER:-https://wine-diary-id.chorusconsulting.ai/}"
+WD_CSS_DIR="${WD_CSS_DIR:-$HOME/CascadeProjects/shared-security/data/wine-diary-css}"
+WD_BUCKET="${WD_BUCKET:-wine-diary-test-backups}"
+WD_ACCOUNTS_KEY="${WD_ACCOUNTS_KEY:-data/wine-diary-css.tgz}"
 export WD_PUBLIC_CSP="default-src 'self'; script-src 'self' 'sha256-NkSN/d2KtN3a/SEnPcIqIblJGPaqA10HmE8O+bR4R5k='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src 'self' https://chorusconsulting.ai/wine-diary-aws/id/; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 note(){ echo "share: $*"; }
@@ -114,8 +121,8 @@ case "${1:-}" in
     # (1) diary (:3510): path-aware CSP + the PUBLIC issuer env. The CSP carries single quotes, so it is
     # base64-decoded ON the box; the whole script is base64'd by ssm_checked, so nothing breaks JSON.
     ssm_checked "$iid" "diary CSP/issuer/public-base env + restart" "$(cat <<EOF
-sed -i '/^WINE_DIARY_HTTP_CSP=/d;/^WINE_DIARY_IDENTITY_ISSUER=/d;/^WINE_DIARY_SERVER_PUBLIC_BASE=/d' /opt/wine-diary/diary.env 2>/dev/null || true
-{ printf 'WINE_DIARY_HTTP_CSP=%s\n' "\$(echo ${cspb64} | base64 -d)"; printf 'WINE_DIARY_IDENTITY_ISSUER=%s\n' '${WD_PUBLIC_ISSUER}'; printf 'WINE_DIARY_SERVER_PUBLIC_BASE=%s\n' '${WD_PUBLIC_BASE}'; } | tee -a /opt/wine-diary/diary.env >/dev/null
+sed -i '/^WINE_DIARY_HTTP_CSP=/d;/^WINE_DIARY_IDENTITY_ISSUER=/d;/^WINE_DIARY_SERVER_PUBLIC_BASE=/d;/^CHORUS_WEBID_ALIAS=/d' /opt/wine-diary/diary.env 2>/dev/null || true
+{ printf 'WINE_DIARY_HTTP_CSP=%s\n' "\$(echo ${cspb64} | base64 -d)"; printf 'WINE_DIARY_IDENTITY_ISSUER=%s\n' '${WD_PUBLIC_ISSUER}'; printf 'WINE_DIARY_SERVER_PUBLIC_BASE=%s\n' '${WD_PUBLIC_BASE}'; printf 'CHORUS_WEBID_ALIAS=%s %s\n' '${WD_PUBLIC_ISSUER}' '${WD_HOME_ISSUER}'; } | tee -a /opt/wine-diary/diary.env >/dev/null
 systemctl restart wine-diary-api
 EOF
 )"
@@ -142,6 +149,27 @@ else
   systemctl daemon-reload
 fi
 systemctl restart wine-diary-css
+EOF
+)"
+    # (3c) #5147: LIBRARY's accounts, every start (Library is the source; no wipe is skipped). The pipeline
+    # account owns Library's CSS store, so it tars it here at 0600, sends it to a private, encrypted key,
+    # and deletes the local copy. On the box: stop CSS, replace its store with Library's, rewrite Library's
+    # base IRI to the box issuer (the file backend stores absolute IRIs, #3669), start CSS again (its
+    # --seedConfig adds the box-only aws-probe back). Passwords stay hashed; nothing is printed.
+    acct=$(mktemp -t wd-accounts) || exit 1
+    bash "$(dirname "$0")/aws-wine-diary-accounts.sh" pack "$WD_CSS_DIR" "$acct" || { rm -f "$acct"; exit 1; }
+    aws s3 cp "$acct" "s3://$WD_BUCKET/$WD_ACCOUNTS_KEY" --sse AES256 --only-show-errors >/dev/null 2>&1 \
+      || { rm -f "$acct"; echo "share: could not send Library's accounts to the box's bucket"; exit 1; }
+    rm -f "$acct"
+    accb64=$(base64 < "$(dirname "$0")/aws-wine-diary-accounts.sh" | tr -d '\n')
+    ssm_checked "$iid" "load Library's accounts into the box sign-in server" "$(cat <<EOF
+set -e
+echo ${accb64} | base64 -d > /opt/wine-diary/accounts.sh
+systemctl stop wine-diary-css
+aws s3 cp s3://${WD_BUCKET}/${WD_ACCOUNTS_KEY} /tmp/wd-accounts.tgz --region ${AWS_REGION} --only-show-errors
+bash /opt/wine-diary/accounts.sh load /tmp/wd-accounts.tgz /opt/wine-diary/css/data '${WD_HOME_ISSUER}' '${WD_PUBLIC_ISSUER}' || { rm -f /tmp/wd-accounts.tgz; systemctl start wine-diary-css; exit 1; }
+rm -f /tmp/wd-accounts.tgz
+systemctl start wine-diary-css
 EOF
 )"
     # (3b) the SHIM on :13611 → CSS :13612, injecting the PUBLIC X-Forwarded-Host/Proto. This is the

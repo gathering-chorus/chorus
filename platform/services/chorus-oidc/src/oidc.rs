@@ -476,6 +476,10 @@ impl OidcVerifier {
         let web_id = auth::json_string(payload, "webid")
             .or_else(|| auth::json_string(payload, "webId"))
             .ok_or(AuthError::Malformed)?;
+        // #5147 — a copy of a product on another host (the Wine Diary AWS box) issues its own
+        // WebIDs for the same people. CHORUS_WEBID_ALIAS maps them to the home WebIDs before
+        // anything reads them, so sign-in, role, scope and every write see one identity.
+        let web_id = alias_web_id(&web_id, std::env::var("CHORUS_WEBID_ALIAS").ok().as_deref());
         if check_allow && !self.allowed(&web_id, now_secs) {
             return Err(AuthError::WebIdNotAllowed);
         }
@@ -516,6 +520,20 @@ pub fn login_id_from_signed(signing_input: &str) -> String {
 /// THE one verify entry the seam calls for every token. The header `alg`
 /// (untrusted) is read only to produce a PRECISE refusal for legacy tokens —
 /// there is one verify path: ES256 against the CSS JWKS (#3689/#3719).
+/// #5147 — `alias` is "<from-prefix> <to-prefix>" (two IRI prefixes, one space). A WebID that
+/// starts with the from-prefix gets the to-prefix instead; any other WebID, or no alias, is
+/// returned unchanged. Set only on a product copy whose sign-in server lives on another host
+/// (the Wine Diary AWS box), never on the home host. Pure.
+pub fn alias_web_id(web_id: &str, alias: Option<&str>) -> String {
+    let Some((from, to)) = alias.and_then(|a| a.trim().split_once(' ')) else { return web_id.to_string() };
+    let (from, to) = (from.trim(), to.trim());
+    if from.is_empty() || to.is_empty() { return web_id.to_string(); }
+    match web_id.strip_prefix(from) {
+        Some(rest) => format!("{to}{rest}"),
+        None => web_id.to_string(),
+    }
+}
+
 pub fn verify_any(
     token: &str,
     oidc: &OidcVerifier,
@@ -989,6 +1007,38 @@ mod tests {
             r#"{{"iss":"{}","aud":"{}","webid":"{}","exp":{}}}"#,
             iss, aud, webid, exp
         )
+    }
+
+    // #5147 — the Wine Diary AWS box's sign-in server issues its own WebIDs for the people it
+    // copied from Library. With CHORUS_WEBID_ALIAS set, a box WebID verifies as the home one, and
+    // the claims carry the home WebID (so principal, role, scope and every write agree). One test,
+    // so nothing else in this process sees the env var set.
+    #[test]
+    fn a_copy_hosts_webid_verifies_as_the_home_webid_only_with_the_alias() {
+        let box_webid = "http://box.example/id/wren/profile/card.ttl#me";
+        let t = mint_es256(&css_key(), KID, &payload(ISSUER, "chorus", box_webid, NOW + 3600));
+        let v = verifier();
+        // NEGATIVE PROOF first: without the alias the box WebID is nobody here
+        std::env::remove_var("CHORUS_WEBID_ALIAS");
+        assert!(matches!(v.verify(&t, NOW), Err(AuthError::WebIdNotAllowed)), "no alias: the box WebID must be refused");
+        std::env::set_var("CHORUS_WEBID_ALIAS", "http://box.example/id/ http://localhost:3000/pods/chorus/_agents/");
+        let got = v.verify(&t, NOW);
+        std::env::remove_var("CHORUS_WEBID_ALIAS");
+        let c = got.expect("with the alias the box WebID verifies");
+        assert_eq!(c.web_id, wren_webid(), "the claims carry the home WebID");
+        assert_eq!(c.agent_id, "wren", "the role is the home person's");
+    }
+
+    #[test]
+    fn alias_web_id_maps_only_the_from_prefix() {
+        let a = Some("https://chorusconsulting.ai/wine-diary-aws/id/ https://wine-diary-id.chorusconsulting.ai/");
+        assert_eq!(alias_web_id("https://chorusconsulting.ai/wine-diary-aws/id/jeff/profile/card#me", a),
+            "https://wine-diary-id.chorusconsulting.ai/jeff/profile/card#me");
+        // NEGATIVE PROOF: a WebID outside the from-prefix, no alias, or a malformed alias changes nothing
+        assert_eq!(alias_web_id("https://evil.example/wine-diary-aws/id/jeff#me", a), "https://evil.example/wine-diary-aws/id/jeff#me");
+        assert_eq!(alias_web_id("https://chorusconsulting.ai/wine-diary-aws/id/jeff#me", None), "https://chorusconsulting.ai/wine-diary-aws/id/jeff#me");
+        assert_eq!(alias_web_id("https://x/jeff#me", Some("onlyone")), "https://x/jeff#me");
+        assert_eq!(alias_web_id("https://x/jeff#me", Some("https://x/ ")), "https://x/jeff#me");
     }
 
     fn verifier() -> OidcVerifier {

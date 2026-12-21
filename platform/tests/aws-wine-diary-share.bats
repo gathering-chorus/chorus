@@ -277,6 +277,28 @@ teardown() {
   # and then sticks on "Signing you in..." with 0 bottles, while a phone gets through; #5080 proves
   # sign-in with real accounts. Its script stays: platform/scripts/aws-wine-diary-browser-signin.mjs.
 
+  # #5147 Library's users on AWS: the box's sign-in server holds every account Library's does (counted
+  # as account files, never read), and none still names Library's issuer. The aws-probe proof above
+  # already went through the WebID alias: its Principal is home-shaped, so without the alias it is 403.
+  lib_n=$(find "${WD_CSS_DIR:-$HOME/CascadeProjects/shared-security/data/wine-diary-css}" -path '*accounts*' -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+  box_out=$(ssm_run "count accounts on the box" "sudo find /opt/wine-diary/css/data -path '*accounts*' -name '*.json' | wc -l; sudo grep -rlF 'https://wine-diary-id.chorusconsulting.ai/' /opt/wine-diary/css/data | wc -l" 2>&1)
+  box_n=$(printf '%s\n' "$box_out" | grep -E '^[0-9]+$' | sed -n 1p); box_lib=$(printf '%s\n' "$box_out" | grep -E '^[0-9]+$' | sed -n 2p)
+  # the box adds aws-probe's own account files on top of Library's
+  if [ -n "$lib_n" ] && [ "$lib_n" -gt 0 ] && [ -n "$box_n" ] && [ "$box_n" -ge "$lib_n" ] && [ "${box_lib:-1}" = 0 ]; then
+    echo "ok  Library's accounts are on the box ($lib_n Library account files, $box_n on the box, 0 naming Library's issuer)"
+  else
+    echo "FAIL Library's accounts on the box: Library $lib_n, box ${box_n:-?}, still naming Library ${box_lib:-?}"; echo "$box_out" | tail -5; fail=1
+  fi
+
+  # #5147 the live half Silas set as the green bar: a real copied account served by the box, and a
+  # sign-in through the WebID alias that saves a name and reads it back, 403 with the alias off.
+  if bash "$ROOT/platform/scripts/aws-wine-diary-users-prove.sh" "$pid_iid" > "$BATS_TEST_TMPDIR/users" 2>&1; then
+    grep '^users: ok' "$BATS_TEST_TMPDIR/users" | sed 's/^users: /    /'
+    echo "ok  Library's users on AWS: profile served, name saved through the alias, 403 without it"
+  else
+    echo "FAIL Library's users on AWS:"; cat "$BATS_TEST_TMPDIR/users"; fail=1
+  fi
+
   # (#5123 R3 live) the box STOPS ITSELF and survives: run the installed idle stop with the cap at 0 so
   # its real path fires now (a shutdown inside the box). The SSM call cannot report success from a box
   # going down, so its status is ignored; the EC2 state below is the proof.
