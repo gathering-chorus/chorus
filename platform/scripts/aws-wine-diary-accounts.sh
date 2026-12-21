@@ -2,7 +2,8 @@
 # aws-wine-diary-accounts.sh {pack <css-dir> <out.tgz> | load <in.tgz> <css-data-dir> <home-issuer> <box-issuer>}
 # #5147 (Jeff 12-21: "the point here is we can have wd run exactly same on library and aws down to
 # users"; "a": the box keeps its own sign-in server, with Library's accounts copied). Two halves:
-#   pack  — on Library, as the pipeline account that owns the sign-in store: tar it at 0600.
+#   pack  — on Library, as the pipeline account that owns the sign-in store: tar the accounts and
+#           pods (never the signing keys or cookie secrets) at 0600.
 #   load  — on the box, with its sign-in server stopped: replace its store with Library's and rewrite
 #           Library's issuer to the box's (the file backend stores absolute IRIs, #3669). Passwords stay
 #           hashed, keyed by email; nothing here reads or prints them.
@@ -13,7 +14,13 @@ case "${1:-}" in
   pack)
     src="${2:?pack <css-dir> <out.tgz>}"; out="${3:?pack <css-dir> <out.tgz>}"
     [ -d "$src" ] || { echo "accounts: Library's sign-in store $src is missing"; exit 1; }
-    ( umask 077; tar czf "$out" -C "$src" . ) || { rm -f "$out"; echo "accounts: could not pack $src"; exit 1; }
+    # ONLY the accounts and the people's pods (their profiles). Never the rest of .internal: Library's
+    # token signing keys, cookie secrets and setup state stay on Library (the box makes its own).
+    [ -d "$src/.internal/accounts" ] || { echo "accounts: $src has no .internal/accounts"; exit 1; }
+    pods=$(cd "$src" && ls -1 | grep -v '^\.' ) || true
+    # COPYFILE_DISABLE: macOS tar would add ._* AppleDouble files, which unpack as real files on the box
+    ( umask 077; cd "$src" && COPYFILE_DISABLE=1 tar czf "$out" .internal/accounts $pods ) \
+      || { rm -f "$out"; echo "accounts: could not pack $src"; exit 1; }
     chmod 600 "$out"
     echo "accounts: packed $(tar tzf "$out" | grep -c '\.json$') json files"
     ;;
@@ -31,7 +38,7 @@ case "${1:-}" in
     moved=$(grep -rlF "$box" "$tmp" | wc -l | tr -d ' ')
     [ "$moved" -gt 0 ] || { rm -rf "$tmp"; echo "accounts: no file names the box issuer after the rewrite; is $home Library's issuer?"; exit 1; }
     # swap in only once the new store is whole
-    rm -rf "$data"; mv "$tmp" "$data"
+    { rm -rf "$data" && mv "$tmp" "$data"; } || { echo "accounts: could not swap the new store in"; exit 1; }
     echo "accounts: loaded $(find "$data" -name '*.json' | wc -l | tr -d ' ') json files, 0 naming Library's issuer"
     ;;
   *) echo "usage: $0 {pack <css-dir> <out.tgz> | load <in.tgz> <css-data-dir> <home-issuer> <box-issuer>}"; exit 2 ;;

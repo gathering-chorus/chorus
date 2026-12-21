@@ -41,10 +41,11 @@ back=$(curl -s -H "Authorization: Bearer $tok" "$A/members" | python3 -c "import
 echo "save_code=$save"
 # alias off: the same token is nobody here
 grep -q "^CHORUS_WEBID_ALIAS=" $ENV || { echo "alias_missing"; exit 1; }
-cp $ENV /tmp/diary.env.keep
+keep=$(mktemp); cp $ENV $keep
+trap "cp $keep $ENV; rm -f $keep; systemctl restart wine-diary-api" EXIT   # the alias comes back whatever happens
 sed -i "/^CHORUS_WEBID_ALIAS=/d" $ENV; systemctl restart wine-diary-api; sleep 3
 off=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $tok" "$L")
-cp /tmp/diary.env.keep $ENV; systemctl restart wine-diary-api; sleep 3
+cp $keep $ENV; systemctl restart wine-diary-api; sleep 3
 on=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $tok" "$L")
 echo "alias_off=$off alias_on=$on"
 ') || { echo "users: FAIL the on-box sign-in proof did not run: $out"; exit 1; }

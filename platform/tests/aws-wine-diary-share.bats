@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
 # @test-type: e2e:security
+# @card: #5147 — Library's users on AWS: account copy + WebID alias, proven live (aws-wine-diary-users-prove.sh)
 # End-to-end (build the box, bring up the tunnel, sign in, list restored bottles) AND a security concern:
 # it asserts the public path's account/register/reset routes stay 404 (no public account creation) and
 # drives the SSM-sourced credentials + the terraform-gated worker apply. The concern is named, not muted.

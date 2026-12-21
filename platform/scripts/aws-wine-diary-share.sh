@@ -152,7 +152,7 @@ EOF
 set -e
 U=/etc/systemd/system/wine-diary-css.service
 if grep -q -- '-b ${WD_PUBLIC_ISSUER}' "\$U" && grep -q -- '-p 13612' "\$U"; then
-  echo 'css already re-based + on :13612; preserving accounts'
+  echo 'css already re-based + on :13612'
 else
   sed -i 's#-b http://127.0.0.1:13611/#-b ${WD_PUBLIC_ISSUER}#; s#-p 13611#-p 13612#; s#-b http://127.0.0.1:13612/#-b ${WD_PUBLIC_ISSUER}#' "\$U"
   rm -rf /opt/wine-diary/css/data; mkdir -p /opt/wine-diary/css/data
@@ -160,12 +160,12 @@ else
 fi
 # #5147: replace the store with Library's accounts, Library's issuer rewritten to the box's (the file
 # backend stores absolute IRIs, #3669); CSS's --seedConfig adds the box-only aws-probe back on start.
-systemctl stop wine-diary-css
 echo ${accb64} | base64 -d > /opt/wine-diary/accounts.sh
-aws s3 cp s3://${WD_BUCKET}/${WD_ACCOUNTS_KEY} /tmp/wd-accounts.tgz --region ${AWS_REGION} --only-show-errors
-bash /opt/wine-diary/accounts.sh load /tmp/wd-accounts.tgz /opt/wine-diary/css/data '${WD_HOME_ISSUER}' '${WD_PUBLIC_ISSUER}' || { rm -f /tmp/wd-accounts.tgz; systemctl start wine-diary-css; exit 1; }
-rm -f /tmp/wd-accounts.tgz
-systemctl start wine-diary-css
+acc=\$(umask 077; mktemp /root/wd-accounts.XXXXXX)
+trap 'rm -f "\$acc"; systemctl start wine-diary-css' EXIT
+systemctl stop wine-diary-css
+aws s3 cp s3://${WD_BUCKET}/${WD_ACCOUNTS_KEY} "\$acc" --region ${AWS_REGION} --only-show-errors
+bash /opt/wine-diary/accounts.sh load "\$acc" /opt/wine-diary/css/data '${WD_HOME_ISSUER}' '${WD_PUBLIC_ISSUER}'
 EOF
 )"
     # (3b) the SHIM on :13611 → CSS :13612, injecting the PUBLIC X-Forwarded-Host/Proto. This is the

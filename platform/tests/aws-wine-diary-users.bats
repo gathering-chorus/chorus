@@ -23,6 +23,10 @@ setup() {
   printf '{"email":"art@x","webId":"%sart/profile/card#me","password":"$2a$hash2"}' "$HOME_ISS" > "$W/lib/.internal/accounts/data/a2.json"
   printf '<%sjeff/profile/card#me> a <http://xmlns.com/foaf/0.1/Person> .\n' "$HOME_ISS" > "$W/lib/jeff/profile/card\$.ttl"
   printf '<%sart/profile/card#me> a <http://xmlns.com/foaf/0.1/Person> .\n' "$HOME_ISS" > "$W/lib/art/profile/card\$.ttl"
+  # Library's own secrets, which must never leave it
+  mkdir -p "$W/lib/.internal/idp/keys" "$W/lib/.internal/cookie"
+  echo '{"d":"SIGNING-KEY-SECRET"}' > "$W/lib/.internal/idp/keys/jwks.json"
+  echo '{"secret":"COOKIE-SECRET"}' > "$W/lib/.internal/cookie/c.json"
 }
 teardown() { rm -rf "$W"; }
 
@@ -31,6 +35,14 @@ teardown() { rm -rf "$W"; }
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ "$(stat -f %Lp "$W/acc.tgz" 2>/dev/null || stat -c %a "$W/acc.tgz")" = 600 ] || return 1
   tar tzf "$W/acc.tgz" | grep -q 'a1.json' || return 1
+  tar tzf "$W/acc.tgz" | grep -q 'jeff/profile' || return 1
+}
+
+@test "NEGATIVE PROOF: Library's signing keys and cookie secrets never go in the archive" {
+  bash "$ACC" pack "$W/lib" "$W/acc.tgz" >/dev/null
+  ! tar tzf "$W/acc.tgz" | grep -qE 'idp|keys|cookie' || { tar tzf "$W/acc.tgz"; return 1; }
+  ! tar xzOf "$W/acc.tgz" | grep -q 'SECRET' || return 1
+  ! tar tzf "$W/acc.tgz" | grep -q '/\._' || return 1
 }
 
 @test "load puts every account on the box, on the box's issuer, with the password hashes kept" {
@@ -63,9 +75,13 @@ teardown() { rm -rf "$W"; }
 }
 
 @test "the box's diary maps its sign-in server's WebIDs to Library's, and up loads the accounts" {
-  grep -q "printf 'CHORUS_WEBID_ALIAS=%s %s" "$SHARE" || return 1
+  # box issuer FIRST (from), Library's SECOND (to): swapped, it would map Library's people to the box
+  grep -qF "printf 'CHORUS_WEBID_ALIAS=%s %s\\n' '\${WD_PUBLIC_ISSUER}' '\${WD_HOME_ISSUER}'" "$SHARE" || return 1
   grep -q "aws-wine-diary-accounts.sh\" pack" "$SHARE" || return 1
-  grep -q "accounts.sh load /tmp/wd-accounts.tgz" "$SHARE" || return 1
+  grep -qF 'accounts.sh load "\$acc"' "$SHARE" || return 1
+  # the hashes archive on the box is private (umask 077, root's home), never a fixed /tmp path
+  grep -qF 'umask 077; mktemp /root/wd-accounts.' "$SHARE" || return 1
+  ! grep -q '/tmp/wd-accounts' "$SHARE" || return 1
   grep -qF 'wait "$acct_pid"' "$SHARE" || return 1
   # the archive goes to the bucket encrypted
   grep -q -- '--sse AES256' "$SHARE" || return 1

@@ -517,9 +517,6 @@ pub fn login_id_from_signed(signing_input: &str) -> String {
     format!("sig-{}", &hex[..32])
 }
 
-/// THE one verify entry the seam calls for every token. The header `alg`
-/// (untrusted) is read only to produce a PRECISE refusal for legacy tokens —
-/// there is one verify path: ES256 against the CSS JWKS (#3689/#3719).
 /// #5147 — `alias` is "<from-prefix> <to-prefix>" (two IRI prefixes, one space). A WebID that
 /// starts with the from-prefix gets the to-prefix instead; any other WebID, or no alias, is
 /// returned unchanged. Set only on a product copy whose sign-in server lives on another host
@@ -527,13 +524,20 @@ pub fn login_id_from_signed(signing_input: &str) -> String {
 pub fn alias_web_id(web_id: &str, alias: Option<&str>) -> String {
     let Some((from, to)) = alias.and_then(|a| a.trim().split_once(' ')) else { return web_id.to_string() };
     let (from, to) = (from.trim(), to.trim());
-    if from.is_empty() || to.is_empty() { return web_id.to_string(); }
+    // both prefixes must end at a path boundary, so `…/id/` never matches `…/idx/…`
+    if from.is_empty() || to.is_empty() || !from.ends_with('/') || !to.ends_with('/') {
+        eprintln!("chorus-oidc: CHORUS_WEBID_ALIAS ignored: two prefixes ending in '/' expected");
+        return web_id.to_string();
+    }
     match web_id.strip_prefix(from) {
         Some(rest) => format!("{to}{rest}"),
         None => web_id.to_string(),
     }
 }
 
+/// THE one verify entry the seam calls for every token. The header `alg`
+/// (untrusted) is read only to produce a PRECISE refusal for legacy tokens —
+/// there is one verify path: ES256 against the CSS JWKS (#3689/#3719).
 pub fn verify_any(
     token: &str,
     oidc: &OidcVerifier,
@@ -1039,6 +1043,8 @@ mod tests {
         assert_eq!(alias_web_id("https://chorusconsulting.ai/wine-diary-aws/id/jeff#me", None), "https://chorusconsulting.ai/wine-diary-aws/id/jeff#me");
         assert_eq!(alias_web_id("https://x/jeff#me", Some("onlyone")), "https://x/jeff#me");
         assert_eq!(alias_web_id("https://x/jeff#me", Some("https://x/ ")), "https://x/jeff#me");
+        // NEGATIVE PROOF: a from-prefix not ending at a path boundary is ignored, so `/id` never eats `/idx/`
+        assert_eq!(alias_web_id("https://c/idx/jeff#me", Some("https://c/id https://h/")), "https://c/idx/jeff#me");
     }
 
     fn verifier() -> OidcVerifier {
