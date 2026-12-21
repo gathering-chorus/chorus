@@ -195,6 +195,7 @@ fi
 #    the password the box itself generated: it never leaves the box (Silas 17:59). Every mode (the bake
 #    carries it). Same playwright line the repo pins. The system libraries are the AL2023 (dnf) names of
 #    what Chromium loads; playwright's own install-deps knows only apt (run 19: libatspi missing).
+#    #5143: the live check moved to #5080 (Jeff 12-21); the browser stays installed for it to run there.
 ssm_run "install headless browser (sign-in check)" 'set -e; command -v node >/dev/null || sudo dnf -y install nodejs20 >/dev/null 2>&1; sudo dnf -y install nss atk at-spi2-atk at-spi2-core cups-libs libdrm libxkbcommon libXcomposite libXdamage libXrandr libXfixes libXext libX11 libxcb mesa-libgbm pango cairo alsa-lib >/tmp/pw-dnf.log 2>&1 || { tail -20 /tmp/pw-dnf.log >&2; exit 1; }; sudo mkdir -p /opt/wine-diary/browser; cd /opt/wine-diary/browser; sudo npm install --no-save playwright-core@1.60 playwright@1.60 >/tmp/pw-npm.log 2>&1 || { tail -20 /tmp/pw-npm.log >&2; exit 1; }; sudo PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright npx playwright install chromium >/tmp/pw-install.log 2>&1 || { tail -20 /tmp/pw-install.log >&2; exit 1; }; ls /opt/wine-diary/browser/ms-playwright | grep -q chromium && echo browser-installed' 240 || exit 1
 
 # NOTE(BQ note 1): people::load_at_start seeds the public chorusconsulting.ai WebIDs. aws-probe (used by

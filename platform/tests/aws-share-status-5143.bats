@@ -98,3 +98,15 @@ run_status() { sed "s#:/usr/local/bin:/opt/homebrew/bin#:$FAKE#" "$SHARE" > "$FA
   run env -i HOME="$HOME" PATH=/usr/bin:/bin bash "$FAKE/share.sh" down
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 }
+
+@test "down fails when AWS cannot say which box is up, never 'no box'" {
+  printf '#!/bin/sh\nexit 255\n' > "$FAKE/aws"; chmod +x "$FAKE/aws"
+  sed "s#:/usr/local/bin:/opt/homebrew/bin#:$FAKE#" "$SHARE" > "$FAKE/share.sh"
+  run env -i HOME="$HOME" PATH=/usr/bin:/bin bash "$FAKE/share.sh" down
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" != *"no box"* ]] || { echo "$output"; return 1; }
+  # NEGATIVE PROOF: AWS answering that there is no box is still "no box", exit 0
+  printf '#!/bin/sh\necho None\n' > "$FAKE/aws"
+  run env -i HOME="$HOME" PATH=/usr/bin:/bin bash "$FAKE/share.sh" down
+  [ "$status" -eq 0 ] && [[ "$output" == *"no box"* ]] || { echo "$output"; return 1; }
+}

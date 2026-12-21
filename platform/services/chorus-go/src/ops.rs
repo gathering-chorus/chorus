@@ -94,11 +94,15 @@ pub fn box_op_view(op_json: Option<&str>, exit: Option<&str>, log: Option<&str>,
     // start tears the box down, and "box stopped" is not why it failed. A stop's reason IS a teardown
     // note, so with nothing else printed the last teardown line is the reason.
     let lines: Vec<&str> = log.unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let tail = lines.iter().rev().find(|l| !l.starts_with("share: teardown:")).or(lines.last())
+    let mut tail = lines.iter().rev().find(|l| !l.starts_with("share: teardown:")).or(lines.last())
         .map(|l| l.to_string()).unwrap_or_default();
-    let state = match exit.map(str::trim) {
+    // a teardown that itself failed (the box may still be up) is said too, never hidden
+    if let Some(t) = lines.iter().rev().find(|l| l.starts_with("share: teardown:") && (l.contains("refused") || l.contains("not confirmed") || l.contains("could not"))) {
+        if tail != *t { tail = format!("{tail}; {t}"); }
+    }
+    // an empty exit file is one created but not yet written: the op is still running
+    let state = match exit.map(str::trim).filter(|c| !c.is_empty()) {
         Some("0") => "ok",
-        Some("") => if now.saturating_sub(started) > OP_STUCK_SECS { "stuck" } else { "running" }, // created, code not yet written
         Some(_) => "failed",
         None if now.saturating_sub(started) > OP_STUCK_SECS => "stuck",
         None => "running",

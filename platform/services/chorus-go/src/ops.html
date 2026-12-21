@@ -85,7 +85,7 @@ async function load() {
   if (op && op.state === "running") follow();
 }
 // one failed fetch while an op runs must not stop the page following it: retry, and say so
-function follow() { clearTimeout(timer); timer = setTimeout(() => load().catch(() => { $("boxmsg").textContent += " (could not refresh; retrying)"; follow(); }), 10000); }
+function follow() { clearTimeout(timer); timer = setTimeout(() => load().catch(() => { const m = $("boxmsg"); m.textContent = m.textContent.replace(/ \(could not refresh; retrying\)$/, "") + " (could not refresh; retrying)"; follow(); }), 10000); }
 load().catch((e) => { $("verdict").textContent = `The page could not load: ${e}`; $("verdict").className = "verdict bad"; });
 // #5123 R2 — start/stop, signed by Jeff's passkey over exactly this op (one-use challenge)
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");

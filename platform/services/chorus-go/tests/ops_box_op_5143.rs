@@ -99,3 +99,15 @@ fn an_exit_file_not_yet_written_is_still_running_not_failed() {
     let v = box_op_view(Some(&rec("up", NOW - 60)), Some("1\n"), None, NOW).unwrap();
     assert_eq!(v["state"], "failed");
 }
+
+#[test]
+fn a_failed_start_whose_teardown_also_failed_says_both() {
+    // the start failed AND its stop was refused: the box may still be up, so the page must say so
+    let log = "share: SSM agent never came Online on i-0abc\nshare: teardown: stopping tunnel on the box, then the box\nshare: teardown: box i-0abc: stop refused\n";
+    let v = box_op_view(Some(&rec("up", NOW - 300)), Some("1"), Some(log), NOW).unwrap();
+    assert_eq!(v["detail"], "share: SSM agent never came Online on i-0abc; share: teardown: box i-0abc: stop refused");
+    // NEGATIVE PROOF: a teardown that worked adds nothing
+    let ok = "share: SSM agent never came Online on i-0abc\nshare: teardown: box i-0abc stopped\n";
+    let v = box_op_view(Some(&rec("up", NOW - 300)), Some("1"), Some(ok), NOW).unwrap();
+    assert_eq!(v["detail"], "share: SSM agent never came Online on i-0abc");
+}

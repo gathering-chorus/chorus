@@ -51,7 +51,7 @@ case "${1:-}" in
 Description=wine-diary idle stop check (#5123 R3)
 [Service]
 Type=oneshot
-Environment=WD_IDLE_MIN=${IDLE_MAX} WD_MAX_MIN=${UP_MAX}
+Environment=WD_IDLE_MIN=${IDLE_MAX} WD_MAX_MIN=${UP_MAX} WD_DEPLOY_MAX_MIN=${DEPLOY_MAX}
 ExecStart=/bin/bash /opt/wine-diary/idle-stop.sh run
 UNIT
     cat > /etc/systemd/system/wine-diary-idle-stop.timer <<UNIT

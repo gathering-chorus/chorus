@@ -71,7 +71,9 @@ ssm_wait_online(){ local iid="$1" i
 # not confirmed, so `down` never reads as finished for a box that is still up.
 tnote(){ echo "share: teardown: $*"; }
 teardown(){
-  local iid; iid=$(box_id); [ -n "$iid" ] && [ "$iid" != None ] || { tnote "no box"; return 0; }
+  trap '' INT TERM   # a second signal must not cut the stop short
+  local iid; iid=$(box_id) || { tnote "AWS could not say which box is up"; return 1; }
+  [ -n "$iid" ] && [ "$iid" != None ] || { tnote "no box"; return 0; }
   tnote "stopping tunnel on the box, then the box"
   ssm_box "$iid" "sudo systemctl stop cloudflared 2>/dev/null || pkill -f 'cloudflared tunnel' || true" >/dev/null 2>&1 || true
   aws ec2 stop-instances --instance-ids "$iid" >/dev/null 2>&1 || { tnote "box $iid: stop refused"; return 1; }
@@ -97,7 +99,8 @@ case "${1:-}" in
     # #5143: install THIS idle stop on the box at every start. `up` boots the image and never ran
     # box-deploy, so a fix to the idle stop never reached the box.
     idleb64=$(base64 < "$(dirname "$0")/aws-wine-diary-idle-stop.sh" | tr -d '\n')
-    ssm_checked "$iid" "install idle stop" "printf '%s' '$idleb64' | base64 -d | sudo tee /opt/wine-diary/idle-stop.sh >/dev/null && sudo bash /opt/wine-diary/idle-stop.sh install && systemctl is-enabled wine-diary-idle-stop.timer" || { echo "share: the idle stop could not be installed"; exit 1; }
+    [ -n "$idleb64" ] || { echo "share: the idle stop script could not be read"; exit 1; }
+    ssm_checked "$iid" "install idle stop" "printf '%s' '$idleb64' | base64 -d | sudo tee /opt/wine-diary/idle-stop.sh >/dev/null && sudo bash /opt/wine-diary/idle-stop.sh install && systemctl is-enabled wine-diary-idle-stop.timer"
     # Every on-box step below is a PLAIN script passed to ssm_checked, which base64-wraps it — so
     # quotes/newlines never reach the SSM JSON (the diary step's raw `"$(...)"` was Jeff's dispatch break).
     cspb64=$(printf '%s' "$WD_PUBLIC_CSP" | base64 | tr -d '\n')
