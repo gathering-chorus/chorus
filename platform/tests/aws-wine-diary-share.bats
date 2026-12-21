@@ -147,6 +147,9 @@ teardown() {
   # slower once), never red-by-design. This GATE runs FIRST — before the box start below — for two reasons:
   # the bake owns the box while it runs, and the one-time bake must NOT count against the <300s
   # start-to-ready AC measured from t_start.
+  # #5147: the box's sign-in code (chorus-oidc) is built from THIS werk, not canonical main, so a change
+  # to it is proven live before it lands (run 2: the box ran main's chorus-oidc, no WebID alias, 403).
+  export WD_CHORUS_DIR="$ROOT"
   built=$(bash "$ROOT/platform/scripts/aws-wine-diary-image.sh" resolve 2>&1) \
     || { echo "FAIL resolve/bake the binary for the current source (the bake failed; the start path never compiles): $built"; return 1; }
   echo "ok  built once per source ($built)"

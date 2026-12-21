@@ -66,6 +66,7 @@ teardown() { rm -rf "$W"; }
   grep -q "printf 'CHORUS_WEBID_ALIAS=%s %s" "$SHARE" || return 1
   grep -q "aws-wine-diary-accounts.sh\" pack" "$SHARE" || return 1
   grep -q "accounts.sh load /tmp/wd-accounts.tgz" "$SHARE" || return 1
+  grep -qF 'wait "$acct_pid"' "$SHARE" || return 1
   # the archive goes to the bucket encrypted
   grep -q -- '--sse AES256' "$SHARE" || return 1
 }

@@ -96,6 +96,14 @@ teardown(){
 case "${1:-}" in
   up)
     iid=$(box_id); [ -n "$iid" ] && [ "$iid" != None ] || { echo "no wine-diary-test box found"; exit 1; }
+    # #5147: LIBRARY's accounts go to the box on every start (Library is the source; no wipe is skipped).
+    # The pipeline account owns Library's sign-in store: pack it at 0600, send it to a private, encrypted
+    # key, delete the local copy. In the background while the box boots, so it adds nothing to the start.
+    acct=$(mktemp -t wd-accounts) || exit 1
+    ( bash "$(dirname "$0")/aws-wine-diary-accounts.sh" pack "$WD_CSS_DIR" "$acct" >/dev/null \
+        && aws s3 cp "$acct" "s3://$WD_BUCKET/$WD_ACCOUNTS_KEY" --sse AES256 --only-show-errors >/dev/null 2>&1; rc=$?
+      rm -f "$acct"; exit $rc ) &
+    acct_pid=$!
     aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || { echo "box start failed"; exit 1; }
     # the box is now RUNNING: tear it down on ANY failure exit (a bare `exit 1` used to leave it up —
     # Wren's catch). Cleared on success below, so a good `up` leaves the box up for Jeff.
@@ -138,7 +146,9 @@ EOF
     # to the public host), so a shim in front of CSS must rewrite XFH to chorusconsulting.ai. IDEMPOTENT:
     # re-base + move-port + wipe + reseed ONLY when the unit isn't already on the public base + :13612
     # (#3669: a base change needs the reseed via the unit --seedConfig; a repeat must preserve aws-probe).
-    ssm_checked "$iid" "re-base wine-diary-css to the public issuer + move to :13612 (idempotent)" "$(cat <<EOF
+    wait "$acct_pid" || { echo "share: could not pack Library's accounts or send them to the box's bucket"; exit 1; }
+    accb64=$(base64 < "$(dirname "$0")/aws-wine-diary-accounts.sh" | tr -d '\n')
+    ssm_checked "$iid" "re-base wine-diary-css + load Library's accounts (idempotent re-base)" "$(cat <<EOF
 set -e
 U=/etc/systemd/system/wine-diary-css.service
 if grep -q -- '-b ${WD_PUBLIC_ISSUER}' "\$U" && grep -q -- '-p 13612' "\$U"; then
@@ -148,24 +158,10 @@ else
   rm -rf /opt/wine-diary/css/data; mkdir -p /opt/wine-diary/css/data
   systemctl daemon-reload
 fi
-systemctl restart wine-diary-css
-EOF
-)"
-    # (3c) #5147: LIBRARY's accounts, every start (Library is the source; no wipe is skipped). The pipeline
-    # account owns Library's CSS store, so it tars it here at 0600, sends it to a private, encrypted key,
-    # and deletes the local copy. On the box: stop CSS, replace its store with Library's, rewrite Library's
-    # base IRI to the box issuer (the file backend stores absolute IRIs, #3669), start CSS again (its
-    # --seedConfig adds the box-only aws-probe back). Passwords stay hashed; nothing is printed.
-    acct=$(mktemp -t wd-accounts) || exit 1
-    bash "$(dirname "$0")/aws-wine-diary-accounts.sh" pack "$WD_CSS_DIR" "$acct" || { rm -f "$acct"; exit 1; }
-    aws s3 cp "$acct" "s3://$WD_BUCKET/$WD_ACCOUNTS_KEY" --sse AES256 --only-show-errors >/dev/null 2>&1 \
-      || { rm -f "$acct"; echo "share: could not send Library's accounts to the box's bucket"; exit 1; }
-    rm -f "$acct"
-    accb64=$(base64 < "$(dirname "$0")/aws-wine-diary-accounts.sh" | tr -d '\n')
-    ssm_checked "$iid" "load Library's accounts into the box sign-in server" "$(cat <<EOF
-set -e
-echo ${accb64} | base64 -d > /opt/wine-diary/accounts.sh
+# #5147: replace the store with Library's accounts, Library's issuer rewritten to the box's (the file
+# backend stores absolute IRIs, #3669); CSS's --seedConfig adds the box-only aws-probe back on start.
 systemctl stop wine-diary-css
+echo ${accb64} | base64 -d > /opt/wine-diary/accounts.sh
 aws s3 cp s3://${WD_BUCKET}/${WD_ACCOUNTS_KEY} /tmp/wd-accounts.tgz --region ${AWS_REGION} --only-show-errors
 bash /opt/wine-diary/accounts.sh load /tmp/wd-accounts.tgz /opt/wine-diary/css/data '${WD_HOME_ISSUER}' '${WD_PUBLIC_ISSUER}' || { rm -f /tmp/wd-accounts.tgz; systemctl start wine-diary-css; exit 1; }
 rm -f /tmp/wd-accounts.tgz
