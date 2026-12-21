@@ -108,8 +108,9 @@ async function main() {
     console.log(out);
     // #5143: the live arm shows only stderr of a failed step, so a red verdict said nothing about why
     if (!v.ok) console.error(`browser-signin: not ok: ${out}`);
-    process.exit(v.ok ? 0 : 1);
+    // exitCode, not exit(): exit() can end the process before a piped stderr is written (run 6)
+    process.exitCode = v.ok ? 0 : 1;
   } finally { await browser.close(); }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main().catch((e) => { console.error(`browser-signin: ${e.message || e}`); process.exit(2); });
+if (import.meta.url === `file://${process.argv[1]}`) main().catch((e) => { console.error(`browser-signin: ${e.message || e}`); process.exitCode = 2; });
