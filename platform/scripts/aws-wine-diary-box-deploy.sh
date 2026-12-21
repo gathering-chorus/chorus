@@ -23,6 +23,9 @@ is_bake(){ [ "$MODE" = bake ]; }
 source "$(dirname "$0")/lib/aws-wine-diary-ssm.sh"
 
 # 1. 2GB swap (idempotent) — RocksDB C++ build needs headroom on a 2GB box
+# #5143: mark the deploy running first, so the idle stop (already enabled on a box started before)
+# never reads a long step as idle. Cleared as the last step; /run empties on reboot.
+ssm_run "mark deploy running (idle stop waits)" 'sudo touch /run/wine-diary-deploying && echo marked' || exit 1
 ssm_run "ensure 2GB swap" 'test -f /swapfile || (sudo dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null); sudo swapon /swapfile 2>/dev/null || true; free -m | awk "/Swap/{print \"swap MB:\",\$2}"' || exit 1
 
 # 2. toolchain (idempotent): rustup + clang/cmake for librocksdb-sys
@@ -199,5 +202,6 @@ ssm_run "install headless browser (sign-in check)" 'set -e; command -v node >/de
 # #5123: its Principal webId above is the PUBLIC one (https://chorusconsulting.ai/wine-diary-aws/id/
 # aws-probe/...) — share.sh re-bases CSS to that same issuer, so the pod CSS reseeds and the token it
 # mints carry the matching public webid; prove runs after that re-base.
+ssm_run "clear the deploy mark (idle stop counts again)" 'sudo rm -f /run/wine-diary-deploying && echo cleared' || exit 1
 note "built + deployed: embedded store $D/store, API :3510, CSS/gate+issuer :13611 (fixed, non-colliding), seed 678a + mint helper"
 echo "BOX-DEPLOY OK"

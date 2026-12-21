@@ -10,6 +10,9 @@
 # ONLY on the box (the instance role has ssm:GetParameter on it), and never touches Library, this
 # script's output, the card, or a commit. The box boots from the PREBUILT image — no on-box compile.
 set -uo pipefail
+# #5143: chorus-go runs this from launchd, whose PATH lacks /usr/local/bin, where `aws` lives. Without
+# it every aws call failed, box_id came back empty, and the ops page Start silently did nothing.
+export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
 export AWS_PROFILE="${AWS_PROFILE:-wine-diary-test}" AWS_REGION="${AWS_REGION:-us-east-1}"
 TOKEN_PARAM="${WD_TUNNEL_PARAM:-/wine-diary-test-tunnel-token}"
 
@@ -21,6 +24,11 @@ export WD_PUBLIC_ISSUER="https://chorusconsulting.ai/wine-diary-aws/id/"
 export WD_PUBLIC_CSP="default-src 'self'; script-src 'self' 'sha256-NkSN/d2KtN3a/SEnPcIqIblJGPaqA10HmE8O+bR4R5k='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src 'self' https://chorusconsulting.ai/wine-diary-aws/id/; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 note(){ echo "share: $*"; }
+# #5143 AC2: the ops page reads `status` while it waits, so no AWS call may hang. Every call here is
+# bounded: 5 s to connect, 20 s per read, at most 2 tries. The options go last so stand-ins keyed on
+# the service and verb still match.
+export AWS_MAX_ATTEMPTS="${AWS_MAX_ATTEMPTS:-2}"
+aws(){ command aws "$@" --cli-connect-timeout 5 --cli-read-timeout 20; }
 box_id(){ aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test \
   --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null; }
 
@@ -74,6 +82,8 @@ case "${1:-}" in
     trap 'teardown' EXIT INT TERM
     aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
     ssm_wait_online "$iid" || { echo "share: SSM agent never came Online on $iid"; exit 1; }
+    # #5143: the idle stop waits while this start runs (a box used before has its timer enabled at boot)
+    ssm_box "$iid" "sudo touch /run/wine-diary-deploying" >/dev/null 2>&1 || true
     # Every on-box step below is a PLAIN script passed to ssm_checked, which base64-wraps it — so
     # quotes/newlines never reach the SSM JSON (the diary step's raw `"$(...)"` was Jeff's dispatch break).
     cspb64=$(printf '%s' "$WD_PUBLIC_CSP" | base64 | tr -d '\n')
@@ -156,6 +166,7 @@ systemctl enable --now cloudflared 2>/dev/null || (cloudflared tunnel run --toke
 exit 0
 EOF
 )"
+    ssm_box "$iid" "sudo rm -f /run/wine-diary-deploying" >/dev/null 2>&1 || true
     trap - EXIT   # success — leave the box UP for Jeff (teardown no longer fires on exit)
     note "public URL: $WD_PUBLIC_BASE (box $iid up; diary :3510 + CSS :13611; cloudflared tunnel from SSM token; the worker route serves the path)"
     ;;
@@ -197,10 +208,24 @@ EOF
   # #5123 R5 — read-only: the box's EC2 state (running, stopped, stopping, pending…), "none" when no box
   # exists. Exit 1 and "unknown" when AWS cannot be asked, so the operations page never guesses.
   status)
-    iid=$(box_id); [ -n "$iid" ] && [ "$iid" != None ] || { echo none; exit 0; }
+    # #5143: a failed aws call (no binary, no credentials, no network) is "unknown", never "none":
+    # "none" reads as stopped on the page, which is how a broken Start looked like a stopped box.
+    iid=$(box_id) || { echo unknown; exit 1; }
+    [ -n "$iid" ] && [ "$iid" != None ] || { echo none; exit 0; }
     st=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null)
     [ -n "$st" ] && [ "$st" != None ] || { echo unknown; exit 1; }
     echo "$st"
     ;;
-  *) echo "usage: $0 <up|down|serve [member]|status>"; exit 2 ;;
+  # #5143 AC2 — read-only: what the cost estimate needs, `<instance type>\t<launch unix secs>`. The
+  # price itself is applied by the ops page from list prices (an estimate, never billing). Exit 1 and
+  # nothing printed when AWS cannot be asked.
+  cost)
+    iid=$(box_id) || exit 1
+    [ -n "$iid" ] && [ "$iid" != None ] || exit 1
+    out=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].[InstanceType,LaunchTime]' --output text 2>/dev/null) || exit 1
+    typ=$(printf '%s' "$out" | awk '{print $1}'); at=$(printf '%s' "$out" | awk '{print $2}')
+    secs=$(python3 -c 'import sys,datetime;print(int(datetime.datetime.fromisoformat(sys.argv[1].replace("Z","+00:00")).timestamp()))' "$at" 2>/dev/null) || exit 1
+    printf '%s\t%s\n' "$typ" "$secs"
+    ;;
+  *) echo "usage: $0 <up|down|serve [member]|status|cost>"; exit 2 ;;
 esac

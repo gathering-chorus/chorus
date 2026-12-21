@@ -55,5 +55,5 @@ S="${BATS_TEST_DIRNAME}/../../platform/scripts/aws-wine-diary-idle-stop.sh"
 }
 
 @test "R3 (Silas 17:53): idle is measured from diary REQUESTS only, not any journal line" {
-  grep -q "journalctl -u wine-diary-api .*-g '(GET|POST|PUT|PATCH|DELETE) /'" "$S" || return 1
+  grep -q "journalctl -b -u wine-diary-api .*-g '(GET|POST|PUT|PATCH|DELETE) /'" "$S" || return 1
 }
