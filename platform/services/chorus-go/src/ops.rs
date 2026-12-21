@@ -96,10 +96,6 @@ pub fn box_op_view(op_json: Option<&str>, exit: Option<&str>, log: Option<&str>,
     let lines: Vec<&str> = log.unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let mut tail = lines.iter().rev().find(|l| !l.starts_with("share: teardown:")).or(lines.last())
         .map(|l| l.to_string()).unwrap_or_default();
-    // a teardown that itself failed (the box may still be up) is said too, never hidden
-    if let Some(t) = lines.iter().rev().find(|l| l.starts_with("share: teardown:") && (l.contains("refused") || l.contains("not confirmed") || l.contains("could not"))) {
-        if tail != *t { tail = format!("{tail}; {t}"); }
-    }
     // an empty exit file is one created but not yet written: the op is still running
     let state = match exit.map(str::trim).filter(|c| !c.is_empty()) {
         Some("0") => "ok",
@@ -107,6 +103,13 @@ pub fn box_op_view(op_json: Option<&str>, exit: Option<&str>, log: Option<&str>,
         None if now.saturating_sub(started) > OP_STUCK_SECS => "stuck",
         None => "running",
     };
+    // a failed op whose teardown also failed (the box may still be up) says both, never hides it.
+    // share.sh marks its own failed teardown notes "share: teardown: FAILED:".
+    if state == "failed" {
+        if let Some(t) = lines.iter().rev().find(|l| l.starts_with("share: teardown: FAILED:")) {
+            if tail != *t { tail = format!("{tail}; {t}"); }
+        }
+    }
     Some(json!({"op": op, "started": started, "state": state, "detail": if state == "ok" { String::new() } else { tail }}))
 }
 

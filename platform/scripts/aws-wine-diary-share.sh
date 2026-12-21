@@ -70,17 +70,19 @@ ssm_wait_online(){ local iid="$1" i
 # the teardown (#5143: a failed Start reported "box stopped" as its reason). Returns 1 when the stop is
 # not confirmed, so `down` never reads as finished for a box that is still up.
 tnote(){ echo "share: teardown: $*"; }
+tfail(){ echo "share: teardown: FAILED: $*"; }   # the ops page keys on this marker, not the wording
 teardown(){
-  trap '' INT TERM   # a second signal must not cut the stop short
-  local iid; iid=$(box_id) || { tnote "AWS could not say which box is up"; return 1; }
+  # `up` passes the box it started, so its teardown never depends on a second AWS lookup
+  local iid="${1:-}"
+  if [ -z "$iid" ]; then iid=$(box_id) || { tfail "AWS could not say which box is up"; return 1; }; fi
   [ -n "$iid" ] && [ "$iid" != None ] || { tnote "no box"; return 0; }
   tnote "stopping tunnel on the box, then the box"
   ssm_box "$iid" "sudo systemctl stop cloudflared 2>/dev/null || pkill -f 'cloudflared tunnel' || true" >/dev/null 2>&1 || true
-  aws ec2 stop-instances --instance-ids "$iid" >/dev/null 2>&1 || { tnote "box $iid: stop refused"; return 1; }
+  aws ec2 stop-instances --instance-ids "$iid" >/dev/null 2>&1 || { tfail "box $iid: stop refused"; return 1; }
   tnote "box $iid stopping"
   # #5143: wait until it IS stopped. A start right after a stop (the bake, then the live start) hit a
   # box still "stopping": start-instances refused, and the box never came up (cicd run 2, 12-21).
-  aws ec2 wait instance-stopped --instance-ids "$iid" >/dev/null 2>&1 || { tnote "box $iid: stop not confirmed"; return 1; }
+  aws ec2 wait instance-stopped --instance-ids "$iid" >/dev/null 2>&1 || { tfail "box $iid: stop not confirmed"; return 1; }
   tnote "box $iid stopped"
 }
 
@@ -90,7 +92,7 @@ case "${1:-}" in
     aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || { echo "box start failed"; exit 1; }
     # the box is now RUNNING: tear it down on ANY failure exit (a bare `exit 1` used to leave it up —
     # Wren's catch). Cleared on success below, so a good `up` leaves the box up for Jeff.
-    trap 'teardown' EXIT
+    trap 'trap "" INT TERM; teardown "$iid"' EXIT   # a second signal must not cut the failure stop short
     trap 'exit 1' INT TERM   # #5143: INT/TERM exit, and EXIT tears down once (not twice)
     aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
     ssm_wait_online "$iid" || { echo "share: SSM agent never came Online on $iid"; exit 1; }
@@ -100,6 +102,7 @@ case "${1:-}" in
     # box-deploy, so a fix to the idle stop never reached the box.
     idleb64=$(base64 < "$(dirname "$0")/aws-wine-diary-idle-stop.sh" | tr -d '\n')
     [ -n "$idleb64" ] || { echo "share: the idle stop script could not be read"; exit 1; }
+    # ssm_checked exits the script (and the EXIT trap stops the box) when the install fails
     ssm_checked "$iid" "install idle stop" "printf '%s' '$idleb64' | base64 -d | sudo tee /opt/wine-diary/idle-stop.sh >/dev/null && sudo bash /opt/wine-diary/idle-stop.sh install && systemctl is-enabled wine-diary-idle-stop.timer"
     # Every on-box step below is a PLAIN script passed to ssm_checked, which base64-wraps it — so
     # quotes/newlines never reach the SSM JSON (the diary step's raw `"$(...)"` was Jeff's dispatch break).
