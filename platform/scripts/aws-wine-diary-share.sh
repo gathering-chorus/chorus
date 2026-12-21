@@ -71,6 +71,9 @@ teardown(){
   note "stopping tunnel on the box, then the box"
   ssm_box "$iid" "sudo systemctl stop cloudflared 2>/dev/null || pkill -f 'cloudflared tunnel' || true" >/dev/null 2>&1 || true
   aws ec2 stop-instances --instance-ids "$iid" >/dev/null 2>&1 && note "box $iid stopping" || true
+  # #5143: wait until it IS stopped. A start right after a stop (the bake, then the live start) hit a
+  # box still "stopping": start-instances refused, and the box never came up (cicd run 2, 12-21).
+  aws ec2 wait instance-stopped --instance-ids "$iid" >/dev/null 2>&1 && note "box $iid stopped" || note "box $iid: stop not confirmed"
 }
 
 case "${1:-}" in

@@ -70,3 +70,19 @@ run_status() { sed "s#:/usr/local/bin:/opt/homebrew/bin#:$FAKE#" "$SHARE" > "$FA
   run env -i HOME="$HOME" PATH=/usr/bin:/bin bash "$FAKE/share.sh" cost
   [ "$status" -eq 1 ]; [ -z "$output" ]
 }
+
+@test "down waits for the box to be stopped, after the stop" {
+  printf '#!/bin/sh\necho "$1 $2" >> "%s/calls"\ncase "$*" in *InstanceId*) echo i-0abc;; esac\n' "$FAKE" > "$FAKE/aws"; chmod +x "$FAKE/aws"
+  sed "s#:/usr/local/bin:/opt/homebrew/bin#:$FAKE#" "$SHARE" > "$FAKE/share.sh"
+  env -i HOME="$HOME" PATH=/usr/bin:/bin bash "$FAKE/share.sh" down >/dev/null 2>&1
+  stop=$(grep -n '^ec2 stop-instances' "$FAKE/calls" | cut -d: -f1); wait=$(grep -n '^ec2 wait' "$FAKE/calls" | cut -d: -f1)
+  [ -n "$stop" ] && [ -n "$wait" ] && [ "$wait" -gt "$stop" ] || { cat "$FAKE/calls"; return 1; }
+}
+
+@test "NEGATIVE PROOF: without the wait line, down returns while the box may still be stopping" {
+  printf '#!/bin/sh\necho "$1 $2" >> "%s/calls"\ncase "$*" in *InstanceId*) echo i-0abc;; esac\n' "$FAKE" > "$FAKE/aws"; chmod +x "$FAKE/aws"
+  sed -e "s#:/usr/local/bin:/opt/homebrew/bin#:$FAKE#" -e '/ec2 wait instance-stopped/d' "$SHARE" > "$FAKE/share.sh"
+  env -i HOME="$HOME" PATH=/usr/bin:/bin bash "$FAKE/share.sh" down >/dev/null 2>&1
+  grep -q '^ec2 stop-instances' "$FAKE/calls" || return 1
+  ! grep -q '^ec2 wait' "$FAKE/calls" || return 1
+}
