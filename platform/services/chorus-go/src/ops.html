@@ -82,8 +82,10 @@ async function load() {
     $("boxmsg").className = "meta" + (op.state === "failed" || op.state === "stuck" ? " bad" : "");
   }
   clearTimeout(timer);
-  if (op && op.state === "running") timer = setTimeout(() => load().catch(() => {}), 10000);
+  if (op && op.state === "running") follow();
 }
+// one failed fetch while an op runs must not stop the page following it: retry, and say so
+function follow() { clearTimeout(timer); timer = setTimeout(() => load().catch(() => { $("boxmsg").textContent += " (could not refresh; retrying)"; follow(); }), 10000); }
 load().catch((e) => { $("verdict").textContent = `The page could not load: ${e}`; $("verdict").className = "verdict bad"; });
 // #5123 R2 — start/stop, signed by Jeff's passkey over exactly this op (one-use challenge)
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -99,7 +101,7 @@ async function box(op) {
     const res = await post("/go/api/box/decide", { op, nonce: ch.nonce, authData: b64(cred.response.authenticatorData),
       clientDataJSON: b64(cred.response.clientDataJSON), signature: b64(cred.response.signature) });
     $("boxmsg").textContent = res.text;
-    if (res.ok !== false) setTimeout(() => load().catch(() => {}), 2000);
+    if (res.ok !== false) { clearTimeout(timer); timer = setTimeout(() => load().catch(() => follow()), 2000); }
   } catch (e) { $("boxmsg").textContent = `Not sent: ${e.message || e}`; }
   finally { $("up").disabled = $("down").disabled = false; }
 }

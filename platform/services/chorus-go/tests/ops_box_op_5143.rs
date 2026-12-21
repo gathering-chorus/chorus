@@ -50,12 +50,12 @@ fn no_record_or_a_broken_one_shows_no_op() {
 // #5143 AC2 — the cost, estimated from list price and how long this start has run.
 #[test]
 fn a_running_box_shows_its_hourly_price_and_this_starts_cost() {
-    // t4g.small at $0.0168 an hour, up 2 h 30 min: 0.042, rounded up to $0.05
+    // t4g.small at $0.0168 an hour, up 2 h 30 min: $0.042, rounded up to $0.05 so far
     let v = cost_view(Some("t4g.small\t1799991000\n"), Some(true), 1_800_000_000);
     let t = v["text"].as_str().unwrap();
     assert!(t.contains("running 2 h 30 min"), "{t}");
     assert!(t.contains("about $0.05 so far"), "{t}");
-    assert!(t.contains("$0.02 an hour"), "{t}");
+    assert!(t.contains("$0.0168 an hour"), "the hourly list price exactly, not rounded up: {t}");
     assert_eq!(v["estimate"], true, "it is labelled an estimate, never the bill");
 }
 
@@ -76,4 +76,26 @@ fn negative_proof_an_unreadable_or_unpriced_box_is_unknown_never_zero() {
     // a box whose state is unknown is not priced as stopped
     let t = cost_view(None, None, NOW)["text"].as_str().unwrap().to_string();
     assert!(t.starts_with("unknown"), "{t}");
+}
+
+#[test]
+fn a_failed_start_names_its_own_failure_not_the_teardown_after_it() {
+    // share.sh up failed, then its EXIT trap tore the box down; the reason is the failure line
+    let log = "share: SSM agent never came Online on i-0abc\nshare: teardown: stopping tunnel on the box, then the box\nshare: teardown: box i-0abc stopped\n";
+    let v = box_op_view(Some(&rec("up", NOW - 300)), Some("1"), Some(log), NOW).unwrap();
+    assert_eq!(v["detail"], "share: SSM agent never came Online on i-0abc");
+    // a stop prints only teardown lines: its last one is its reason
+    let v = box_op_view(Some(&rec("down", NOW - 30)), Some("1"), Some("share: teardown: box i-0abc: stop not confirmed\n"), NOW).unwrap();
+    assert_eq!(v["state"], "failed");
+    assert_eq!(v["detail"], "share: teardown: box i-0abc: stop not confirmed", "a stop's own reason is kept");
+}
+
+#[test]
+fn an_exit_file_not_yet_written_is_still_running_not_failed() {
+    // the shell creates the file before echo writes the code
+    let v = box_op_view(Some(&rec("up", NOW - 60)), Some(""), None, NOW).unwrap();
+    assert_eq!(v["state"], "running");
+    // NEGATIVE PROOF: a written non-zero code is a failure
+    let v = box_op_view(Some(&rec("up", NOW - 60)), Some("1\n"), None, NOW).unwrap();
+    assert_eq!(v["state"], "failed");
 }

@@ -90,9 +90,15 @@ pub fn box_op_view(op_json: Option<&str>, exit: Option<&str>, log: Option<&str>,
     let rec: Value = serde_json::from_str(op_json?).ok()?;
     let op = rec.get("op").and_then(Value::as_str).unwrap_or("").to_string();
     let started = rec.get("started").and_then(Value::as_u64).unwrap_or(0);
-    let tail = log.unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()).next_back().unwrap_or("").to_string();
+    // the reason is the last line BEFORE the teardown's own notes ("share: teardown: …"): a failed
+    // start tears the box down, and "box stopped" is not why it failed. A stop's reason IS a teardown
+    // note, so with nothing else printed the last teardown line is the reason.
+    let lines: Vec<&str> = log.unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let tail = lines.iter().rev().find(|l| !l.starts_with("share: teardown:")).or(lines.last())
+        .map(|l| l.to_string()).unwrap_or_default();
     let state = match exit.map(str::trim) {
         Some("0") => "ok",
+        Some("") => if now.saturating_sub(started) > OP_STUCK_SECS { "stuck" } else { "running" }, // created, code not yet written
         Some(_) => "failed",
         None if now.saturating_sub(started) > OP_STUCK_SECS => "stuck",
         None => "running",
@@ -122,8 +128,8 @@ pub fn cost_view(cost_tsv: Option<&str>, running: Option<bool>, now: u64) -> Val
         (Some(true), Some(r), Some(at)) if at <= now => {
             let secs = now - at;
             let so_far = r * secs / 3600; // hundredths of a cent
-            json!({"text": format!("running {} h {} min: about ${} so far, ${} an hour ({typ}, list price)",
-                secs / 3600, secs % 3600 / 60, dollars(so_far), dollars(r)), "estimate": true})
+            json!({"text": format!("running {} h {} min: about ${} so far, ${}.{:04} an hour ({typ}, list price)",
+                secs / 3600, secs % 3600 / 60, dollars(so_far), r / 10000, r % 10000), "estimate": true})
         }
         (Some(true), None, _) if !typ.is_empty() => json!({"text": format!("unknown: no list price for {typ}"), "estimate": true}),
         _ => json!({"text": "unknown: the box's type and start time could not be read", "estimate": true}),

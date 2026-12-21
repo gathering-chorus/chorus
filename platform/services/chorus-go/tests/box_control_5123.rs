@@ -82,8 +82,16 @@ fn world(tag: &str, phone: &Phone) -> (String, PathBuf) {
 /// not refused as "still running" by a race in the test itself.
 fn settled(log: &Path) {
     let exit = log.parent().unwrap().join("go/ops/box-op.exit");
-    for _ in 0..60 { if exit.exists() { return; } std::thread::sleep(std::time::Duration::from_millis(50)); }
+    for _ in 0..200 {
+        if std::fs::read_to_string(&exit).map(|c| !c.trim().is_empty()).unwrap_or(false) { return; }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     panic!("the box op never recorded its exit at {}", exit.display());
+}
+
+/// The exit code run_box kept for the last op.
+fn exit_code(log: &Path) -> String {
+    std::fs::read_to_string(log.parent().unwrap().join("go/ops/box-op.exit")).unwrap_or_default().trim().to_string()
 }
 
 fn challenge(addr: &str, op: &str) -> Value {
@@ -108,6 +116,7 @@ fn the_box_moves_only_on_jeffs_signed_op_and_every_refusal_leaves_it_untouched()
     assert_eq!(c, 200, "{b}");
     assert_eq!(calls(&log, 1), vec!["up"]);
     settled(&log);
+    assert_eq!(exit_code(&log), "0", "a start that succeeded is kept as exit 0 (the page says finished)");
     let ch = challenge(&addr, "down");
     assert_eq!(decide(&addr, &mut p, &ch, "down").0, 200);
     assert_eq!(calls(&log, 2), vec!["up", "down"]);
@@ -157,8 +166,20 @@ fn the_box_moves_only_on_jeffs_signed_op_and_every_refusal_leaves_it_untouched()
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!log.exists(), "a refused op reached the box: {:?}", std::fs::read_to_string(&log));
 
-    // #5143 AC1 — one op at a time: while a start is still running, a stop is refused and never runs
+    // #5143 AC1 — a start that FAILS is kept as its own non-zero code, never 0 (the page says failed)
     let share = log.parent().unwrap().join("share.sh");
+    std::fs::write(&share, format!("#!/bin/sh\necho \"$1\" >> {}\necho 'no wine-diary-test box found'\nexit 3\n", log.display())).unwrap();
+    let _ = std::fs::remove_file(&log);
+    let ch = challenge(&addr, "up");
+    assert_eq!(decide(&addr, &mut p, &ch, "up").0, 200);
+    assert_eq!(calls(&log, 1), vec!["up"]);
+    settled(&log);
+    assert_eq!(exit_code(&log), "3");
+    let kept = std::fs::read_to_string(log.parent().unwrap().join("go/ops/box-op.log")).unwrap_or_default();
+    assert!(kept.contains("no wine-diary-test box found"), "the failure's own words are kept: {kept}");
+    let _ = std::fs::remove_file(&log);
+
+    // #5143 AC1 — one op at a time: while a start is still running, a stop is refused and never runs
     std::fs::write(&share, format!("#!/bin/sh\necho \"$1\" >> {}\nsleep 2\n", log.display())).unwrap();
     let ch = challenge(&addr, "up");
     assert_eq!(decide(&addr, &mut p, &ch, "up").0, 200);

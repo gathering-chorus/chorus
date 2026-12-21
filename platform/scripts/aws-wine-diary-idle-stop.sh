@@ -10,7 +10,7 @@
 # Limits: WD_IDLE_MIN (default 30), WD_MAX_MIN (default 240, a hard cap however busy).
 # Library's /wine-diary/ never runs this; it is the AWS box's only.
 set -uo pipefail
-IDLE_MAX="${WD_IDLE_MIN:-30}"; UP_MAX="${WD_MAX_MIN:-240}"
+IDLE_MAX="${WD_IDLE_MIN:-30}"; UP_MAX="${WD_MAX_MIN:-240}"; DEPLOY_MAX="${WD_DEPLOY_MAX_MIN:-60}"
 
 decide() {
   local idle="$1" up="$2" deploying="${3:-}"
@@ -19,10 +19,10 @@ decide() {
     case "$n" in ""|*[!0-9]*) echo "stay: cannot read idle '$idle' or uptime '$up' (never stops on a guess)"; return 0;; esac
   done
   # #5143: a start or deploy in progress is not idle (a 30+ min deploy step read as idle and the box
-  # stopped under it). The mark is honoured only while younger than the uptime cap, so a deploy that
-  # died without clearing it can never keep the box up for good.
+  # stopped under it). The mark is honoured for DEPLOY_MAX minutes (default 60, longer than any start
+  # or full deploy), so a deploy that died without clearing it holds the box at most that long.
   if [ "$up" -ge "$UP_MAX" ]; then echo "stop: up ${up} min, at the ${UP_MAX}-min cap"
-  elif [ -n "$deploying" ] && [ "$deploying" -lt "$UP_MAX" ] 2>/dev/null; then echo "stay: a start or deploy is running (${deploying} min)"
+  elif [ -n "$deploying" ] && [ "$deploying" -lt "$DEPLOY_MAX" ] 2>/dev/null; then echo "stay: a start or deploy is running (${deploying} min)"
   elif [ "$idle" -ge "$IDLE_MAX" ]; then echo "stop: idle ${idle} min (limit ${IDLE_MAX})"
   else echo "stay: idle ${idle} of ${IDLE_MAX} min, up ${up} of ${UP_MAX} min"; fi
 }

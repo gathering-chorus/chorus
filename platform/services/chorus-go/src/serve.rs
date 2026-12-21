@@ -36,15 +36,9 @@ fn ops_status(store: &Store) -> Value {
             .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string())
     } else { None };
     v["aws"]["cost"] = ops::cost_view(cost.as_deref(), box_up, now());
-    // #5143: the last start or stop, so a failed Start says so instead of "starting" forever.
-    if let Some(op) = last_box_op(store) {
-        if op["state"] == "failed" || op["state"] == "stuck" {
-            let what = if op["state"] == "failed" { "failed" } else { "has not finished after 30 minutes" };
-            if let Some(f) = v["flags"].as_array_mut() { f.push(json!(format!("box: the last {} {what}: {}", op["op"].as_str().unwrap_or(""), op["detail"].as_str().unwrap_or("")))); }
-            v["ok"] = json!(false);
-        }
-        v["last_op"] = op;
-    }
+    // #5143: the last start or stop, shown beside the buttons (a failed Start says why). Not a flag on
+    // the Library/AWS verdict: an old failed op says nothing about whether the two behave the same.
+    if let Some(op) = last_box_op(store) { v["last_op"] = op; }
     v
 }
 
@@ -68,11 +62,17 @@ fn run_box(store: &Store, op: &str) -> Result<Value, String> {
     let _ = std::fs::remove_file(d.join("box-op.exit"));
     std::fs::write(d.join("box-op.json"), json!({"op": op, "started": now()}).to_string())
         .map_err(|e| format!("signed, but the op record could not be written: {e}"))?;
-    Command::new("bash").arg("-c").arg(r#"bash "$0" "$1" >"$2" 2>&1; echo $? >"$3""#)
+    let spawned = Command::new("bash").arg("-c").arg(r#"bash "$0" "$1" >"$2" 2>&1; echo $? >"$3""#)
         .arg(&share).arg(op).arg(d.join("box-op.log")).arg(d.join("box-op.exit"))
         .env_remove("CHORUS_ROLE").env_remove("ROLE")
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .spawn().map_err(|e| format!("signed, but the box {op} could not start: {e}"))?;
+        .spawn();
+    if let Err(e) = spawned {
+        // never leave a record that reads "running" for an op that never started
+        let _ = std::fs::write(d.join("box-op.log"), format!("the box {op} could not start: {e}\n"));
+        let _ = std::fs::write(d.join("box-op.exit"), "127\n");
+        return Err(format!("signed, but the box {op} could not start: {e}"));
+    }
     Ok(json!({"ok": true, "text": if op == "up" { "Signed. The box is starting; this page follows it until it is up or fails." } else { "Signed. The box is stopping." }}))
 }
 

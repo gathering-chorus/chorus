@@ -22,9 +22,11 @@ SH="${BATS_TEST_DIRNAME}/../scripts/aws-wine-diary-share.sh"
   [[ "$output" == stop:*"idle 45"* ]] || { echo "$output"; return 1; }
 }
 
-@test "NEGATIVE PROOF: a deploy mark as old as the cap is ignored, and the cap still stops" {
-  run bash "$S" decide 45 100 240
+@test "NEGATIVE PROOF: a deploy mark 60 min old is ignored (a failed deploy never holds the box), and the cap still stops" {
+  run bash "$S" decide 45 100 60
   [[ "$output" == stop:*"idle 45"* ]] || { echo "$output"; return 1; }
+  run bash "$S" decide 45 100 59
+  [[ "$output" == stay:*"deploy is running"* ]] || { echo "$output"; return 1; }
   run bash "$S" decide 0 240 5
   [[ "$output" == stop:*"240-min cap"* ]] || { echo "$output"; return 1; }
 }

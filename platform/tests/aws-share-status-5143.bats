@@ -86,3 +86,15 @@ run_status() { sed "s#:/usr/local/bin:/opt/homebrew/bin#:$FAKE#" "$SHARE" > "$FA
   grep -q '^ec2 stop-instances' "$FAKE/calls" || return 1
   ! grep -q '^ec2 wait' "$FAKE/calls" || return 1
 }
+
+@test "down fails when the stop is not confirmed, so the page never says Stop finished for a box still up" {
+  printf '#!/bin/sh\ncase "$*" in *InstanceId*) echo i-0abc;; *"wait instance-stopped"*) exit 255;; esac\n' > "$FAKE/aws"; chmod +x "$FAKE/aws"
+  sed "s#:/usr/local/bin:/opt/homebrew/bin#:$FAKE#" "$SHARE" > "$FAKE/share.sh"
+  run env -i HOME="$HOME" PATH=/usr/bin:/bin bash "$FAKE/share.sh" down
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"stop not confirmed"* ]] || { echo "$output"; return 1; }
+  # NEGATIVE PROOF: a confirmed stop exits 0
+  printf '#!/bin/sh\ncase "$*" in *InstanceId*) echo i-0abc;; esac\n' > "$FAKE/aws"
+  run env -i HOME="$HOME" PATH=/usr/bin:/bin bash "$FAKE/share.sh" down
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
