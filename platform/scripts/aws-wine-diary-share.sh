@@ -10,6 +10,9 @@
 # ONLY on the box (the instance role has ssm:GetParameter on it), and never touches Library, this
 # script's output, the card, or a commit. The box boots from the PREBUILT image — no on-box compile.
 set -uo pipefail
+# #5143: chorus-go runs this from launchd, whose PATH lacks /usr/local/bin, where `aws` lives. Without
+# it every aws call failed, box_id came back empty, and the ops page Start silently did nothing.
+export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
 export AWS_PROFILE="${AWS_PROFILE:-wine-diary-test}" AWS_REGION="${AWS_REGION:-us-east-1}"
 TOKEN_PARAM="${WD_TUNNEL_PARAM:-/wine-diary-test-tunnel-token}"
 
@@ -21,6 +24,11 @@ export WD_PUBLIC_ISSUER="https://chorusconsulting.ai/wine-diary-aws/id/"
 export WD_PUBLIC_CSP="default-src 'self'; script-src 'self' 'sha256-NkSN/d2KtN3a/SEnPcIqIblJGPaqA10HmE8O+bR4R5k='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src 'self' https://chorusconsulting.ai/wine-diary-aws/id/; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 note(){ echo "share: $*"; }
+# #5143 AC2: the ops page reads `status` while it waits, so no AWS call may hang. Every call here is
+# bounded: 5 s to connect, 20 s per read, at most 2 tries. The options go last so stand-ins keyed on
+# the service and verb still match.
+export AWS_MAX_ATTEMPTS="${AWS_MAX_ATTEMPTS:-2}"
+aws(){ command aws "$@" --cli-connect-timeout 5 --cli-read-timeout 20; }
 box_id(){ aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test \
   --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null; }
 
@@ -58,11 +66,24 @@ ssm_wait_online(){ local iid="$1" i
   return 1
 }
 
+# Teardown's notes start "share: teardown:" so the ops page can tell them from the failure that caused
+# the teardown (#5143: a failed Start reported "box stopped" as its reason). Returns 1 when the stop is
+# not confirmed, so `down` never reads as finished for a box that is still up.
+tnote(){ echo "share: teardown: $*"; }
+tfail(){ echo "share: teardown: FAILED: $*"; }   # the ops page keys on this marker, not the wording
 teardown(){
-  local iid; iid=$(box_id); [ -n "$iid" ] && [ "$iid" != None ] || { note "no box"; return 0; }
-  note "stopping tunnel on the box, then the box"
+  # `up` passes the box it started, so its teardown never depends on a second AWS lookup
+  local iid="${1:-}"
+  if [ -z "$iid" ]; then iid=$(box_id) || { tfail "AWS could not say which box is up"; return 1; }; fi
+  [ -n "$iid" ] && [ "$iid" != None ] || { tnote "no box"; return 0; }
+  tnote "stopping tunnel on the box, then the box"
   ssm_box "$iid" "sudo systemctl stop cloudflared 2>/dev/null || pkill -f 'cloudflared tunnel' || true" >/dev/null 2>&1 || true
-  aws ec2 stop-instances --instance-ids "$iid" >/dev/null 2>&1 && note "box $iid stopping" || true
+  aws ec2 stop-instances --instance-ids "$iid" >/dev/null 2>&1 || { tfail "box $iid: stop refused"; return 1; }
+  tnote "box $iid stopping"
+  # #5143: wait until it IS stopped. A start right after a stop (the bake, then the live start) hit a
+  # box still "stopping": start-instances refused, and the box never came up (cicd run 2, 12-21).
+  aws ec2 wait instance-stopped --instance-ids "$iid" >/dev/null 2>&1 || { tfail "box $iid: stop not confirmed"; return 1; }
+  tnote "box $iid stopped"
 }
 
 case "${1:-}" in
@@ -71,9 +92,18 @@ case "${1:-}" in
     aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || { echo "box start failed"; exit 1; }
     # the box is now RUNNING: tear it down on ANY failure exit (a bare `exit 1` used to leave it up —
     # Wren's catch). Cleared on success below, so a good `up` leaves the box up for Jeff.
-    trap 'teardown' EXIT INT TERM
+    trap 'trap "" INT TERM; teardown "$iid"' EXIT   # a second signal must not cut the failure stop short
+    trap 'exit 1' INT TERM   # #5143: INT/TERM exit, and EXIT tears down once (not twice)
     aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
     ssm_wait_online "$iid" || { echo "share: SSM agent never came Online on $iid"; exit 1; }
+    # #5143: the idle stop waits while this start runs (a box used before has its timer enabled at boot)
+    ssm_box "$iid" "sudo touch /run/wine-diary-deploying" >/dev/null 2>&1 || true
+    # #5143: install THIS idle stop on the box at every start. `up` boots the image and never ran
+    # box-deploy, so a fix to the idle stop never reached the box.
+    idleb64=$(base64 < "$(dirname "$0")/aws-wine-diary-idle-stop.sh" | tr -d '\n')
+    [ -n "$idleb64" ] || { echo "share: the idle stop script could not be read"; exit 1; }
+    # ssm_checked exits the script (and the EXIT trap stops the box) when the install fails
+    ssm_checked "$iid" "install idle stop" "printf '%s' '$idleb64' | base64 -d | sudo tee /opt/wine-diary/idle-stop.sh >/dev/null && sudo bash /opt/wine-diary/idle-stop.sh install && systemctl is-enabled wine-diary-idle-stop.timer"
     # Every on-box step below is a PLAIN script passed to ssm_checked, which base64-wraps it — so
     # quotes/newlines never reach the SSM JSON (the diary step's raw `"$(...)"` was Jeff's dispatch break).
     cspb64=$(printf '%s' "$WD_PUBLIC_CSP" | base64 | tr -d '\n')
@@ -156,6 +186,7 @@ systemctl enable --now cloudflared 2>/dev/null || (cloudflared tunnel run --toke
 exit 0
 EOF
 )"
+    ssm_box "$iid" "sudo rm -f /run/wine-diary-deploying" >/dev/null 2>&1 || true
     trap - EXIT   # success — leave the box UP for Jeff (teardown no longer fires on exit)
     note "public URL: $WD_PUBLIC_BASE (box $iid up; diary :3510 + CSS :13611; cloudflared tunnel from SSM token; the worker route serves the path)"
     ;;
@@ -193,14 +224,28 @@ EOF
     printf 'Password: %s\n' "$pw"
     printf '===========================================================================\n'
     ;;
-  down) teardown ;;
+  down) teardown || exit 1 ;;
   # #5123 R5 — read-only: the box's EC2 state (running, stopped, stopping, pending…), "none" when no box
   # exists. Exit 1 and "unknown" when AWS cannot be asked, so the operations page never guesses.
   status)
-    iid=$(box_id); [ -n "$iid" ] && [ "$iid" != None ] || { echo none; exit 0; }
+    # #5143: a failed aws call (no binary, no credentials, no network) is "unknown", never "none":
+    # "none" reads as stopped on the page, which is how a broken Start looked like a stopped box.
+    iid=$(box_id) || { echo unknown; exit 1; }
+    [ -n "$iid" ] && [ "$iid" != None ] || { echo none; exit 0; }
     st=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null)
     [ -n "$st" ] && [ "$st" != None ] || { echo unknown; exit 1; }
     echo "$st"
     ;;
-  *) echo "usage: $0 <up|down|serve [member]|status>"; exit 2 ;;
+  # #5143 AC2 — read-only: what the cost estimate needs, `<instance type>\t<launch unix secs>`. The
+  # price itself is applied by the ops page from list prices (an estimate, never billing). Exit 1 and
+  # nothing printed when AWS cannot be asked.
+  cost)
+    iid=$(box_id) || exit 1
+    [ -n "$iid" ] && [ "$iid" != None ] || exit 1
+    out=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].[InstanceType,LaunchTime]' --output text 2>/dev/null) || exit 1
+    typ=$(printf '%s' "$out" | awk '{print $1}'); at=$(printf '%s' "$out" | awk '{print $2}')
+    secs=$(python3 -c 'import sys,datetime;print(int(datetime.datetime.fromisoformat(sys.argv[1].replace("Z","+00:00")).timestamp()))' "$at" 2>/dev/null) || exit 1
+    printf '%s\t%s\n' "$typ" "$secs"
+    ;;
+  *) echo "usage: $0 <up|down|serve [member]|status|cost>"; exit 2 ;;
 esac

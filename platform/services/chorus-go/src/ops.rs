@@ -77,3 +77,71 @@ pub fn ops_view(library_release: Option<&str>, parity: Option<&Value>, box_up: O
         "ok": flags.is_empty(),
     })
 }
+
+/// #5143 — a box start or stop that is still running after this long is reported as stuck, and no
+/// longer holds the one-at-a-time lock (bringing the box up takes minutes, never half an hour).
+pub const OP_STUCK_SECS: u64 = 30 * 60;
+
+/// #5143 — the last start or stop Jeff signed, from the three files run_box keeps in the go store:
+/// `box-op.json` ({"op","started"}), `box-op.exit` (the script's exit code, written when it ends) and
+/// `box-op.log` (its output). None when no op was ever run. state: running | ok | failed | stuck.
+/// A failure carries the last log line, so the page says what went wrong instead of "starting".
+pub fn box_op_view(op_json: Option<&str>, exit: Option<&str>, log: Option<&str>, now: u64) -> Option<Value> {
+    let rec: Value = serde_json::from_str(op_json?).ok()?;
+    let op = rec.get("op").and_then(Value::as_str).unwrap_or("").to_string();
+    let started = rec.get("started").and_then(Value::as_u64).unwrap_or(0);
+    // the reason is the last line BEFORE the teardown's own notes ("share: teardown: …"): a failed
+    // start tears the box down, and "box stopped" is not why it failed. A stop's reason IS a teardown
+    // note, so with nothing else printed the last teardown line is the reason.
+    let lines: Vec<&str> = log.unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut tail = lines.iter().rev().find(|l| !l.starts_with("share: teardown:")).or(lines.last())
+        .map(|l| l.to_string()).unwrap_or_default();
+    // an empty exit file is one created but not yet written: the op is still running
+    let state = match exit.map(str::trim).filter(|c| !c.is_empty()) {
+        Some("0") => "ok",
+        Some(_) => "failed",
+        None if now.saturating_sub(started) > OP_STUCK_SECS => "stuck",
+        None => "running",
+    };
+    // a failed op whose teardown also failed (the box may still be up) says both, never hides it.
+    // share.sh marks its own failed teardown notes "share: teardown: FAILED:".
+    if state == "failed" {
+        if let Some(t) = lines.iter().rev().find(|l| l.starts_with("share: teardown: FAILED:")) {
+            if tail != *t { tail = format!("{tail}; {t}"); }
+        }
+    }
+    Some(json!({"op": op, "started": started, "state": state, "detail": if state == "ok" { String::new() } else { tail }}))
+}
+
+/// #5143 — one op at a time: a new start or stop is refused while the last one is still running.
+pub fn box_op_busy(view: Option<&Value>) -> Option<String> {
+    let v = view?;
+    (v["state"] == "running").then(|| format!("a box {} is still running; wait for it to finish", v["op"].as_str().unwrap_or("")))
+}
+
+/// #5143 AC2 — on-demand list price per hour, us-east-1, in hundredths of a cent (so no float drift).
+/// An estimate from the list price, never the bill. A type not listed here reads "unknown", never $0.
+pub const HOURLY_LIST: [(&str, u64); 3] = [("t4g.small", 168), ("t4g.medium", 336), ("t4g.large", 672)];
+
+/// #5143 AC2 — the cost line from `aws-wine-diary-share.sh cost` (`type<TAB>launch secs`). Running:
+/// the hourly price and this start's cost so far. Stopped: no compute cost (storage only, a few cents
+/// a month). None in = cannot be read: says so, never guesses.
+pub fn cost_view(cost_tsv: Option<&str>, running: Option<bool>, now: u64) -> Value {
+    if running == Some(false) { return json!({"text": "stopped: no compute cost (disk storage only, a few cents a month)", "estimate": true}); }
+    let mut f = cost_tsv.unwrap_or("").trim().split('\t');
+    let (typ, launch) = (f.next().unwrap_or(""), f.next().and_then(|s| s.trim().parse::<u64>().ok()));
+    let rate = HOURLY_LIST.iter().find(|(t, _)| *t == typ).map(|(_, r)| *r);
+    match (running, rate, launch) {
+        (Some(true), Some(r), Some(at)) if at <= now => {
+            let secs = now - at;
+            let so_far = r * secs / 3600; // hundredths of a cent
+            json!({"text": format!("running {} h {} min: about ${} so far, ${}.{:04} an hour ({typ}, list price)",
+                secs / 3600, secs % 3600 / 60, dollars(so_far), r / 10000, r % 10000), "estimate": true})
+        }
+        (Some(true), None, _) if !typ.is_empty() => json!({"text": format!("unknown: no list price for {typ}"), "estimate": true}),
+        _ => json!({"text": "unknown: the box's type and start time could not be read", "estimate": true}),
+    }
+}
+
+/// Hundredths of a cent as dollars to the cent, rounded up so an estimate never reads low.
+fn dollars(h: u64) -> String { let c = h.div_ceil(100); format!("{}.{:02}", c / 100, c % 100) }

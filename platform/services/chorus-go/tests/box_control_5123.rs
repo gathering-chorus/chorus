@@ -1,6 +1,6 @@
 // @test-type: unit — hermetic: serve::handle on a loopback port, a scratch go store, a software P-256 key for the phone, a stand-in share script that only logs; no AWS.
 // @domain: security
-// @card: #5123
+// @card: #5123, #5143
 // @owner: wren
 //! #5123 R2 — the AWS box starts and stops only on Jeff's passkey, the same check as a go: the
 //! challenge is one-use and bound to one op. Silas 17:47/17:49: every refusal must leave the box
@@ -19,15 +19,16 @@ use std::path::{Path, PathBuf};
 const RP: &str = "go.example.test";
 const ORIGIN: &str = "https://go.example.test";
 
-struct Phone { key: SigningKey, counter: u32 }
+struct Phone { key: SigningKey, counter: u32, zero: bool }
 impl Phone {
-    fn new() -> Phone { Phone { key: SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng), counter: 0 } }
+    fn new() -> Phone { Phone { key: SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng), counter: 0, zero: false } }
     fn spki(&self) -> String { b64url(self.key.verifying_key().to_public_key_der().unwrap().as_bytes()) }
     fn client_data(kind: &str, challenge: &[u8]) -> Vec<u8> {
         format!(r#"{{"type":"{kind}","challenge":"{}","origin":"{ORIGIN}","crossOrigin":false}}"#, b64url(challenge)).into_bytes()
     }
     fn sign(&mut self, challenge: &[u8]) -> (String, String, String) {
-        self.counter += 1;
+        // #5143: a synced passkey (iCloud) always reports 0; a hardware key counts up
+        if !self.zero { self.counter += 1; }
         let mut ad: Vec<u8> = Sha256::digest(RP.as_bytes()).to_vec();
         ad.push(0x05);
         ad.extend_from_slice(&self.counter.to_be_bytes());
@@ -77,6 +78,22 @@ fn world(tag: &str, phone: &Phone) -> (String, PathBuf) {
     (addr, d.join("aws.log"))
 }
 
+/// #5143: run_box keeps each op's exit code; wait until the last op has finished, so the next op is
+/// not refused as "still running" by a race in the test itself.
+fn settled(log: &Path) {
+    let exit = log.parent().unwrap().join("go/ops/box-op.exit");
+    for _ in 0..200 {
+        if std::fs::read_to_string(&exit).map(|c| !c.trim().is_empty()).unwrap_or(false) { return; }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the box op never recorded its exit at {}", exit.display());
+}
+
+/// The exit code run_box kept for the last op.
+fn exit_code(log: &Path) -> String {
+    std::fs::read_to_string(log.parent().unwrap().join("go/ops/box-op.exit")).unwrap_or_default().trim().to_string()
+}
+
 fn challenge(addr: &str, op: &str) -> Value {
     let (c, ch) = post(addr, "/go/api/box/challenge", &json!({"op": op}));
     assert_eq!(c, 200, "{ch}");
@@ -98,9 +115,30 @@ fn the_box_moves_only_on_jeffs_signed_op_and_every_refusal_leaves_it_untouched()
     let (c, b) = decide(&addr, &mut p, &ch, "up");
     assert_eq!(c, 200, "{b}");
     assert_eq!(calls(&log, 1), vec!["up"]);
+    settled(&log);
+    assert_eq!(exit_code(&log), "0", "a start that succeeded is kept as exit 0 (the page says finished)");
     let ch = challenge(&addr, "down");
     assert_eq!(decide(&addr, &mut p, &ch, "down").0, 200);
     assert_eq!(calls(&log, 2), vec!["up", "down"]);
+    settled(&log);
+    std::fs::remove_file(&log).unwrap();
+
+    // #5143 AC3 — passkey counter replay. A signature whose counter is not above the last one seen
+    // is a replayed or copied key: refused. Rewind the phone's counter to replay an old count.
+    // The store last accepted count 2 (the up and the down above); sign() adds one, so from 0 the
+    // replay carries count 1, a count already passed.
+    let seen = p.counter;
+    p.counter = 0;
+    let ch = challenge(&addr, "up");
+    let (c, b) = decide(&addr, &mut p, &ch, "up");
+    assert_eq!(c, 403, "a replayed counter was accepted: {b}");
+    assert!(b["text"].as_str().unwrap().contains("counter went backwards"), "{b}");
+    // and the counter moving on again is accepted (the refusal did not wedge the passkey)
+    p.counter = seen;
+    let ch = challenge(&addr, "up");
+    assert_eq!(decide(&addr, &mut p, &ch, "up").0, 200);
+    assert_eq!(calls(&log, 1), vec!["up"]);
+    settled(&log);
     std::fs::remove_file(&log).unwrap();
 
     // NEGATIVE PROOFS — each refused, and the box never touched
@@ -127,4 +165,49 @@ fn the_box_moves_only_on_jeffs_signed_op_and_every_refusal_leaves_it_untouched()
     // the box was never touched by any of the six refusals
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!log.exists(), "a refused op reached the box: {:?}", std::fs::read_to_string(&log));
+
+    // #5143 AC1 — a start that FAILS is kept as its own non-zero code, never 0 (the page says failed)
+    let share = log.parent().unwrap().join("share.sh");
+    std::fs::write(&share, format!("#!/bin/sh\necho \"$1\" >> {}\necho 'no wine-diary-test box found'\nexit 3\n", log.display())).unwrap();
+    let _ = std::fs::remove_file(&log);
+    let ch = challenge(&addr, "up");
+    assert_eq!(decide(&addr, &mut p, &ch, "up").0, 200);
+    assert_eq!(calls(&log, 1), vec!["up"]);
+    settled(&log);
+    assert_eq!(exit_code(&log), "3");
+    let kept = std::fs::read_to_string(log.parent().unwrap().join("go/ops/box-op.log")).unwrap_or_default();
+    assert!(kept.contains("no wine-diary-test box found"), "the failure's own words are kept: {kept}");
+    let _ = std::fs::remove_file(&log);
+
+    // #5143 AC1 — one op at a time: while a start is still running, a stop is refused and never runs
+    std::fs::write(&share, format!("#!/bin/sh\necho \"$1\" >> {}\nsleep 2\n", log.display())).unwrap();
+    let ch = challenge(&addr, "up");
+    assert_eq!(decide(&addr, &mut p, &ch, "up").0, 200);
+    assert_eq!(calls(&log, 1), vec!["up"]);
+    let ch = challenge(&addr, "down");
+    let (c, b) = decide(&addr, &mut p, &ch, "down");
+    assert_eq!(c, 403, "a second op ran while the first was running: {b}");
+    assert!(b["text"].as_str().unwrap().contains("still running"), "{b}");
+    settled(&log);
+    assert_eq!(calls(&log, 1), vec!["up"], "the refused stop reached the box");
+    // NEGATIVE PROOF: once the start has finished, the same stop goes through
+    let ch = challenge(&addr, "down");
+    assert_eq!(decide(&addr, &mut p, &ch, "down").0, 200);
+    assert_eq!(calls(&log, 2), vec!["up", "down"]);
+    settled(&log);
+
+    // #5143 AC3 — a synced passkey (iCloud Keychain) reports counter 0 on every signature. That is
+    // not a replay: two ops in a row at 0 both go through. Its own store, so its counter stays 0.
+    // (Here, not a second #[test]: the stand-in script path is process-wide env.)
+    let mut z = Phone::new();
+    z.zero = true;
+    let (addr, log) = world("zero", &z);
+    let ch = challenge(&addr, "up");
+    assert_eq!(decide(&addr, &mut z, &ch, "up").0, 200);
+    assert_eq!(calls(&log, 1), vec!["up"]);
+    settled(&log);
+    let ch = challenge(&addr, "down");
+    let (c, b) = decide(&addr, &mut z, &ch, "down");
+    assert_eq!(c, 200, "a zero counter read as a replay: {b}");
+    assert_eq!(calls(&log, 2), vec!["up", "down"]);
 }

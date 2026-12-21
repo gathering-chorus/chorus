@@ -273,15 +273,9 @@ teardown() {
     echo "FAIL label photos on AWS:"; grep -v $'\tok$' "$BATS_TEST_TMPDIR/photos" | head -20; fail=1
   fi
 
-  # (#5123 R8) THE PAGE A PERSON OPENS: a real browser on the box opens the public URL, signs in as
-  # aws-probe and must see bottles with their label photos drawn. The password is the box's own file,
-  # read on the box; only the verdict line comes back (Silas 17:59).
-  bs_b64=$(base64 < "$ROOT/platform/scripts/aws-wine-diary-browser-signin.mjs" | tr -d '\n')
-  if ssm_run "browser sign-in (on the box)" "printf '%s' '$bs_b64' | base64 -d > /opt/wine-diary/browser/signin.mjs && cd /opt/wine-diary/browser && WD_MEMBER_PW=\$(sudo cat /opt/wine-diary/css/aws-probe.pw) PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright node signin.mjs $AWS" > "$BATS_TEST_TMPDIR/browser" 2>&1; then
-    echo "ok  a browser signs in on AWS and sees bottles with photos: $(tail -1 "$BATS_TEST_TMPDIR/browser")"
-  else
-    echo "FAIL browser sign-in on AWS:"; grep -vE '^[║╔╚ ]*$' "$BATS_TEST_TMPDIR/browser" | tail -40; fail=1
-  fi
+  # (#5123 R8) The headless browser sign-in moved to #5080 (Jeff 12-21 "b"). Since 12-19 it signs in
+  # and then sticks on "Signing you in..." with 0 bottles, while a phone gets through; #5080 proves
+  # sign-in with real accounts. Its script stays: platform/scripts/aws-wine-diary-browser-signin.mjs.
 
   # (#5123 R3 live) the box STOPS ITSELF and survives: run the installed idle stop with the cap at 0 so
   # its real path fires now (a shutdown inside the box). The SSM call cannot report success from a box

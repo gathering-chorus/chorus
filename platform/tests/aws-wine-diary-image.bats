@@ -214,7 +214,8 @@ s3api:head-object"   # probe (miss) -> bake -> re-probe (still miss) -> refuse
   [ "$status" -ne 0 ] || { echo "box-deploy PASSED a full-mode cache miss — the start path must REFUSE: $output"; return 1; }
   [[ "$output" == *"REFUSE — no prebuilt binary"* ]] || { echo "exited non-zero but NOT via the REFUSE branch (vacuous): $output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: box-deploy compiled in the start path"; return 1; }
-  seq_is "ssm:ensure 2GB swap
+  seq_is "ssm:mark deploy running (idle stop waits)
+ssm:ensure 2GB swap
 ssm:ensure build toolchain
 ssm:ensure ImageMagick (label thumbnails)
 ssm:fetch source
@@ -232,7 +233,8 @@ s3api:head-object"
   [[ "$output" == *"source content hash"* ]] || { echo "did NOT fail loud on the hash: $output"; return 1; }
   [[ "$output" != *"REFUSE — no prebuilt binary"* ]] || { echo "a hash failure was misreported as a cache-miss REFUSE: $output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: compiled despite an uncomputable hash"; return 1; }
-  seq_is "ssm:ensure 2GB swap
+  seq_is "ssm:mark deploy running (idle stop waits)
+ssm:ensure 2GB swap
 ssm:ensure build toolchain
 ssm:ensure ImageMagick (label thumbnails)
 ssm:fetch source"
@@ -248,7 +250,8 @@ ssm:fetch source"
     WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=bake bash "$BOXDEPLOY" i-testbox
   [ "$status" -ne 0 ] || { echo "box-deploy bake PASSED despite a failed cache write (|| true mutant survives): $output"; return 1; }
   [[ "$output" == *"FAILED to cache"* ]] || { echo "did NOT fail loud on the cache-write failure: $output"; return 1; }
-  seq_is "ssm:ensure 2GB swap
+  seq_is "ssm:mark deploy running (idle stop waits)
+ssm:ensure 2GB swap
 ssm:ensure build toolchain
 ssm:ensure ImageMagick (label thumbnails)
 ssm:fetch source
@@ -302,7 +305,8 @@ ssm:cache binary to S3"
   # strict (it is the real behavioural sequence, not an adjacency proxy) nor too loose (a spurious OR
   # reordered aws call reds it). Inverting box-deploy:40 makes the hit REFUSE, which diverges right after
   # the probe (no install step) and reds here as well as test 5 reds on the miss side.
-  seq_is "ssm:ensure 2GB swap
+  seq_is "ssm:mark deploy running (idle stop waits)
+ssm:ensure 2GB swap
 ssm:ensure build toolchain
 ssm:ensure ImageMagick (label thumbnails)
 ssm:fetch source
@@ -321,7 +325,8 @@ ssm:CSS :13611 systemd unit + start
 ssm:start CSS :13611 + wait ready
 ssm:point web/dist/config.js at the box issuer :13611
 ssm:install idle stop (30 min idle, 4 h cap)
-ssm:install headless browser (sign-in check)"
+ssm:install headless browser (sign-in check)
+ssm:clear the deploy mark (idle stop counts again)"
 }
 
 @test "#5123 R9 NEGATIVE PROOF: no running Library release means no cache key — resolve refuses, never 'bin/wine-diary-api-'" {

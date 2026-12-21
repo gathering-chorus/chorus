@@ -36,6 +36,7 @@ button.up { background:var(--ok); } button.down { background:var(--bad); } butto
       <tbody>
         <tr><th>running version</th><td class="mono" id="lv"></td><td class="mono" id="av"></td></tr>
         <tr><th>box</th><td>always on</td><td id="box"></td></tr>
+        <tr><th>cost (estimate)</th><td>Library's own power</td><td id="cost"></td></tr>
         <tr><th>behavior checks</th><td colspan="2" id="tally"></td></tr>
       </tbody>
     </table>
@@ -50,14 +51,19 @@ button.up { background:var(--ok); } button.down { background:var(--bad); } butto
 // #5123 R5 — every value is read live by the server on each load; text only (textContent), never HTML.
 const $ = (id) => document.getElementById(id);
 const cell = (tr, text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
-(async () => {
-  const v = await (await fetch("/go/api/ops/wine-diary")).json();
+// #5143: the page follows a start or stop by itself: it reloads its state every 10 s while the last
+// op is running, and shows how that op ended (a failed Start says why, never "starting" forever).
+let timer = null;
+async function load() {
+  const v = await (await fetch("/go/api/ops/wine-diary", { cache: "no-store" })).json();
   $("verdict").textContent = v.ok ? "Same version, same behavior" : "Not the same — see below";
   $("verdict").className = "verdict " + (v.ok ? "ok" : "bad");
+  $("flags").replaceChildren(); $("rows").replaceChildren();
   for (const f of v.flags || []) { const li = document.createElement("li"); li.textContent = f; li.className = "bad"; $("flags").append(li); }
   $("lv").textContent = (v.library.version || "unreadable").slice(0, 12);
   $("av").textContent = (v.aws.version || "unknown").slice(0, 12);
   $("box").textContent = v.aws.box;
+  $("cost").textContent = (v.aws.cost && v.aws.cost.text) || "unknown";
   const c = v.checks;
   $("tally").textContent = `${c.same} of ${c.total} the same`;
   if (c.checked_at) { $("checked").textContent = `last checked ${new Date(c.checked_at * 1000).toLocaleString()} (${Math.round(c.age_secs / 60)} min ago)`; }
@@ -67,7 +73,20 @@ const cell = (tr, text, cls) => { const td = document.createElement("td"); td.te
     cell(tr, r.verdict, r.verdict === "same" ? "ok" : "bad");
     $("rows").append(tr);
   }
-})().catch((e) => { $("verdict").textContent = `The page could not load: ${e}`; $("verdict").className = "verdict bad"; });
+  const op = v.last_op;
+  if (op) {
+    const word = { up: "Start", down: "Stop" }[op.op] || op.op;
+    const say = { running: `${word} is running (since ${new Date(op.started * 1000).toLocaleTimeString()})…`,
+      ok: `${word} finished.`, failed: `${word} failed: ${op.detail}`, stuck: `${word} has not finished after 30 minutes: ${op.detail}` };
+    $("boxmsg").textContent = say[op.state] || op.state;
+    $("boxmsg").className = "meta" + (op.state === "failed" || op.state === "stuck" ? " bad" : "");
+  }
+  clearTimeout(timer);
+  if (op && op.state === "running") follow();
+}
+// one failed fetch while an op runs must not stop the page following it: retry, and say so
+function follow() { clearTimeout(timer); timer = setTimeout(() => load().catch(() => { const m = $("boxmsg"); m.textContent = m.textContent.replace(/ \(could not refresh; retrying\)$/, "") + " (could not refresh; retrying)"; follow(); }), 10000); }
+load().catch((e) => { $("verdict").textContent = `The page could not load: ${e}`; $("verdict").className = "verdict bad"; });
 // #5123 R2 — start/stop, signed by Jeff's passkey over exactly this op (one-use challenge)
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
@@ -82,6 +101,7 @@ async function box(op) {
     const res = await post("/go/api/box/decide", { op, nonce: ch.nonce, authData: b64(cred.response.authenticatorData),
       clientDataJSON: b64(cred.response.clientDataJSON), signature: b64(cred.response.signature) });
     $("boxmsg").textContent = res.text;
+    if (res.ok !== false) { clearTimeout(timer); timer = setTimeout(() => load().catch(() => follow()), 2000); }
   } catch (e) { $("boxmsg").textContent = `Not sent: ${e.message || e}`; }
   finally { $("up").disabled = $("down").disabled = false; }
 }
