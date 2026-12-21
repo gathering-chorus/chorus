@@ -281,6 +281,9 @@ teardown() {
     echo "ok  a browser signs in on AWS and sees bottles with photos: $(tail -1 "$BATS_TEST_TMPDIR/browser")"
   else
     echo "FAIL browser sign-in on AWS:"; grep -vE '^[║╔╚ ]*$' "$BATS_TEST_TMPDIR/browser" | tail -40; fail=1
+    # #5143: the browser's goto has timed out on every run since 12-19 while the same URL answered 200
+    # from Library. Measure the BOX's own path to it (DNS, then a plain fetch), so one run names the cause.
+    ssm_run "diagnose the box's path to the public URL" "getent ahosts chorusconsulting.ai | head -4; curl -sS -o /dev/null -m 20 -w 'curl from box: http=%{http_code} ip=%{remote_ip} connect=%{time_connect}s total=%{time_total}s\\n' '$AWS' 2>&1; curl -sS -4 -o /dev/null -m 20 -w 'curl -4: http=%{http_code} total=%{time_total}s\\n' '$AWS' 2>&1; curl -sS -6 -o /dev/null -m 10 -w 'curl -6: http=%{http_code}\\n' '$AWS' 2>&1" 2>&1 | sed 's/^/  diag: /' || true
   fi
 
   # (#5123 R3 live) the box STOPS ITSELF and survives: run the installed idle stop with the cap at 0 so
