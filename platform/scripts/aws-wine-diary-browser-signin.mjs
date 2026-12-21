@@ -46,7 +46,10 @@ async function main() {
     page.on('requestfailed', (r) => { if (diag.failed.length < 10) diag.failed.push(`${r.method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText || 'failed'}`); });
     page.on('response', (r) => { if (r.status() >= 400 && diag.failed.length < 10) diag.failed.push(`${r.request().method()} ${new URL(r.url()).pathname} ${r.status()}`); });
     // #5123 run 29: 'networkidle' never came (timed out 60 s) — wait for the document, then the steps below wait for the page's own elements
-    await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    // #5143 run 4: the first navigation got no answer in 60 s while curl from the same box answered in
+    // 0.1 s (run 5's measure). One retry on a timeout; a second timeout is still a failure.
+    await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 60000 })
+      .catch((e) => { if (!/Timeout/.test(String(e))) throw e; return page.goto(base, { waitUntil: 'domcontentloaded', timeout: 60000 }); });
     // run 22 (12-19): the diary opens on its own "Sign in" button; the identity provider's form comes
     // only after it is pressed. Press it first, or the check never signs in at all.
     const start = page.getByRole('button', { name: /^sign in$/i });
@@ -101,7 +104,10 @@ async function main() {
     facts.signedIn = signedInFromPage(facts);
     delete facts.controls;
     const v = signedInVerdict(facts);
-    console.log(JSON.stringify({ ...v, facts: { ...facts, url: facts.url.split('?')[0] }, diag }));
+    const out = JSON.stringify({ ...v, facts: { ...facts, url: facts.url.split('?')[0] }, diag });
+    console.log(out);
+    // #5143: the live arm shows only stderr of a failed step, so a red verdict said nothing about why
+    if (!v.ok) console.error(`browser-signin: not ok: ${out}`);
     process.exit(v.ok ? 0 : 1);
   } finally { await browser.close(); }
 }
