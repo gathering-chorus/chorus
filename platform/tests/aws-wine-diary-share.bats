@@ -284,8 +284,8 @@ teardown() {
   # #5147 Library's users on AWS: the box's sign-in server holds every account Library's does (counted
   # as account files, never read), and none still names Library's issuer. The aws-probe proof above
   # already went through the WebID alias: its Principal is home-shaped, so without the alias it is 403.
-  lib_n=$(find "${WD_CSS_DIR:-$HOME/CascadeProjects/shared-security/data/wine-diary-css}" -path '*accounts*' -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
-  box_out=$(ssm_run "count accounts on the box" "sudo find /opt/wine-diary/css/data -path '*accounts*' -name '*.json' | wc -l; sudo grep -rlF 'https://wine-diary-id.chorusconsulting.ai/' /opt/wine-diary/css/data | wc -l" 2>&1)
+  lib_n=$(find "${WD_CSS_DIR:-$HOME/CascadeProjects/shared-security/data/wine-diary-css}" -path '*accounts/data*' -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+  box_out=$(ssm_run "count accounts on the box" "sudo find /opt/wine-diary/css/data -path '*accounts/data*' -name '*.json' | wc -l; sudo grep -rlF 'https://wine-diary-id.chorusconsulting.ai/' /opt/wine-diary/css/data | wc -l" 2>&1)
   box_n=$(printf '%s\n' "$box_out" | grep -E '^[0-9]+$' | sed -n 1p); box_lib=$(printf '%s\n' "$box_out" | grep -E '^[0-9]+$' | sed -n 2p)
   # the box adds aws-probe's own account files on top of Library's
   if [ -n "$lib_n" ] && [ "$lib_n" -gt 0 ] && [ -n "$box_n" ] && [ "$box_n" -ge "$lib_n" ] && [ "${box_lib:-1}" = 0 ]; then

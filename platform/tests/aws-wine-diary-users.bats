@@ -24,7 +24,9 @@ setup() {
   printf '<%sjeff/profile/card#me> a <http://xmlns.com/foaf/0.1/Person> .\n' "$HOME_ISS" > "$W/lib/jeff/profile/card\$.ttl"
   printf '<%sart/profile/card#me> a <http://xmlns.com/foaf/0.1/Person> .\n' "$HOME_ISS" > "$W/lib/art/profile/card\$.ttl"
   # Library's own secrets, which must never leave it
-  mkdir -p "$W/lib/.internal/idp/keys" "$W/lib/.internal/cookie"
+  mkdir -p "$W/lib/.internal/idp/keys" "$W/lib/.internal/cookie" "$W/lib/.internal/accounts/cookies" "$W/lib/.internal/accounts/index"
+  echo '{"session":"LOGIN-SESSION-SECRET"}' > "$W/lib/.internal/accounts/cookies/s1.json"
+  echo '{"jeff@x":"a1"}' > "$W/lib/.internal/accounts/index/email.json"
   echo '{"d":"SIGNING-KEY-SECRET"}' > "$W/lib/.internal/idp/keys/jwks.json"
   echo '{"secret":"COOKIE-SECRET"}' > "$W/lib/.internal/cookie/c.json"
 }
@@ -41,6 +43,7 @@ teardown() { rm -rf "$W"; }
 @test "NEGATIVE PROOF: Library's signing keys and cookie secrets never go in the archive" {
   bash "$ACC" pack "$W/lib" "$W/acc.tgz" >/dev/null
   ! tar tzf "$W/acc.tgz" | grep -qE 'idp|keys|cookie' || { tar tzf "$W/acc.tgz"; return 1; }
+  tar tzf "$W/acc.tgz" | grep -q 'accounts/index/email.json' || return 1   # the index still goes
   ! tar xzOf "$W/acc.tgz" | grep -q 'SECRET' || return 1
   ! tar tzf "$W/acc.tgz" | grep -q '/\._' || return 1
 }
@@ -50,7 +53,7 @@ teardown() { rm -rf "$W"; }
   mkdir -p "$W/box/old"; echo stale > "$W/box/old/x.json"
   run bash "$ACC" load "$W/acc.tgz" "$W/box" "$HOME_ISS" "$BOX_ISS"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [ "$(find "$W/box/.internal/accounts" -name '*.json' | wc -l | tr -d ' ')" = 2 ] || return 1
+  [ "$(find "$W/box/.internal/accounts/data" -name '*.json' | wc -l | tr -d ' ')" = 2 ] || return 1
   grep -q "\"webId\":\"${BOX_ISS}jeff/profile/card#me\"" "$W/box/.internal/accounts/data/a1.json" || { cat "$W/box/.internal/accounts/data/a1.json"; return 1; }
   grep -q "${BOX_ISS}art/profile/card#me" "$W/box/art/profile/card\$.ttl" || return 1
   grep -q '"password":"$2a$hash1"' "$W/box/.internal/accounts/data/a1.json" || return 1

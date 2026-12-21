@@ -16,10 +16,14 @@ case "${1:-}" in
     [ -d "$src" ] || { echo "accounts: Library's sign-in store $src is missing"; exit 1; }
     # ONLY the accounts and the people's pods (their profiles). Never the rest of .internal: Library's
     # token signing keys, cookie secrets and setup state stay on Library (the box makes its own).
-    [ -d "$src/.internal/accounts" ] || { echo "accounts: $src has no .internal/accounts"; exit 1; }
-    pods=$(cd "$src" && ls -1 | grep -v '^\.' ) || true
+    [ -d "$src/.internal/accounts/data" ] || { echo "accounts: $src has no .internal/accounts/data"; exit 1; }
+    case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
+    # the account records and their index, never .internal/accounts/cookies (login sessions, Silas 15:57)
+    items=(.internal/accounts/data)
+    [ -d "$src/.internal/accounts/index" ] && items+=(.internal/accounts/index)
+    while IFS= read -r p; do items+=("$p"); done < <(cd "$src" && find . -mindepth 1 -maxdepth 1 -type d ! -name '.*' | sed 's#^\./##')
     # COPYFILE_DISABLE: macOS tar would add ._* AppleDouble files, which unpack as real files on the box
-    ( umask 077; cd "$src" && COPYFILE_DISABLE=1 tar czf "$out" .internal/accounts $pods ) \
+    ( umask 077; cd "$src" && COPYFILE_DISABLE=1 tar czf "$out" "${items[@]}" ) \
       || { rm -f "$out"; echo "accounts: could not pack $src"; exit 1; }
     chmod 600 "$out"
     echo "accounts: packed $(tar tzf "$out" | grep -c '\.json$') json files"
