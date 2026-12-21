@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
 # @test-type: e2e:security
+# @card: #5147 — Library's users on AWS: account copy + WebID alias, proven live (aws-wine-diary-users-prove.sh)
 # End-to-end (build the box, bring up the tunnel, sign in, list restored bottles) AND a security concern:
 # it asserts the public path's account/register/reset routes stay 404 (no public account creation) and
 # drives the SSM-sourced credentials + the terraform-gated worker apply. The concern is named, not muted.
@@ -147,6 +148,9 @@ teardown() {
   # slower once), never red-by-design. This GATE runs FIRST — before the box start below — for two reasons:
   # the bake owns the box while it runs, and the one-time bake must NOT count against the <300s
   # start-to-ready AC measured from t_start.
+  # #5147: the box's sign-in code (chorus-oidc) is built from THIS werk, not canonical main, so a change
+  # to it is proven live before it lands (run 2: the box ran main's chorus-oidc, no WebID alias, 403).
+  export WD_CHORUS_DIR="$ROOT"
   built=$(bash "$ROOT/platform/scripts/aws-wine-diary-image.sh" resolve 2>&1) \
     || { echo "FAIL resolve/bake the binary for the current source (the bake failed; the start path never compiles): $built"; return 1; }
   echo "ok  built once per source ($built)"
@@ -276,6 +280,28 @@ teardown() {
   # (#5123 R8) The headless browser sign-in moved to #5080 (Jeff 12-21 "b"). Since 12-19 it signs in
   # and then sticks on "Signing you in..." with 0 bottles, while a phone gets through; #5080 proves
   # sign-in with real accounts. Its script stays: platform/scripts/aws-wine-diary-browser-signin.mjs.
+
+  # #5147 Library's users on AWS: the box's sign-in server holds every account Library's does (counted
+  # as account files, never read), and none still names Library's issuer. The aws-probe proof above
+  # already went through the WebID alias: its Principal is home-shaped, so without the alias it is 403.
+  lib_n=$(find "${WD_CSS_DIR:-$HOME/CascadeProjects/shared-security/data/wine-diary-css}" -path '*accounts/data*' -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+  box_out=$(ssm_run "count accounts on the box" "sudo find /opt/wine-diary/css/data -path '*accounts/data*' -name '*.json' | wc -l; sudo grep -rlF 'https://wine-diary-id.chorusconsulting.ai/' /opt/wine-diary/css/data | wc -l" 2>&1)
+  box_n=$(printf '%s\n' "$box_out" | grep -E '^[0-9]+$' | sed -n 1p); box_lib=$(printf '%s\n' "$box_out" | grep -E '^[0-9]+$' | sed -n 2p)
+  # the box adds aws-probe's own account files on top of Library's
+  if [ -n "$lib_n" ] && [ "$lib_n" -gt 0 ] && [ -n "$box_n" ] && [ "$box_n" -ge "$lib_n" ] && [ "${box_lib:-1}" = 0 ]; then
+    echo "ok  Library's accounts are on the box ($lib_n Library account files, $box_n on the box, 0 naming Library's issuer)"
+  else
+    echo "FAIL Library's accounts on the box: Library $lib_n, box ${box_n:-?}, still naming Library ${box_lib:-?}"; echo "$box_out" | tail -5; fail=1
+  fi
+
+  # #5147 the live half Silas set as the green bar: a real copied account served by the box, and a
+  # sign-in through the WebID alias that saves a name and reads it back, 403 with the alias off.
+  if bash "$ROOT/platform/scripts/aws-wine-diary-users-prove.sh" "$pid_iid" > "$BATS_TEST_TMPDIR/users" 2>&1; then
+    grep '^users: ok' "$BATS_TEST_TMPDIR/users" | sed 's/^users: /    /'
+    echo "ok  Library's users on AWS: profile served, name saved through the alias, 403 without it"
+  else
+    echo "FAIL Library's users on AWS:"; cat "$BATS_TEST_TMPDIR/users"; fail=1
+  fi
 
   # (#5123 R3 live) the box STOPS ITSELF and survives: run the installed idle stop with the cap at 0 so
   # its real path fires now (a shutdown inside the box). The SSM call cannot report success from a box

@@ -21,6 +21,13 @@ TOKEN_PARAM="${WD_TUNNEL_PARAM:-/wine-diary-test-tunnel-token}"
 # sign-in round-trip stays under the same path prefix, and the CSP connect-src allows it.
 export WD_PUBLIC_BASE="https://chorusconsulting.ai/wine-diary-aws/"
 export WD_PUBLIC_ISSUER="https://chorusconsulting.ai/wine-diary-aws/id/"
+# #5147 (Jeff 12-21 "users then data", "a"): the box runs its own sign-in server, loaded with
+# LIBRARY's accounts on every start. Library's issuer is the home of every WebID; the box maps its own
+# WebIDs to it (CHORUS_WEBID_ALIAS, read by chorus-oidc) so each person is the same person on both.
+export WD_HOME_ISSUER="${WD_HOME_ISSUER:-https://wine-diary-id.chorusconsulting.ai/}"
+WD_CSS_DIR="${WD_CSS_DIR:-$HOME/CascadeProjects/shared-security/data/wine-diary-css}"
+WD_BUCKET="${WD_BUCKET:-wine-diary-test-backups}"
+WD_ACCOUNTS_KEY="${WD_ACCOUNTS_KEY:-data/wine-diary-css.tgz}"
 export WD_PUBLIC_CSP="default-src 'self'; script-src 'self' 'sha256-NkSN/d2KtN3a/SEnPcIqIblJGPaqA10HmE8O+bR4R5k='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src 'self' https://chorusconsulting.ai/wine-diary-aws/id/; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 note(){ echo "share: $*"; }
@@ -89,6 +96,14 @@ teardown(){
 case "${1:-}" in
   up)
     iid=$(box_id); [ -n "$iid" ] && [ "$iid" != None ] || { echo "no wine-diary-test box found"; exit 1; }
+    # #5147: LIBRARY's accounts go to the box on every start (Library is the source; no wipe is skipped).
+    # The pipeline account owns Library's sign-in store: pack it at 0600, send it to a private, encrypted
+    # key, delete the local copy. In the background while the box boots, so it adds nothing to the start.
+    acct=$(mktemp -t wd-accounts) || exit 1
+    ( bash "$(dirname "$0")/aws-wine-diary-accounts.sh" pack "$WD_CSS_DIR" "$acct" >/dev/null \
+        && aws s3 cp "$acct" "s3://$WD_BUCKET/$WD_ACCOUNTS_KEY" --sse AES256 --only-show-errors >/dev/null 2>&1; rc=$?
+      rm -f "$acct"; exit $rc ) &
+    acct_pid=$!
     aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || { echo "box start failed"; exit 1; }
     # the box is now RUNNING: tear it down on ANY failure exit (a bare `exit 1` used to leave it up —
     # Wren's catch). Cleared on success below, so a good `up` leaves the box up for Jeff.
@@ -114,8 +129,8 @@ case "${1:-}" in
     # (1) diary (:3510): path-aware CSP + the PUBLIC issuer env. The CSP carries single quotes, so it is
     # base64-decoded ON the box; the whole script is base64'd by ssm_checked, so nothing breaks JSON.
     ssm_checked "$iid" "diary CSP/issuer/public-base env + restart" "$(cat <<EOF
-sed -i '/^WINE_DIARY_HTTP_CSP=/d;/^WINE_DIARY_IDENTITY_ISSUER=/d;/^WINE_DIARY_SERVER_PUBLIC_BASE=/d' /opt/wine-diary/diary.env 2>/dev/null || true
-{ printf 'WINE_DIARY_HTTP_CSP=%s\n' "\$(echo ${cspb64} | base64 -d)"; printf 'WINE_DIARY_IDENTITY_ISSUER=%s\n' '${WD_PUBLIC_ISSUER}'; printf 'WINE_DIARY_SERVER_PUBLIC_BASE=%s\n' '${WD_PUBLIC_BASE}'; } | tee -a /opt/wine-diary/diary.env >/dev/null
+sed -i '/^WINE_DIARY_HTTP_CSP=/d;/^WINE_DIARY_IDENTITY_ISSUER=/d;/^WINE_DIARY_SERVER_PUBLIC_BASE=/d;/^CHORUS_WEBID_ALIAS=/d' /opt/wine-diary/diary.env 2>/dev/null || true
+{ printf 'WINE_DIARY_HTTP_CSP=%s\n' "\$(echo ${cspb64} | base64 -d)"; printf 'WINE_DIARY_IDENTITY_ISSUER=%s\n' '${WD_PUBLIC_ISSUER}'; printf 'WINE_DIARY_SERVER_PUBLIC_BASE=%s\n' '${WD_PUBLIC_BASE}'; printf 'CHORUS_WEBID_ALIAS=%s %s\n' '${WD_PUBLIC_ISSUER}' '${WD_HOME_ISSUER}'; } | tee -a /opt/wine-diary/diary.env >/dev/null
 systemctl restart wine-diary-api
 EOF
 )"
@@ -131,17 +146,26 @@ EOF
     # to the public host), so a shim in front of CSS must rewrite XFH to chorusconsulting.ai. IDEMPOTENT:
     # re-base + move-port + wipe + reseed ONLY when the unit isn't already on the public base + :13612
     # (#3669: a base change needs the reseed via the unit --seedConfig; a repeat must preserve aws-probe).
-    ssm_checked "$iid" "re-base wine-diary-css to the public issuer + move to :13612 (idempotent)" "$(cat <<EOF
+    wait "$acct_pid" || { echo "share: could not pack Library's accounts or send them to the box's bucket"; exit 1; }
+    accb64=$(base64 < "$(dirname "$0")/aws-wine-diary-accounts.sh" | tr -d '\n')
+    ssm_checked "$iid" "re-base wine-diary-css + load Library's accounts (idempotent re-base)" "$(cat <<EOF
 set -e
 U=/etc/systemd/system/wine-diary-css.service
 if grep -q -- '-b ${WD_PUBLIC_ISSUER}' "\$U" && grep -q -- '-p 13612' "\$U"; then
-  echo 'css already re-based + on :13612; preserving accounts'
+  echo 'css already re-based + on :13612'
 else
   sed -i 's#-b http://127.0.0.1:13611/#-b ${WD_PUBLIC_ISSUER}#; s#-p 13611#-p 13612#; s#-b http://127.0.0.1:13612/#-b ${WD_PUBLIC_ISSUER}#' "\$U"
   rm -rf /opt/wine-diary/css/data; mkdir -p /opt/wine-diary/css/data
   systemctl daemon-reload
 fi
-systemctl restart wine-diary-css
+# #5147: replace the store with Library's accounts, Library's issuer rewritten to the box's (the file
+# backend stores absolute IRIs, #3669); CSS's --seedConfig adds the box-only aws-probe back on start.
+echo ${accb64} | base64 -d > /opt/wine-diary/accounts.sh
+acc=\$(umask 077; mktemp /root/wd-accounts.XXXXXX)
+trap 'rm -f "\$acc"; systemctl start wine-diary-css' EXIT
+systemctl stop wine-diary-css
+aws s3 cp s3://${WD_BUCKET}/${WD_ACCOUNTS_KEY} "\$acc" --region ${AWS_REGION} --only-show-errors
+bash /opt/wine-diary/accounts.sh load "\$acc" /opt/wine-diary/css/data '${WD_HOME_ISSUER}' '${WD_PUBLIC_ISSUER}'
 EOF
 )"
     # (3b) the SHIM on :13611 → CSS :13612, injecting the PUBLIC X-Forwarded-Host/Proto. This is the
