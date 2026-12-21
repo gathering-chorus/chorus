@@ -27,6 +27,10 @@ setup() {
   mkdir -p "$W/lib/.internal/idp/keys" "$W/lib/.internal/cookie" "$W/lib/.internal/accounts/cookies" "$W/lib/.internal/accounts/index"
   echo '{"session":"LOGIN-SESSION-SECRET"}' > "$W/lib/.internal/accounts/cookies/s1.json"
   echo '{"jeff@x":"a1"}' > "$W/lib/.internal/accounts/index/email.json"
+  # the sign-in server's WebID index, named the way CSS names it: encodeURIComponent(webId) (#5151)
+  ENC=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "${HOME_ISS}jeff/profile/card#me")
+  mkdir -p "$W/lib/.internal/accounts/index/webIdLink/webId"
+  echo '["a1"]' > "$W/lib/.internal/accounts/index/webIdLink/webId/${ENC}\$.json"
   echo '{"d":"SIGNING-KEY-SECRET"}' > "$W/lib/.internal/idp/keys/jwks.json"
   echo '{"secret":"COOKIE-SECRET"}' > "$W/lib/.internal/cookie/c.json"
 }
@@ -61,6 +65,18 @@ teardown() { rm -rf "$W"; }
   [ ! -e "$W/box/old/x.json" ] || return 1   # the box's old store is replaced, not merged
 }
 
+@test "#5151 the WebID index file named by the encoded WebID moves to the box's issuer, so the account is found" {
+  bash "$ACC" pack "$W/lib" "$W/acc.tgz" >/dev/null
+  run bash "$ACC" load "$W/acc.tgz" "$W/box" "$HOME_ISS" "$BOX_ISS"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  want=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "${BOX_ISS}jeff/profile/card#me")
+  [ -f "$W/box/.internal/accounts/index/webIdLink/webId/${want}\$.json" ] || { find "$W/box/.internal/accounts/index"; return 1; }
+  # NEGATIVE PROOF: nothing anywhere still names Library's issuer, literal or encoded, in names or contents
+  old=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$HOME_ISS")
+  [ -z "$(find "$W/box" -name "*${old}*")" ] || return 1
+  ! grep -rqF -e "$HOME_ISS" -e "$old" "$W/box" || return 1
+}
+
 @test "NEGATIVE PROOF: a load that leaves Library's issuer in the store fails, and the old store stays" {
   bash "$ACC" pack "$W/lib" "$W/acc.tgz" >/dev/null
   mkdir -p "$W/box"; echo keep > "$W/box/keep.json"
@@ -88,4 +104,22 @@ teardown() { rm -rf "$W"; }
   grep -qF 'wait "$acct_pid"' "$SHARE" || return 1
   # the archive goes to the bucket encrypted
   grep -q -- '--sse AES256' "$SHARE" || return 1
+}
+
+@test "#5151 boxpw gives one copied account a box-only password that signs in, kept private, never in the pack" {
+  BC="${WD_BCRYPTJS:-$HOME/CascadeProjects/shared-security/node_modules/bcryptjs}"
+  [ -d "$BC" ] || skip "bcryptjs not installed here"
+  mkdir -p "$W/box/.internal/accounts/data"
+  printf '{"id":"a9","password":{"l1":{"email":"dt@x","password":"$2a$10$OLDHASHOLDHASHOLDHASHOLDHASHOLDHASHOLDHASHOLDHASHOLDH","verified":true}},"webIdLink":{"w":{"webId":"%sdiary-test/profile/card#me"}}}' "$BOX_ISS" > "$W/box/.internal/accounts/data/a9\$.json"
+  run env WD_BCRYPTJS="$BC" bash "$ACC" boxpw "$W/box" diary-test "$W/dt.pw"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"dt@x"* ]] || { echo "$output"; return 1; }
+  [ "$(stat -f %Lp "$W/dt.pw" 2>/dev/null || stat -c %a "$W/dt.pw")" = 600 ] || return 1
+  [ "$(cat "$W/dt.email")" = "dt@x" ] || return 1
+  # the new hash verifies the generated password; the old hash is gone
+  node -e "const b=require(process.argv[1]);const d=require(process.argv[2]);process.exit(b.compareSync(require('fs').readFileSync(process.argv[3],'utf8'), d.password.l1.password)?0:1)" "$BC" "$W/box/.internal/accounts/data/a9\$.json" "$W/dt.pw" || return 1
+  ! grep -q OLDHASH "$W/box/.internal/accounts/data/a9\$.json" || return 1
+  # NEGATIVE PROOF: no such member is a failure, never a silent pass
+  run env WD_BCRYPTJS="$BC" bash "$ACC" boxpw "$W/box" nobody "$W/nb.pw"
+  [ "$status" -ne 0 ] || return 1
 }

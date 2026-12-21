@@ -34,16 +34,62 @@ case "${1:-}" in
     tmp="$data.loading"
     rm -rf "$tmp"; mkdir -p "$tmp"
     tar xzf "$in" -C "$tmp" || { rm -rf "$tmp"; echo "accounts: the archive did not unpack"; exit 1; }
-    # rewrite every absolute IRI on Library's issuer to the box's; '#' is the sed separator (IRIs carry '/')
-    grep -rlF "$home" "$tmp" | while IFS= read -r f; do sed -i.bak "s#${home}#${box}#g" "$f" && rm -f "$f.bak"; done
-    left=$(grep -rlF "$home" "$tmp" | wc -l | tr -d ' ')
+    # #5151: the sign-in server keys its WebID-to-account index by encodeURIComponent(webId) IN THE FILE
+    # NAME (WrappedIndexedStorage getIndexKey). Jeff's real sign-in on 12-21 failed ("WebID does not
+    # belong to this account") because only the literal form inside files was rewritten. So rewrite both
+    # forms, literal and percent-encoded, in contents AND in file and directory names.
+    enc(){ python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$1"; }
+    ehome=$(enc "$home"); ebox=$(enc "$box")
+    [ -n "$ehome" ] && [ -n "$ebox" ] || { rm -rf "$tmp"; echo "accounts: could not encode the issuers"; exit 1; }
+    # names first, deepest first, so a renamed directory never strands its children
+    find "$tmp" -depth -name "*${ehome}*" | while IFS= read -r f; do
+      d=$(dirname "$f"); b=$(basename "$f"); mv "$f" "$d/${b//"$ehome"/$ebox}" || exit 1
+    done || { rm -rf "$tmp"; echo "accounts: could not rename the index entries"; exit 1; }
+    # then contents: the literal form ('#' is the sed separator; IRIs carry '/') and the encoded form
+    grep -rlF -e "$home" -e "$ehome" "$tmp" | while IFS= read -r f; do
+      sed -i.bak -e "s#${home}#${box}#g" -e "s#${ehome}#${ebox}#g" "$f" && rm -f "$f.bak"
+    done
+    left=$(grep -rlF -e "$home" -e "$ehome" "$tmp" | wc -l | tr -d ' ')
     [ "$left" = 0 ] || { rm -rf "$tmp"; echo "accounts: $left files still name Library's issuer"; exit 1; }
+    lnames=$(find "$tmp" -name "*${ehome}*" | wc -l | tr -d ' ')
+    [ "$lnames" = 0 ] || { rm -rf "$tmp"; echo "accounts: $lnames file names still name Library's issuer"; exit 1; }
     # a home issuer that matched nothing rewrote nothing: the accounts would keep Library's WebIDs
     moved=$(grep -rlF "$box" "$tmp" | wc -l | tr -d ' ')
     [ "$moved" -gt 0 ] || { rm -rf "$tmp"; echo "accounts: no file names the box issuer after the rewrite; is $home Library's issuer?"; exit 1; }
     # swap in only once the new store is whole
     { rm -rf "$data" && mv "$tmp" "$data"; } || { echo "accounts: could not swap the new store in"; exit 1; }
     echo "accounts: loaded $(find "$data" -name '*.json' | wc -l | tr -d ' ') json files, 0 naming Library's issuer"
+    ;;
+  boxpw)
+    # #5151 (Silas 18:15): BOX ONLY, after load. Give one copied Library account a box-only password, so
+    # the pipeline can sign in as a real copied account (aws-probe is box-made and never goes through the
+    # copy). The password is generated on the box, kept in <pwfile> at 0600, hashed into the box copy of
+    # the account only; never in the pack, never back to Library. Prints the account's email only.
+    data="${2:?boxpw <css-data-dir> <member> <pwfile>}"; member="${3:?}"; pwfile="${4:?}"
+    f=$(grep -rlF "/${member}/profile/card#me" "$data/.internal/accounts/data" 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "accounts: no copied account for $member"; exit 1; }
+    pw=$(openssl rand -hex 24) || exit 1
+    bc="${WD_BCRYPTJS:-$(npm root -g 2>/dev/null)/@solid/community-server/node_modules/bcryptjs}"
+    hash=$(PW="$pw" node -e "process.stdout.write(require(process.argv[1]).hashSync(process.env.PW, 10))" "$bc") \
+      && [ -n "$hash" ] || { echo "accounts: could not hash the box-only password"; exit 1; }
+    email=$(HASH="$hash" python3 -I - "$f" <<'PY'
+import json, os, sys
+p = sys.argv[1]; d = json.load(open(p)); n = 0; email = ''
+def walk(o):
+    global n, email
+    if isinstance(o, dict):
+        if isinstance(o.get('password'), str) and o['password'].startswith('$2'):
+            o['password'] = os.environ['HASH']; n += 1; email = o.get('email', email)
+        for v in o.values(): walk(v)
+    elif isinstance(o, list):
+        for v in o: walk(v)
+walk(d)
+if n != 1: sys.exit(f'expected one password login, found {n}')
+json.dump(d, open(p, 'w')); print(email)
+PY
+) || { echo "accounts: could not set the box-only password"; exit 1; }
+    ( umask 077; printf '%s' "$pw" > "$pwfile"; printf '%s' "$email" > "${pwfile%.pw}.email" ) && chmod 600 "$pwfile" "${pwfile%.pw}.email"
+    echo "accounts: box-only sign-in set for $member ($email)"
     ;;
   *) echo "usage: $0 {pack <css-dir> <out.tgz> | load <in.tgz> <css-data-dir> <home-issuer> <box-issuer>}"; exit 2 ;;
 esac

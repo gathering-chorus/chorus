@@ -277,9 +277,16 @@ teardown() {
     echo "FAIL label photos on AWS:"; grep -v $'\tok$' "$BATS_TEST_TMPDIR/photos" | head -20; fail=1
   fi
 
-  # (#5123 R8) The headless browser sign-in moved to #5080 (Jeff 12-21 "b"). Since 12-19 it signs in
-  # and then sticks on "Signing you in..." with 0 bottles, while a phone gets through; #5080 proves
-  # sign-in with real accounts. Its script stays: platform/scripts/aws-wine-diary-browser-signin.mjs.
+  # (#5123 R8, back by #5151) THE PAGE A PERSON OPENS: a real browser on the box opens the public URL,
+  # signs in through the real sign-in page as diary-test, a COPIED Library account (Silas 18:15: aws-probe
+  # is box-made and never exercises the copy), and must see bottles with photos, the banner
+  # cleared, and a name saved and read back. The password is the box's own file, read on the box.
+  bs_b64=$(base64 < "$ROOT/platform/scripts/aws-wine-diary-browser-signin.mjs" | tr -d '\n')
+  if ssm_run "browser sign-in (on the box)" "printf '%s' '$bs_b64' | base64 -d > /opt/wine-diary/browser/signin.mjs && cd /opt/wine-diary/browser && WD_MEMBER=diary-test WD_MEMBER_EMAIL=\$(sudo cat /opt/wine-diary/css/diary-test.email) WD_MEMBER_PW=\$(sudo cat /opt/wine-diary/css/diary-test.pw) PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright node signin.mjs $AWS" > "$BATS_TEST_TMPDIR/browser" 2>&1; then
+    echo "ok  a real browser signs in on AWS: bottles, photos, banner cleared, name saved and read back: $(tail -1 "$BATS_TEST_TMPDIR/browser" | cut -c1-200)"
+  else
+    echo "FAIL browser sign-in on AWS:"; grep -vE '^[║╔╚ ]*$' "$BATS_TEST_TMPDIR/browser" | tail -40; fail=1
+  fi
 
   # #5147 Library's users on AWS: the box's sign-in server holds every account Library's does (counted
   # as account files, never read), and none still names Library's issuer. The aws-probe proof above

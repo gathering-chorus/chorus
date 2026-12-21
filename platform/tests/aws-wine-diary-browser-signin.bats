@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # @test-type: unit — node runs the pure verdict over fixture page facts; no browser, no network.
 # @domain: tests
-# @card: #5123
+# @card: #5123, #5151
 # @owner: wren
 # Covers: platform/scripts/aws-wine-diary-browser-signin.mjs
 # #5123 R1 — the browser sign-in check is green only for a signed-in diary with bottles and every
@@ -14,7 +14,7 @@ verdict() {
     const v = signedInVerdict(JSON.parse(process.argv[1]));
     console.log(JSON.stringify(v)); process.exit(v.ok ? 0 : 1);" "$1"
 }
-GOOD='{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorText":""}'
+GOOD='{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorText":"","msgText":"","nameTried":true,"nameSaved":true}'
 
 @test "R1: a signed-in diary with bottles and every label photo loaded is green" {
   run verdict "$GOOD"
@@ -59,4 +59,17 @@ GOOD='{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorT
     import { signedInFromPage } from '${BATS_TEST_DIRNAME}/../../platform/scripts/aws-wine-diary-browser-signin.mjs';
     process.exit(signedInFromPage({ hasPassword: false, title: 'Wine Diary', controls: ['⋯', 'Sign in'] }) ? 0 : 1);"
   [ "$status" -ne 0 ] || { echo "the Sign in screen read as signed in (the run 22 false pass)"; return 1; }
+}
+
+@test "#5151 NEGATIVE PROOF: stuck on Signing you in is red even with bottles" {
+  run verdict '{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorText":"","msgText":"Signing you in…","nameTried":true,"nameSaved":true}'
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"Signing you in"* ]] || { echo "$output"; return 1; }
+}
+
+@test "#5151 NEGATIVE PROOF: a name that does not save and read back is red" {
+  run verdict '{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorText":"","msgText":"","nameTried":true,"nameSaved":false}'
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  run verdict '{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorText":"","msgText":"","nameTried":false,"nameSaved":false}'
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
 }
