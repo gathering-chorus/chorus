@@ -2469,6 +2469,18 @@
         "trace_id": "Werk trace join key"
       }
     },
+    "wine-diary.image.trigger.failed": {
+      "producer": "pipelines",
+      "category": "fact",
+      "version": "1",
+      "vertebra": "building",
+      "source": "wine-diary-image-land",
+      "description": "#5149 AC1: a werk land's success handler could not check or start the AWS image build for Library's release (the image key could not be computed, or dagu refused the enqueue). Loud, never red: the land stays green, Silas is nudged, and the next Start refuses a release with no build.",
+      "fields": {
+        "card": "The landed card",
+        "reason": "Why the build was not started (first 200 characters)"
+      }
+    },
     "deploy.rows_applied": {
       "producer": "deploys",
       "category": "fact",

@@ -1,11 +1,11 @@
 // @test-type: unit — pure: the Wine Diary operations page's side-by-side view. No AWS, no network.
 // @domain: security
-// @card: #5123
+// @card: #5123, #5149
 // @owner: wren
 //! #5123 R5 (Jeff 17:37: "i need to see same behavior and data to prove all works") — Library and AWS
 //! side by side from Library's live release and the pipeline's stored parity record; any difference,
 //! and any stale or other-commit record, is a red flag by name. Each refusal is a negative proof.
-use chorus_go::ops::{ops_view, parse_probes, release_commit, PARITY_SCHEMA, STALE_SECS};
+use chorus_go::ops::{apply_box_release, ops_view, parse_probes, release_commit, PARITY_SCHEMA, STALE_SECS};
 use serde_json::{json, Value};
 
 const A: &str = "c21ca26b2f35a371f1056553452ca97dcec6f74f";
@@ -77,4 +77,37 @@ fn release_and_probe_lines_parse_strictly() {
     assert_eq!(release_commit(Some(&rel(A))).as_deref(), Some(A));
     assert_eq!(release_commit(Some("commit\tabc\n")), None, "a short commit is no version");
     assert_eq!(parse_probes(SAME).len(), 2, "comment lines are not probes");
+}
+
+// #5149 AC2 — the box's own release, from its last good Start
+fn started(c: &str) -> String { format!("{{\"commit\":\"{c}\",\"at\":{}}}", NOW - 30) }
+
+#[test]
+fn box_on_librarys_release_reads_same_as_library() {
+    let mut v = ops_view(Some(&rel(A)), Some(&rec(A, B, SAME, 60)), Some(true), NOW);
+    apply_box_release(&mut v, Some(&rel(A)), Some(&started(A)));
+    assert_eq!(v["aws"]["version"].as_str(), Some(A), "the box's own release wins over an older check: {v}");
+    assert_eq!(v["aws"]["same_as_library"], true, "{v}");
+    assert!(!v["flags"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().starts_with("version: AWS runs")), "{v}");
+}
+
+#[test]
+fn negative_proof_a_box_on_an_older_release_fails_the_version_check() {
+    let mut v = ops_view(Some(&rel(A)), Some(&rec(A, A, SAME, 60)), Some(true), NOW);
+    assert_eq!(v["ok"], true, "precondition: green before the box record: {v}");
+    apply_box_release(&mut v, Some(&rel(A)), Some(&started(B)));
+    assert_eq!(v["ok"], false, "a box on an older release must not read green: {v}");
+    assert_eq!(v["aws"]["same_as_library"], false);
+    let want = format!("version: AWS runs {}, Library runs {}: the next Start installs Library's", &B[..12], &A[..12]);
+    assert!(v["flags"].as_array().unwrap().iter().any(|f| f.as_str() == Some(want.as_str())), "{v}");
+}
+
+#[test]
+fn an_unreadable_box_record_changes_nothing() {
+    let base = ops_view(Some(&rel(A)), Some(&rec(A, A, SAME, 60)), Some(true), NOW);
+    for bad in [None, Some("not json"), Some("{\"commit\":\"short\"}")] {
+        let mut v = base.clone();
+        apply_box_release(&mut v, Some(&rel(A)), bad);
+        assert_eq!(v, base, "an unreadable record must leave the view as it was: {bad:?}");
+    }
 }

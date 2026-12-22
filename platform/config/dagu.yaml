@@ -64,6 +64,11 @@ queues:
     # a slow store must not stack runs that each rewrite the same textfile
     - name: policy-sensor
       max_concurrency: 1
+    # #5149 — the AWS image build (wine-diary-image, made by chorus-make from the graph), one at a time:
+    # each launches its own large build machine. Not werk-land: the land's success handler
+    # (scripts/wine-diary-image-land) only enqueues it, and the land finishes without waiting.
+    - name: wine-diary-image
+      max_concurrency: 1
     # #4577 — pairs (made by chorus-make). A pair run spends most of its life
     # waiting on its navigator's green, so several run at once; its tests run
     # as a cicd-test sub-run and its hand-off is enqueued on werk.

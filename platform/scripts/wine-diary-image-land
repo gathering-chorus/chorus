@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# wine-diary-image-land <card> <role> — #5149 AC1: a land that changes the diary starts the AWS image build.
+#
+# Jeff 12-21: "why would a start not always take the latest version?" and "cant we give the build
+# more juice". A werk land runs this from its success handler (chorus-make LAND_THEN_MODEL), after
+# athena-land. It asks the one question that matters, keyed on the build itself (Silas 00:54): is there
+# a binary in S3 for the source Library now runs (aws-wine-diary-image.sh hash: Library's release plus
+# the chorus code baked into it)? Yes: nothing to do, whatever the card was. No: it ENQUEUES the
+# wine-diary-image pipeline on its own queue and returns, so the build runs on a separate large
+# machine while the land is already done; werk-land is never held (the self-deadlock athena-land's own
+# note names). No label or path list to drift: a chorus card that changed chorus-oidc (#5147, #5151)
+# changes the hash exactly as a wine-diary card does. Library has installed the release by now:
+# deploy-prod is green only on the installer's receipt.
+#
+# The last line is "wine-diary-image-land #<card>: result=<enqueued|none|failed>". A hash that cannot
+# be computed or a refused enqueue is loud its OWN way (Silas 00:57): a spine event and a nudge to
+# Silas, who owns AWS operations, then exit 0. The land's shared success handler never goes red for
+# an AWS blip on someone else's card; a missed build is still caught, since the next Start refuses.
+# The build's own result is the wine-diary-image run on /cws.
+set -uo pipefail
+
+card="${1:?usage: wine-diary-image-land <card> <role>}"
+role="${2:?usage: wine-diary-image-land <card> <role>}"
+home="${CHORUS_HOME:-$HOME/CascadeProjects/chorus}"
+here="$(cd "$(dirname "$0")" && pwd)"
+dagu="${WD_IMAGE_LAND_DAGU:-${DAGU:-/opt/homebrew/bin/dagu}}"
+dagu_config="${WD_IMAGE_LAND_DAGU_CONFIG:-$home/platform/config/dagu.yaml}"
+export AWS_PROFILE="${AWS_PROFILE:-wine-diary-test}" AWS_REGION="${AWS_REGION:-us-east-1}"
+BUCKET="${WD_BUCKET:-wine-diary-test-backups}"
+say(){ echo "wine-diary-image-land #${card}: $*"; }
+log_bin="${WD_IMAGE_LAND_LOG:-$here/chorus-log}"
+nudge_bin="${WD_IMAGE_LAND_NUDGE:-$here/ops-nudge}"
+# loud, never red: record it, tell the AWS owner, and let the land's handler stay green
+failed(){
+  say "$1"; say "result=failed"
+  "$log_bin" wine-diary.image.trigger.failed "$role" "card=$card" "reason=${1:0:200}" >/dev/null 2>&1 || say "the spine event did not go out"
+  env -u CHORUS_ROLE bash "$nudge_bin" silas "#$card land: the AWS image build was not started — $1" >/dev/null 2>&1 || say "the nudge to silas did not go out"
+  exit 0
+}
+
+herr="$(mktemp)"; trap 'rm -f "$herr"' EXIT
+sha="$(bash "$here/aws-wine-diary-image.sh" hash 2>"$herr")" && [ -n "$sha" ] \
+  || failed "the image key for Library's release could not be computed: $(head -c 200 "$herr")"
+key="bin/wine-diary-api-$sha"
+# bounded (the land still holds werk-land), and only a real "not found" means "not built"
+if aws s3api head-object --bucket "$BUCKET" --key "$key" --cli-connect-timeout 5 --cli-read-timeout 20 >/dev/null 2>"$herr"; then
+  say "the AWS image for Library's release is already built ($key)"
+  say "result=none"
+  exit 0
+fi
+grep -qE 'Not Found|404' "$herr" || failed "S3 could not be asked whether $key is built: $(head -c 200 "$herr")"
+
+run_id="wine-diary-image-${card}-$(date +%Y%m%d%H%M%S)-$$"
+out="$("$dagu" --config "$dagu_config" enqueue --run-id "$run_id" wine-diary-image -- "CARD=${card}" "ROLE=${role}" 2>&1)" \
+  || failed "dagu would not enqueue wine-diary-image: ${out:0:300}"
+say "no AWS image for Library's release ($key): enqueued the build as dagu ${run_id} (it runs after the land; /cws ${card} shows it)"
+say "result=enqueued"

@@ -10,8 +10,9 @@
 #     build-once, then resolves the hit) rather than refusing — the states the gate must separate (#3734):
 #     hit -> no bake; miss -> bake then hit; failed bake -> loud; bake-but-no-binary -> refuse. resolve
 #     itself never compiles (the bake owns the compile).
-#   - box-deploy compiles ONLY in bake mode; the start path REFUSES on a cache miss (never compiles).
-#   - box-deploy bake mode skips the data load, so the build carries no Library data.
+#   - box-deploy never compiles: a cache miss REFUSES, a hit installs (#5149 retired the on-box bake).
+#   - #5149 AC1: box-image builds on a SEPARATE build machine it launches and always terminates, never
+#     touching the serving box; a failed S3 write of the binary fails loud.
 #
 # ONE canonical aws stub (make_aws_stub), driven by WD_STUB_* env, closes the hollow-stub class
 # (gate-quality #5125 runs 15/16): it LOGS every aws call it is given, and FAILS LOUD (exit 1) on any
@@ -53,7 +54,7 @@ release_fixture() {
 #   WD_STUB_LAST   (req) — scratch file holding the last send-command --comment (for WD_STUB_FAIL_STEP)
 #   WD_STUB_HEAD   = hit|miss (default miss) — `s3api head-object` exit 0 (cache hit) vs exit 1 (miss)
 #   WD_STUB_FAIL_STEP   — the send-command --comment whose SSM step reports Failed (else all Success)
-#   WD_STUB_START_FAIL  = 1 — `ec2 start-instances` exits 1 (fail right after the box-image trap arms)
+#   WD_STUB_RUN_FAIL    = 1 — `ec2 run-instances` launches nothing (box-image must refuse, not build)
 make_aws_stub() {
   cat > "$BATS_TEST_TMPDIR/bin/aws" <<'STUB'
 #!/usr/bin/env bash
@@ -78,12 +79,17 @@ case "$op" in
     esac ;;
   "ssm wait"|"ec2 wait") : ;;              # waiters — tolerated, not a step
   "ssm describe-instance-information") printf '%s\n' "ssm:describe-instance-information" >> "$C"; echo Online ;;
-  "ec2 describe-instances") printf '%s\n' "ec2:describe-instances" >> "$C"; echo i-testbox ;;
-  "ec2 start-instances")
-    printf '%s\n' "ec2:start-instances" >> "$C"
-    [ "${WD_STUB_START_FAIL:-}" = 1 ] && exit 1
-    echo started ;;
-  "ec2 stop-instances") printf '%s\n' "ec2:stop-instances" >> "$C"; echo stopping ;;
+  "ec2 describe-images") printf '%s\n' "ec2:describe-images" >> "$C"; echo ami-test ;;
+  "ec2 describe-subnets") printf '%s\n' "ec2:describe-subnets" >> "$C"; echo subnet-test ;;
+  "ec2 run-instances")
+    printf '%s\n' "ec2:run-instances" >> "$C"
+    case "$*" in *"Value=wine-diary-build"*) : ;; *) echo "run-instances without the build tag" >&2; exit 1 ;; esac
+    # the watchdog rides in the launch itself (#5149 review): user-data must shut the machine down
+    ud=""; prev=""; for x in "$@"; do [ "$prev" = --user-data ] && ud="$x"; prev="$x"; done
+    printf '%s' "$ud" | base64 -d 2>/dev/null | grep -q 'shutdown -h +' || { echo "run-instances without the watchdog user-data" >&2; exit 1; }
+    [ "${WD_STUB_RUN_FAIL:-}" = 1 ] && exit 1
+    echo i-buildbox ;;
+  "ec2 terminate-instances") printf '%s\n' "ec2:terminate-instances" >> "$C"; echo terminating ;;
   "s3 cp") printf '%s\n' "s3:cp" >> "$C"; echo copied ;;
   "s3api head-object")
     printf '%s\n' "s3api:head-object" >> "$C"
@@ -192,31 +198,16 @@ s3api:head-object"   # probe (miss) -> bake -> re-probe (still miss) -> refuse
   seq_is "s3api:head-object"   # same single S3 probe; the hit/miss is the only difference from the test above
 }
 
-@test "AC3: box-deploy compiles ONLY in bake mode; the start path REFUSES on a cache miss (never compiles)" {
-  [ -f "$BOXDEPLOY" ] || { echo "box-deploy missing"; return 1; }
-  # the cargo build must sit under the `elif is_bake` branch...
-  grep -qE 'elif is_bake; then' "$BOXDEPLOY" || { echo "the compile is not gated to bake mode"; return 1; }
-  # ...and a non-bake cache miss must REFUSE, naming that the start path never compiles.
-  grep -q 'start path never compiles' "$BOXDEPLOY" || { echo "no refuse-on-miss branch for the start path"; return 1; }
-}
-
-@test "AC3: box-deploy BAKE mode skips the data load (the build carries no Library data)" {
-  grep -q 'is_bake' "$BOXDEPLOY" || { echo "no bake-mode guard"; return 1; }
-  grep -q 'skipping data load' "$BOXDEPLOY" || { echo "bake mode does not skip the data load"; return 1; }
-}
-
 @test "AC3 NEGATIVE PROOF: box-deploy in the START path (full mode) REFUSES on a cache miss, never compiles" {
-  # kills the is_bake(){ true; } mutant AND the inverted `if ! head-object` mutant: full mode + a cache
-  # miss must run swap/toolchain/fetch, probe S3, then REFUSE — NOT install and NOT compile. Either
-  # mutant changes the call sequence (an install or a cargo step appears), so seq_is reds.
+  # kills the inverted `if ! head-object` mutant: a cache miss must run swap/fetch, probe S3, then
+  # REFUSE — NOT install and NOT compile. The mutant adds an install step, so seq_is reds.
   run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=miss \
-    WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=full bash "$BOXDEPLOY" i-testbox
+    WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz bash "$BOXDEPLOY" i-testbox
   [ "$status" -ne 0 ] || { echo "box-deploy PASSED a full-mode cache miss — the start path must REFUSE: $output"; return 1; }
   [[ "$output" == *"REFUSE — no prebuilt binary"* ]] || { echo "exited non-zero but NOT via the REFUSE branch (vacuous): $output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: box-deploy compiled in the start path"; return 1; }
   seq_is "ssm:mark deploy running (idle stop waits)
 ssm:ensure 2GB swap
-ssm:ensure build toolchain
 ssm:ensure ImageMagick (label thumbnails)
 ssm:fetch source
 s3api:head-object"
@@ -228,65 +219,25 @@ s3api:head-object"
   # the sequence has the three SSM steps and NO head-object — a mutant that fell through to the probe
   # would add s3api:head-object and red seq_is.
   run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" \
-    WD_SRC_DIR="$BATS_TEST_TMPDIR/nope" WD_CHORUS_DIR="$ROOT" WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=full bash "$BOXDEPLOY" i-testbox
+    WD_SRC_DIR="$BATS_TEST_TMPDIR/nope" WD_CHORUS_DIR="$ROOT" WD_SRC_KEY=src/wine-diary-src.tgz bash "$BOXDEPLOY" i-testbox
   [ "$status" -ne 0 ] || { echo "box-deploy PASSED with an uncomputable hash: $output"; return 1; }
   [[ "$output" == *"source content hash"* ]] || { echo "did NOT fail loud on the hash: $output"; return 1; }
   [[ "$output" != *"REFUSE — no prebuilt binary"* ]] || { echo "a hash failure was misreported as a cache-miss REFUSE: $output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/cargo-ran" ] || { echo "LEAK: compiled despite an uncomputable hash"; return 1; }
   seq_is "ssm:mark deploy running (idle stop waits)
 ssm:ensure 2GB swap
-ssm:ensure build toolchain
 ssm:ensure ImageMagick (label thumbnails)
 ssm:fetch source"
-}
-
-@test "AC3 NEGATIVE PROOF: box-deploy BAKE mode FAILS LOUD if the S3 cache write fails (artifact must persist)" {
-  # kills the mutant that restores `|| true` on the cache write: a failed cache must fail the build. The
-  # stub fails ONLY the 'cache binary to S3' step; the sequence proves the full bake path ran up to and
-  # including that step — a mutant that swallowed the failure would continue (unit steps appear) and the
-  # exit-status assertion would red.
-  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=miss \
-    WD_STUB_FAIL_STEP="cache binary to S3" \
-    WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=bake bash "$BOXDEPLOY" i-testbox
-  [ "$status" -ne 0 ] || { echo "box-deploy bake PASSED despite a failed cache write (|| true mutant survives): $output"; return 1; }
-  [[ "$output" == *"FAILED to cache"* ]] || { echo "did NOT fail loud on the cache-write failure: $output"; return 1; }
-  seq_is "ssm:mark deploy running (idle stop waits)
-ssm:ensure 2GB swap
-ssm:ensure build toolchain
-ssm:ensure ImageMagick (label thumbnails)
-ssm:fetch source
-s3api:head-object
-ssm:cargo build --release -j1
-ssm:cache binary to S3"
-}
-
-@test "AC3 NEGATIVE PROOF: box-image STOPS the box when a step fails (the sole stop path fires)" {
-  # kills a removed/no-op `trap stop_box EXIT` mutant: a failure AFTER the box starts must still stop it.
-  # The exact sequence pins it: upload, describe, START (fail), then the trap's teardown — describe,
-  # the ssm stop-cloudflared send, and the ec2 STOP. Remove the trap and the stop (and its teardown
-  # calls) vanish from the sequence, so seq_is reds.
-  mkdir -p "$BATS_TEST_TMPDIR/bk"
-  ts=2026-01-01_00-00-00; : > "$BATS_TEST_TMPDIR/bk/wine-diary_$ts.trig"; : > "$BATS_TEST_TMPDIR/bk/wine-diary-bytes_$ts.tar.gz"
-  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_START_FAIL=1 \
-    WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" WD_BACKUP_DIR="$BATS_TEST_TMPDIR/bk" WD_SRC_HASH=deadbeef bash "$BOXIMG" provision-and-bake
-  [ "$status" -ne 0 ] || { echo "box-image PASSED despite the start failure: $output"; return 1; }
-  grep -q '^ec2:start-instances$' "$CALLS" || { echo "box-image never reached start-instances — test is vacuous:"; cat "$CALLS" 2>/dev/null; return 1; }
-  grep -q '^ec2:stop-instances$' "$CALLS" || { echo "box-image did NOT stop the box on failure (the trap did not fire):"; cat "$CALLS" 2>/dev/null; return 1; }
-  # and stop must come strictly AFTER start (the trap fired on the start failure, not before)
-  local s_start s_stop
-  s_start=$(grep -n '^ec2:start-instances$' "$CALLS" | head -1 | cut -d: -f1)
-  s_stop=$(grep -n '^ec2:stop-instances$' "$CALLS" | tail -1 | cut -d: -f1)
-  [ "$s_stop" -gt "$s_start" ] || { echo "stop did not follow start:"; cat "$CALLS"; return 1; }
 }
 
 @test "the canonical aws stub FAILS LOUD on an unexpected call (the loud-fail default is exercised, its mutant killed)" {
   # Without this, the stubs `*)` exit 1 is never reached by any box-deploy/box-image path, so a mutant
   # flipping it to exit 0 (silent pass) would survive every other test (gate-quality #5125 run 16). Here
   # the default IS exercised: a verb no script uses must exit non-zero, say so, and be logged UNEXPECTED.
-  run env WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" "$BATS_TEST_TMPDIR/bin/aws" ec2 terminate-instances --instance-ids i-x
+  run env WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" "$BATS_TEST_TMPDIR/bin/aws" ec2 reboot-instances --instance-ids i-x
   [ "$status" -ne 0 ] || { echo "the stub returned 0 for an unexpected call — the loud-fail is hollow: $output"; return 1; }
   [[ "$output" == *"unexpected aws call"* ]] || { echo "the stub did not announce the unexpected call: $output"; return 1; }
-  seq_is "UNEXPECTED:ec2 terminate-instances"
+  seq_is "UNEXPECTED:ec2 reboot-instances"
 }
 
 @test "AC3 NEGATIVE PROOF: box-deploy START path INSTALLS the cached binary on a HIT (never refuses, never compiles)" {
@@ -295,7 +246,7 @@ ssm:cache binary to S3"
   # Test 5 reds the mutant on the miss side (a miss wrongly installs); THIS reds it on the hit side (a
   # hit wrongly refuses). Inverting `if` -> `if !` breaks BOTH, so the pair kills the mutant either way.
   run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=hit \
-    WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=full bash "$BOXDEPLOY" i-testbox
+    WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz bash "$BOXDEPLOY" i-testbox
   [ "$status" -eq 0 ] || { echo "the install path FAILED on a cache hit: $output"; return 1; }
   [[ "$output" == *"skipping build (install only)"* ]] || { echo "a cache HIT did NOT take the install path: $output"; return 1; }
   [[ "$output" != *"REFUSE"* ]] || { echo "a cache HIT wrongly REFUSED (box-deploy:40 inverted?): $output"; return 1; }
@@ -307,7 +258,6 @@ ssm:cache binary to S3"
   # the probe (no install step) and reds here as well as test 5 reds on the miss side.
   seq_is "ssm:mark deploy running (idle stop waits)
 ssm:ensure 2GB swap
-ssm:ensure build toolchain
 ssm:ensure ImageMagick (label thumbnails)
 ssm:fetch source
 s3api:head-object
@@ -344,13 +294,91 @@ ssm:clear the deploy mark (idle stop counts again)"
   [ -n "$k1" ] && [ "$k1" = "$k2" ] || { echo "the key moved with the live checkout: $k1 vs $k2"; return 1; }
 }
 
-@test "#5123 R3 (run 20): a BAKE never installs the idle stop — a 30+ min compile reads as idle and the timer shut the box mid-step" {
-  # run 20, 12-19: the bake box was up ~33 min compiling with no diary request; once step 8 installed the
-  # timer, its first tick read idle >= 30 and shut the box, killing the browser step (exit 129). A bake
-  # must not install it. NEGATIVE PROOF: drop the is_bake guard and the bake's call log gains the step.
-  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_STUB_HEAD=miss \
-    WD_SRC_HASH=deadbeefcafe WD_SRC_KEY=src/wine-diary-src.tgz WD_BOX_MODE=bake bash "$BOXDEPLOY" i-testbox
-  [ "$status" -eq 0 ] || { echo "bake failed: $output"; return 1; }
-  ! grep -q "ssm:install idle stop" "$CALLS" || { echo "a BAKE installed the idle stop (it will shut the box mid-build)"; return 1; }
-  grep -q "ssm:install headless browser" "$CALLS" || { echo "vacuous: the bake never reached its last step"; return 1; }
+# #5149 AC1 — the build machine. box-image runs upload-inputs first; stub it so these tests see only
+# box-image's own aws calls.
+boximg_world() {
+  mkdir -p "$BATS_TEST_TMPDIR/scripts/lib"
+  cp "$BOXIMG" "$BATS_TEST_TMPDIR/scripts/"; cp "$ROOT/platform/scripts/lib/aws-wine-diary-ssm.sh" "$BATS_TEST_TMPDIR/scripts/lib/"
+  printf '#!/usr/bin/env bash\necho "upload-inputs (stub)"\n' > "$BATS_TEST_TMPDIR/scripts/aws-wine-diary-upload-inputs.sh"
+  BOXIMG_T="$BATS_TEST_TMPDIR/scripts/aws-wine-diary-box-image.sh"
+}
+BUILD_SEQ="ec2:describe-images
+ec2:describe-subnets
+ec2:run-instances
+ssm:describe-instance-information
+ssm:ensure build toolchain
+ssm:fetch source
+ssm:restore compiled dependencies
+ssm:cargo build --release
+ssm:cache binary to S3
+ssm:save compiled dependencies
+ec2:terminate-instances"
+
+@test "#5149 AC1: box-image builds on a separate build machine, caches the binary, and terminates the machine" {
+  boximg_world
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_SRC_HASH=deadbeef \
+    bash "$BOXIMG_T" provision-and-bake
+  [ "$status" -eq 0 ] || { echo "the build failed: $output"; return 1; }
+  [[ "$output" == *"built bin/wine-diary-api-deadbeef in "*" s on c7g.4xlarge"* ]] || { echo "no measured build time reported: $output"; return 1; }
+  seq_is "$BUILD_SEQ"
+}
+
+@test "#5149 AC1: the build machine writes the exact key the Start resolves (image.sh binkey)" {
+  # Silas 00:44 check 2: the build and the Start must agree on bin/wine-diary-api-<hash>.
+  grep -q 'binkey="bin/wine-diary-api-$sha"' "$BOXIMG" || { echo "box-image key shape drifted"; return 1; }
+  grep -q 'echo "bin/wine-diary-api-$h"' "$IMG" || { echo "image.sh key shape drifted"; return 1; }
+  grep -q 'binkey="bin/wine-diary-api-$sha"' "$BOXDEPLOY" || { echo "box-deploy key shape drifted"; return 1; }
+}
+
+@test "#5149 AC1 NEGATIVE PROOF: the build never touches the serving box (no start, stop or describe of wine-diary-test)" {
+  boximg_world
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_SRC_HASH=deadbeef \
+    bash "$BOXIMG_T" provision-and-bake
+  [ "$status" -eq 0 ] || { echo "the build failed: $output"; return 1; }
+  ! grep -qE 'start-instances|stop-instances|describe-instances' "$CALLS" || { echo "the build touched the serving box:"; cat "$CALLS"; return 1; }
+  grep -q '^ec2:run-instances$' "$CALLS" || { echo "vacuous: no build machine was launched"; return 1; }
+}
+
+@test "#5149 AC1 NEGATIVE PROOF: a failed build still TERMINATES the build machine (nothing left billing)" {
+  # MUTANT: drop or no-op the EXIT trap -> no terminate-instances after the failed cargo step -> red.
+  boximg_world
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_SRC_HASH=deadbeef \
+    WD_STUB_FAIL_STEP="cargo build --release" bash "$BOXIMG_T" provision-and-bake
+  [ "$status" -ne 0 ] || { echo "box-image PASSED a failed build: $output"; return 1; }
+  seq_is "ec2:describe-images
+ec2:describe-subnets
+ec2:run-instances
+ssm:describe-instance-information
+ssm:ensure build toolchain
+ssm:fetch source
+ssm:restore compiled dependencies
+ssm:cargo build --release
+ec2:terminate-instances"
+}
+
+@test "#5149 AC1 NEGATIVE PROOF: a failed S3 write of the binary fails loud (the artifact must persist)" {
+  # MUTANT: `|| true` on the cache write -> the build reports success with no binary -> the status reds.
+  boximg_world
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_SRC_HASH=deadbeef \
+    WD_STUB_FAIL_STEP="cache binary to S3" bash "$BOXIMG_T" provision-and-bake
+  [ "$status" -ne 0 ] || { echo "box-image PASSED a failed cache write: $output"; return 1; }
+  [[ "$output" == *"FAILED to cache"* ]] || { echo "did NOT fail loud on the cache write: $output"; return 1; }
+  tail -1 "$CALLS" | grep -q '^ec2:terminate-instances$' || { echo "the machine was not terminated after the failure"; cat "$CALLS"; return 1; }
+}
+
+@test "#5149 AC1: a failed save of the compiled dependencies is a warning, never a failed build" {
+  boximg_world
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_SRC_HASH=deadbeef \
+    WD_STUB_FAIL_STEP="save compiled dependencies" bash "$BOXIMG_T" provision-and-bake
+  [ "$status" -eq 0 ] || { echo "a dependency cache failure failed the build: $output"; return 1; }
+  [[ "$output" == *"could not save compiled dependencies"* ]] || { echo "the warning was not shown: $output"; return 1; }
+  seq_is "$BUILD_SEQ"
+}
+
+@test "#5149 AC1 NEGATIVE PROOF: no build machine launched means no build (refuse, never a pass)" {
+  boximg_world
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_SRC_HASH=deadbeef \
+    WD_STUB_RUN_FAIL=1 bash "$BOXIMG_T" provision-and-bake
+  [ "$status" -ne 0 ] || { echo "box-image passed with no build machine: $output"; return 1; }
+  ! grep -q '^ssm:' "$CALLS" || { echo "steps ran with no build machine"; cat "$CALLS"; return 1; }
 }

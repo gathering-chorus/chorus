@@ -6,7 +6,7 @@
 # every run recompiled (the #5123 run-16 timeout). AC3 makes the build a once-per-source artifact:
 #   - `hash`    prints the DETERMINISTIC source content hash — the cache key (tar-independent).
 #   - `resolve` returns the S3 binary for the CURRENT source on a HIT. On a MISS it AUTO-BAKES: it runs
-#               box-image provision-and-bake ONCE (the ~40-min compile, in BAKE mode — NOT the start
+#               box-image provision-and-bake ONCE (the compile, on a separate build machine — NOT the start
 #               path), waits with progress, then re-checks and returns the binary; a failed bake fails
 #               loud (never a cache state). So a source change is GREEN the first run (slower once), not
 #               red-by-design. The START path still never compiles — box-deploy refuses on a miss;
@@ -68,8 +68,8 @@ case "$cmd" in
     ;;
   resolve)
     # The prebuilt binary for the CURRENT source must exist in S3. On a HIT, return it. On a MISS,
-    # TRIGGER the one-time bake (#5125 AC3 auto-bake): run box-image provision-and-bake — the ~40-min
-    # compile, in BAKE mode, which is NOT the start path — wait for it with progress on stderr, then
+    # TRIGGER the one-time bake (#5125 AC3 auto-bake): run box-image provision-and-bake — the
+    # compile, on a separate build machine (#5149), which is NOT the start path — wait for it with progress on stderr, then
     # re-check. This closes the gap where a source change left no binary and the run red by design: a
     # miss now builds-once instead of refusing, so the first run per source is green (just slower).
     # The START path itself still never compiles — box-deploy refuses on a miss; resolve only ORCHESTRATES
@@ -80,7 +80,7 @@ case "$cmd" in
       exit 0
     fi
     hash="$(src_hash)"
-    echo "resolve: no prebuilt binary (s3://$BUCKET/$key) — baking ONCE for this source now (the ~40-min build runs here, out of the start path). Progress:" >&2
+    echo "resolve: no prebuilt binary (s3://$BUCKET/$key) — baking ONCE for this source now (on a separate build machine, out of the start path). Progress:" >&2
     if [ -n "${WD_BAKE_CMD:-}" ]; then
       WD_SRC_HASH="$hash" bash -c "$WD_BAKE_CMD" >&2 || {
         echo "resolve: BAKE FAILED for this source (s3://$BUCKET/$key) — the binary was not built. This is a build failure, not a cache state; fix it and rerun." >&2

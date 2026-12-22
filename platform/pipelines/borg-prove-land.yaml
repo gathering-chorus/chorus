@@ -25,7 +25,7 @@ handler_on:
   exit:
     command: '${CHORUS_HOME}/platform/scripts/run-finished ${CARD} ${ROLE} ${DAG_NAME} ${DAG_RUN_ID}; ${CHORUS_HOME}/platform/scripts/crawl-detached.sh'
   success:
-    command: '${CHORUS_HOME}/platform/scripts/pair proven ${CARD}; ${CHORUS_HOME}/platform/scripts/athena-land ${CARD} ${ROLE}'
+    command: '${CHORUS_HOME}/platform/scripts/pair proven ${CARD}; if ${CHORUS_HOME}/platform/scripts/athena-land ${CARD} ${ROLE}; then ${CHORUS_HOME}/platform/scripts/wine-diary-image-land ${CARD} ${ROLE}; else ${CHORUS_HOME}/platform/scripts/wine-diary-image-land ${CARD} ${ROLE}; false; fi'
 steps:
   - name: skill-borg-verify-in-prod
     description: "borg-verify-in-prod"

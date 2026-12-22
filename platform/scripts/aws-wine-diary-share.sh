@@ -63,6 +63,24 @@ ssm_checked(){ local iid="$1" desc="$2" script="$3" b64 cid st err
     aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardErrorContent --output text 2>/dev/null | sed 's/^/  box: /'; exit 1; }
 }
 
+# Run a script ON the box and print its stdout (base64-wrapped like ssm_checked). Empty on failure.
+ssm_out(){ local iid="$1" script="$2" b64 cid
+  b64=$(printf '%s' "$script" | base64 | tr -d '\n')
+  cid=$(aws ssm send-command --instance-ids "$iid" --document-name AWS-RunShellScript \
+    --parameters "commands=[\"echo $b64 | base64 -d | sudo bash\"]" --query 'Command.CommandId' --output text 2>/dev/null) || return 1
+  aws ssm wait command-executed --command-id "$cid" --instance-id "$iid" 2>/dev/null || true
+  aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardOutputContent --output text 2>/dev/null
+}
+
+# #5149 AC2 — where the operations page reads what the box runs after a Start: the go store of the
+# account running this (jeffbridwell; 0700, so no role can write it), found as parity-record finds it.
+go_store(){ local user home
+  [ -n "${WD_GO_STORE:-}" ] && { echo "$WD_GO_STORE"; return 0; }   # tests only: never the real store
+  user="$(/usr/bin/id -un)"
+  home="$(/usr/bin/dscl . -read "/Users/$user" NFSHomeDirectory 2>/dev/null | sed 's/^NFSHomeDirectory: *//')"
+  [ -n "$home" ] && echo "$home/.chorus/go"
+}
+
 # Wait for the SSM agent to register after a box start — there is no AWS waiter for this, and sending
 # a command before the agent is Online is exactly the second dispatch failure Jeff hit.
 ssm_wait_online(){ local iid="$1" i
@@ -96,6 +114,12 @@ teardown(){
 case "${1:-}" in
   up)
     iid=$(box_id); [ -n "$iid" ] && [ "$iid" != None ] || { echo "no wine-diary-test box found"; exit 1; }
+    HERE="$(cd "$(dirname "$0")" && pwd)"
+    # #5149 AC2: Library's release and its build key need no box, so a Start that cannot know them fails
+    # before the box starts (and costs nothing)
+    want="$(bash "$HERE/aws-wine-diary-release.sh" | awk -F'\t' '$1=="commit"{print $2}')"
+    [ -n "$want" ] || { echo "share: Library's running release could not be read, so the box's version cannot be checked"; exit 1; }
+    sha="$(bash "$HERE/aws-wine-diary-image.sh" hash 2>/dev/null)" && [ -n "$sha" ] || { echo "share: the image key for Library's release could not be computed"; exit 1; }
     # #5147: LIBRARY's accounts go to the box on every start (Library is the source; no wipe is skipped).
     # The pipeline account owns Library's sign-in store: pack it at 0600, send it to a private, encrypted
     # key, delete the local copy. In the background while the box boots, so it adds nothing to the start.
@@ -113,6 +137,39 @@ case "${1:-}" in
     ssm_wait_online "$iid" || { echo "share: SSM agent never came Online on $iid"; exit 1; }
     # #5143: the idle stop waits while this start runs (a box used before has its timer enabled at boot)
     ssm_box "$iid" "sudo touch /run/wine-diary-deploying" >/dev/null 2>&1 || true
+    # #5149 AC2 (Jeff 12-21 "why would a start not always take the latest version?"): the box runs the
+    # release Library runs. When it runs another, install Library's: the binary the build machine made
+    # for it (never compiled here) and the page and RELEASE from the source uploaded for it. No ready
+    # binary means the Start FAILS, naming the release; it never serves an old copy as current.
+    # the box's build key, not only its commit: a chorus-oidc change keeps Library's commit and moves the key
+    have="$(ssm_out "$iid" "cat /opt/wine-diary/IMAGE_KEY 2>/dev/null" | tr -d '[:space:]')"
+    if [ "$have" = "$sha" ]; then
+      note "box already runs Library's release ${want:0:12}"
+    else
+      h12="${have:0:12}"; note "box runs build ${h12:-unknown}, Library's release ${want:0:12} is build ${sha:0:12}: installing Library's release"
+      binkey="bin/wine-diary-api-$sha"
+      herr=$(mktemp)
+      if ! aws s3api head-object --bucket "$WD_BUCKET" --key "$binkey" >/dev/null 2>"$herr"; then
+        grep -qE 'Not Found|404' "$herr" \
+          && { rm -f "$herr"; echo "share: the build for Library's release ${want:0:12} is not ready ($binkey); the box was not started on an old copy"; exit 1; }
+        echo "share: S3 could not be asked whether the build for ${want:0:12} is ready: $(head -c 200 "$herr")"; rm -f "$herr"; exit 1
+      fi
+      rm -f "$herr"
+      ssm_checked "$iid" "install Library's release ${want:0:12}" "$(cat <<EOF
+set -e
+t=\$(mktemp -d); trap 'rm -rf "\$t"' EXIT
+aws s3 cp s3://${WD_BUCKET}/src/wine-diary-src.tgz "\$t/src.tgz" --region ${AWS_REGION} --only-show-errors
+mkdir "\$t/s"; tar xzf "\$t/src.tgz" -C "\$t/s" ./RELEASE ./web/dist
+got=\$(awk -F'\t' '\$1=="commit"{print \$2}' "\$t/s/RELEASE")
+[ "\$got" = '${want}' ] || { echo "the uploaded source is for \$got, not Library's ${want}" >&2; exit 1; }
+aws s3 cp s3://${WD_BUCKET}/${binkey} "\$t/wine-diary-api" --region ${AWS_REGION} --only-show-errors
+install -m 0755 "\$t/wine-diary-api" /opt/wine-diary/wine-diary-api
+rm -rf /opt/wine-diary/web/dist; cp -R "\$t/s/web/dist" /opt/wine-diary/web/dist
+cp "\$t/s/RELEASE" /opt/wine-diary/RELEASE
+printf '%s' '${sha}' > /opt/wine-diary/IMAGE_KEY
+EOF
+)"
+    fi
     # #5143: install THIS idle stop on the box at every start. `up` boots the image and never ran
     # box-deploy, so a fix to the idle stop never reached the box.
     idleb64=$(base64 < "$(dirname "$0")/aws-wine-diary-idle-stop.sh" | tr -d '\n')
@@ -211,6 +268,11 @@ systemctl enable --now cloudflared 2>/dev/null || (cloudflared tunnel run --toke
 exit 0
 EOF
 )"
+    # #5149 AC2: what the box runs now, for the operations page ("same as Library" or the difference)
+    gs="$(go_store)" && [ -n "$gs" ] && mkdir -p "$gs/ops" && chmod 700 "$gs" "$gs/ops" \
+      && printf '{"commit":"%s","key":"%s","at":%s}\n' "$want" "$sha" "$(date +%s)" > "$gs/ops/wine-diary-aws-release.json" \
+      && chmod 600 "$gs/ops/wine-diary-aws-release.json" \
+      || note "WARNING: could not record the box's release for the operations page"
     ssm_box "$iid" "sudo rm -f /run/wine-diary-deploying" >/dev/null 2>&1 || true
     trap - EXIT   # success — leave the box UP for Jeff (teardown no longer fires on exit)
     note "public URL: $WD_PUBLIC_BASE (box $iid up; diary :3510 + CSS :13611; cloudflared tunnel from SSM token; the worker route serves the path)"
