@@ -46,7 +46,7 @@ binkey="bin/wine-diary-api-$sha"
 if aws s3api head-object --bucket "$BUCKET" --key "$binkey" >/dev/null 2>&1; then
   note "cached binary $binkey — skipping build (install only)"
   # #5149: IMAGE_KEY names the build the box runs, so a Start can tell it from Library's (share.sh up)
-  ssm_run "install cached binary" "aws s3 cp s3://$BUCKET/$binkey /opt/wine-diary/wine-diary-api --region $AWS_REGION; chmod +x /opt/wine-diary/wine-diary-api; printf '%s' '$sha' > /opt/wine-diary/IMAGE_KEY" || exit 1
+  ssm_run "install cached binary" "aws s3 cp s3://$BUCKET/$binkey /opt/wine-diary/wine-diary-api --region $AWS_REGION && chmod +x /opt/wine-diary/wine-diary-api && printf '%s' '$sha' > /opt/wine-diary/IMAGE_KEY" || exit 1
 else
   # a cache MISS: REFUSE, never compile (#5125 AC3, #5149). The build machine (box-image.sh) builds it.
   echo "box-deploy: REFUSE — no prebuilt binary ($binkey) for this source; the start path never compiles. The build machine (aws-wine-diary-box-image.sh) must build it first." >&2

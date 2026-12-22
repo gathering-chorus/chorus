@@ -38,14 +38,17 @@ failed(){
   exit 0
 }
 
-sha="$(bash "$here/aws-wine-diary-image.sh" hash 2>&1)" && [ -n "$sha" ] \
-  || failed "the image key for Library's release could not be computed: ${sha:0:200}"
+herr="$(mktemp)"; trap 'rm -f "$herr"' EXIT
+sha="$(bash "$here/aws-wine-diary-image.sh" hash 2>"$herr")" && [ -n "$sha" ] \
+  || failed "the image key for Library's release could not be computed: $(head -c 200 "$herr")"
 key="bin/wine-diary-api-$sha"
-if aws s3api head-object --bucket "$BUCKET" --key "$key" >/dev/null 2>&1; then
+# bounded (the land still holds werk-land), and only a real "not found" means "not built"
+if aws s3api head-object --bucket "$BUCKET" --key "$key" --cli-connect-timeout 5 --cli-read-timeout 20 >/dev/null 2>"$herr"; then
   say "the AWS image for Library's release is already built ($key)"
   say "result=none"
   exit 0
 fi
+grep -qE 'Not Found|404' "$herr" || failed "S3 could not be asked whether $key is built: $(head -c 200 "$herr")"
 
 run_id="wine-diary-image-${card}-$(date +%Y%m%d%H%M%S)-$$"
 out="$("$dagu" --config "$dagu_config" enqueue --run-id "$run_id" wine-diary-image -- "CARD=${card}" "ROLE=${role}" 2>&1)" \

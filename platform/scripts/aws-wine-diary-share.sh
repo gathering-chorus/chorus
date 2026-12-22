@@ -115,6 +115,11 @@ case "${1:-}" in
   up)
     iid=$(box_id); [ -n "$iid" ] && [ "$iid" != None ] || { echo "no wine-diary-test box found"; exit 1; }
     HERE="$(cd "$(dirname "$0")" && pwd)"
+    # #5149 AC2: Library's release and its build key need no box, so a Start that cannot know them fails
+    # before the box starts (and costs nothing)
+    want="$(bash "$HERE/aws-wine-diary-release.sh" | awk -F'\t' '$1=="commit"{print $2}')"
+    [ -n "$want" ] || { echo "share: Library's running release could not be read, so the box's version cannot be checked"; exit 1; }
+    sha="$(bash "$HERE/aws-wine-diary-image.sh" hash 2>/dev/null)" && [ -n "$sha" ] || { echo "share: the image key for Library's release could not be computed"; exit 1; }
     # #5147: LIBRARY's accounts go to the box on every start (Library is the source; no wipe is skipped).
     # The pipeline account owns Library's sign-in store: pack it at 0600, send it to a private, encrypted
     # key, delete the local copy. In the background while the box boots, so it adds nothing to the start.
@@ -136,9 +141,6 @@ case "${1:-}" in
     # release Library runs. When it runs another, install Library's: the binary the build machine made
     # for it (never compiled here) and the page and RELEASE from the source uploaded for it. No ready
     # binary means the Start FAILS, naming the release; it never serves an old copy as current.
-    want="$(bash "$HERE/aws-wine-diary-release.sh" | awk -F'\t' '$1=="commit"{print $2}')"
-    [ -n "$want" ] || { echo "share: Library's running release could not be read, so the box's version cannot be checked"; exit 1; }
-    sha="$(bash "$HERE/aws-wine-diary-image.sh" hash)" && [ -n "$sha" ] || { echo "share: the image key for Library's release could not be computed"; exit 1; }
     # the box's build key, not only its commit: a chorus-oidc change keeps Library's commit and moves the key
     have="$(ssm_out "$iid" "cat /opt/wine-diary/IMAGE_KEY 2>/dev/null" | tr -d '[:space:]')"
     if [ "$have" = "$sha" ]; then
@@ -146,8 +148,13 @@ case "${1:-}" in
     else
       h12="${have:0:12}"; note "box runs build ${h12:-unknown}, Library's release ${want:0:12} is build ${sha:0:12}: installing Library's release"
       binkey="bin/wine-diary-api-$sha"
-      aws s3api head-object --bucket "$WD_BUCKET" --key "$binkey" >/dev/null 2>&1 \
-        || { echo "share: the build for Library's release ${want:0:12} is not ready ($binkey); the box was not started on an old copy"; exit 1; }
+      herr=$(mktemp)
+      if ! aws s3api head-object --bucket "$WD_BUCKET" --key "$binkey" >/dev/null 2>"$herr"; then
+        grep -qE 'Not Found|404' "$herr" \
+          && { rm -f "$herr"; echo "share: the build for Library's release ${want:0:12} is not ready ($binkey); the box was not started on an old copy"; exit 1; }
+        echo "share: S3 could not be asked whether the build for ${want:0:12} is ready: $(head -c 200 "$herr")"; rm -f "$herr"; exit 1
+      fi
+      rm -f "$herr"
       ssm_checked "$iid" "install Library's release ${want:0:12}" "$(cat <<EOF
 set -e
 t=\$(mktemp -d); trap 'rm -rf "\$t"' EXIT
@@ -263,7 +270,7 @@ EOF
 )"
     # #5149 AC2: what the box runs now, for the operations page ("same as Library" or the difference)
     gs="$(go_store)" && [ -n "$gs" ] && mkdir -p "$gs/ops" && chmod 700 "$gs" "$gs/ops" \
-      && printf '{"commit":"%s","at":%s}\n' "$want" "$(date +%s)" > "$gs/ops/wine-diary-aws-release.json" \
+      && printf '{"commit":"%s","key":"%s","at":%s}\n' "$want" "$sha" "$(date +%s)" > "$gs/ops/wine-diary-aws-release.json" \
       && chmod 600 "$gs/ops/wine-diary-aws-release.json" \
       || note "WARNING: could not record the box's release for the operations page"
     ssm_box "$iid" "sudo rm -f /run/wine-diary-deploying" >/dev/null 2>&1 || true

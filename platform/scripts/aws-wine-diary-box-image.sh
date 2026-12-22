@@ -44,19 +44,25 @@ case "${1:-}" in
     [ -n "$subnet" ] && [ "$subnet" != None ] || { echo "box-image: no default subnet found" >&2; exit 1; }
 
     note "launch a $TYPE build machine (terminated after the build)"
+    # the watchdog is armed at boot by user-data, before any SSM step, so a Mac that dies right after the
+    # launch still leaves a machine that shuts itself down (shutdown = terminate) within WATCHDOG_MIN.
+    ud=$(printf '#!/bin/bash\nshutdown -h +%s\n' "$WATCHDOG_MIN" | base64 | tr -d '\n')
+    rierr=$(mktemp)
     # tagged wine-diary-build, NOT wine-diary-test: share.sh and box-deploy find the serving box by its
     # tag, so the build machine can never be mistaken for it.
     iid=$(aws ec2 run-instances --image-id "$ami" --instance-type "$TYPE" --subnet-id "$subnet" \
       --iam-instance-profile Name="$PROFILE_NAME" \
-      --instance-initiated-shutdown-behavior terminate \
+      --instance-initiated-shutdown-behavior terminate --user-data "$ud" \
       --block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=40,VolumeType=gp3,DeleteOnTermination=true}' \
       --tag-specifications 'ResourceType=instance,Tags=[{Key=Project,Value=wine-diary-build}]' \
                            'ResourceType=volume,Tags=[{Key=Project,Value=wine-diary-build}]' \
-      --query 'Instances[0].InstanceId' --output text 2>/dev/null)
-    [ -n "$iid" ] && [ "$iid" != None ] || { echo "box-image: could not launch the build machine" >&2; exit 1; }
+      --query 'Instances[0].InstanceId' --output text 2>"$rierr")
+    [ -n "$iid" ] && [ "$iid" != None ] || { echo "box-image: could not launch the build machine: $(head -c 400 "$rierr")" >&2; rm -f "$rierr"; exit 1; }
+    rm -f "$rierr"
     # the build machine is terminated on ANY exit of this script. NEGATIVE PROOF: aws-wine-diary-image.bats
     # "box-image TERMINATES the build machine when a step fails".
-    trap 'aws ec2 terminate-instances --instance-ids "$iid" >/dev/null 2>&1 || echo "box-image: WARNING could not terminate $iid" >&2' EXIT INT TERM
+    trap 'aws ec2 terminate-instances --instance-ids "$iid" >/dev/null 2>&1 || echo "box-image: WARNING could not terminate $iid" >&2' EXIT
+    trap 'exit 1' INT TERM   # a signal exits, and EXIT terminates the machine once
     note "build machine $iid; wait for it and its SSM agent"
     aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
     online=""
@@ -68,12 +74,14 @@ case "${1:-}" in
 
     # shellcheck source=lib/aws-wine-diary-ssm.sh
     source "$HERE/lib/aws-wine-diary-ssm.sh"
-    ssm_run "build watchdog (shut down after ${WATCHDOG_MIN} min)" "sudo shutdown -h +${WATCHDOG_MIN} >/dev/null 2>&1; echo armed" || exit 1
     ssm_run "ensure build toolchain" 'command -v cargo >/dev/null || (sudo dnf -y install gcc gcc-c++ clang cmake make >/dev/null 2>&1; curl -sSf https://sh.rustup.rs | sh -s -- -y >/dev/null 2>&1); ~/.cargo/bin/cargo --version' || exit 1
     ssm_run "fetch source" "set -e; aws s3 cp s3://$BUCKET/${WD_SRC_KEY:-src/wine-diary-src.tgz} /tmp/src.tgz --region $AWS_REGION; sudo mkdir -p /opt/wine-diary; sudo chown \$(id -u) /opt/wine-diary; tar xzf /tmp/src.tgz -C /opt/wine-diary; sed -i 's#\.\./\.\./\.\./chorus/platform/services/chorus-oidc#/opt/wine-diary/_vendor/chorus/platform/services/chorus-oidc#' /opt/wine-diary/api/Cargo.toml; ls /opt/wine-diary/api/Cargo.lock" || exit 1
-    # compiled dependencies, keyed by Cargo.lock: a hit skips rebuilding oxigraph/RocksDB. A miss is fine.
-    ssm_run "restore compiled dependencies" "cd /opt/wine-diary/api; k=cache/target-\$(sha256sum Cargo.lock | cut -c1-64).tgz; echo \$k > /tmp/depkey; if aws s3 cp s3://$BUCKET/\$k /tmp/target.tgz --region $AWS_REGION >/dev/null 2>&1; then tar xzf /tmp/target.tgz && echo deps-hit; else echo deps-miss; fi" || exit 1
-    ssm_run "cargo build --release" 'cd /opt/wine-diary/api && ~/.cargo/bin/cargo build --release -j"$(nproc)" 2>&1 | tail -8; test -f target/release/wine-diary-api' 480 || exit 1
+    # compiled dependencies, keyed by Cargo.lock AND the compiler (a fresh machine installs the latest
+    # stable Rust): a hit skips rebuilding oxigraph/RocksDB; a miss is fine. Then every source file is
+    # touched, so cargo always rebuilds the diary and vendored crates over the cache (the archive's old
+    # times could make it judge them fresh), and the cached binary is removed so only this build counts.
+    ssm_run "restore compiled dependencies" "cd /opt/wine-diary/api; k=cache/target-\$( { cat Cargo.lock; ~/.cargo/bin/rustc -V; } | sha256sum | cut -c1-64).tgz; echo \$k > /tmp/depkey; if aws s3 cp s3://$BUCKET/\$k /tmp/target.tgz --region $AWS_REGION >/dev/null 2>&1; then tar xzf /tmp/target.tgz && echo deps-hit; else echo deps-miss; fi; find /opt/wine-diary -path '*/target' -prune -o -type f -exec touch {} +; rm -f target/release/wine-diary-api" || exit 1
+    ssm_run "cargo build --release" 'set -o pipefail; cd /opt/wine-diary/api && ~/.cargo/bin/cargo build --release -j"$(nproc)" 2>&1 | tail -8 && test -f target/release/wine-diary-api' 480 || exit 1
     # the S3 binary IS the artifact: a failed write means nothing was built, so FAIL LOUD.
     ssm_run "cache binary to S3" "aws s3 cp /opt/wine-diary/api/target/release/wine-diary-api s3://$BUCKET/$binkey --region $AWS_REGION" \
       || { echo "box-image: FAILED to cache the built binary to S3 — the artifact did not persist" >&2; exit 1; }

@@ -31,8 +31,9 @@ case "$1 $2" in
   "ssm describe-instance-information") echo Online ;;
   "ssm send-command") echo cid ;;
   "ssm get-command-invocation") case "$*" in *StandardOutputContent*) echo "$WD_T_BOX" ;; *Status*) echo Success ;; *) echo "" ;; esac ;;
-  "s3api head-object") [ "$WD_T_BUILT" = 1 ] ;;
-  *) : ;;
+  "s3api head-object") [ "$WD_T_BUILT" = 1 ] && exit 0; [ "$WD_T_S3_DOWN" = 1 ] && { echo "Could not connect to the endpoint URL" >&2; exit 255; }; echo "An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 254 ;;
+  "ec2 start-instances"|"ec2 wait"|"ec2 stop-instances"|"ssm wait"|"s3 cp") : ;;
+  *) echo "UNEXPECTED aws $*" >> "$WD_T_FAKE/calls"; echo "unexpected aws call: $*" >&2; exit 1 ;;
 esac
 EOF
   chmod +x "$FAKE"/*
@@ -77,4 +78,17 @@ up(){ run env -i HOME="$HOME" PATH=/usr/bin:/bin WD_T_FAKE="$FAKE" WD_GO_STORE="
   up WD_T_BOX=oldbuild0001 WD_T_BUILT=1
   [ "$status" -eq 0 ] && [[ "$output" == *"installing Library's release"* ]] || { echo "$output"; return 1; }
   grep -q 'IMAGE_KEY' "$FAKE/share.sh" || return 1
+}
+
+@test "#5149 AC2 NEGATIVE PROOF: S3 that cannot be asked is said as that, not as 'build not ready'" {
+  up WD_T_BOX=oldbuild0001 WD_T_BUILT=0 WD_T_S3_DOWN=1
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"S3 could not be asked"* ]] || { echo "$output"; return 1; }
+  [[ "$output" != *"is not ready"* ]] || { echo "an S3 outage was reported as a missing build: $output"; return 1; }
+}
+
+@test "#5149 AC2: the Start's stand-in knows every aws call the Start makes (an unknown call is loud)" {
+  up WD_T_BOX=oldbuild0001 WD_T_BUILT=1
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  ! grep -q '^UNEXPECTED' "$FAKE/calls" || { cat "$FAKE/calls"; return 1; }
 }

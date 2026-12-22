@@ -20,7 +20,9 @@ setup() {
   cat > "$B/aws" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
-  "s3api head-object") echo "aws head-object $*" >> "$WD_T_LOG"; [ "${WD_T_BUILT:-}" = 1 ] ;;
+  "s3api head-object") echo "aws head-object $*" >> "$WD_T_LOG"; [ "${WD_T_BUILT:-}" = 1 ] && exit 0
+    [ "${WD_T_S3_DOWN:-}" = 1 ] && { echo "Could not connect to the endpoint URL" >&2; exit 255; }
+    echo "An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 254 ;;
   *) echo "unexpected aws $*" >&2; exit 1 ;;
 esac
 EOF
@@ -121,4 +123,18 @@ EOF
   grep -q 'aws-wine-diary-image.sh" hash' "$ROOT/platform/scripts/wine-diary-image-land" || { echo "the trigger does not key on image.sh hash"; return 1; }
   grep -q 'key="bin/wine-diary-api-$sha"' "$ROOT/platform/scripts/wine-diary-image-land" || return 1
   ! grep -qE 'repo:wine-diary|chorus-oidc/' "$ROOT/platform/scripts/wine-diary-image-land" || { echo "a label or path list is back in the trigger"; return 1; }
+}
+
+@test "#5149 AC1 NEGATIVE PROOF: S3 that cannot be asked is loud, never read as 'not built' (no blind build)" {
+  land WD_T_HASH=abc123 WD_T_S3_DOWN=1
+  [ "$status" -eq 0 ] && [[ "$output" == *"result=failed"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"S3 could not be asked"* ]] || { echo "$output"; return 1; }
+  ! grep -q '^dagu' "$LOG" || { echo "a build was enqueued on an S3 outage:"; cat "$LOG"; return 1; }
+  grep -q '^spine wine-diary.image.trigger.failed' "$LOG" || { cat "$LOG"; return 1; }
+}
+
+@test "#5149 AC1 NEGATIVE PROOF: a warning from the key script never becomes part of the S3 key" {
+  printf '#!/usr/bin/env bash\necho "warning: slow disk" >&2\necho abc123\n' > "$BATS_TEST_TMPDIR/scripts/aws-wine-diary-image.sh"
+  land WD_T_HASH=abc123
+  grep -q -- '--key bin/wine-diary-api-abc123 ' "$LOG" || { echo "the key was corrupted:"; cat "$LOG"; return 1; }
 }

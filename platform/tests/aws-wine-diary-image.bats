@@ -84,6 +84,9 @@ case "$op" in
   "ec2 run-instances")
     printf '%s\n' "ec2:run-instances" >> "$C"
     case "$*" in *"Value=wine-diary-build"*) : ;; *) echo "run-instances without the build tag" >&2; exit 1 ;; esac
+    # the watchdog rides in the launch itself (#5149 review): user-data must shut the machine down
+    ud=""; prev=""; for x in "$@"; do [ "$prev" = --user-data ] && ud="$x"; prev="$x"; done
+    printf '%s' "$ud" | base64 -d 2>/dev/null | grep -q 'shutdown -h +' || { echo "run-instances without the watchdog user-data" >&2; exit 1; }
     [ "${WD_STUB_RUN_FAIL:-}" = 1 ] && exit 1
     echo i-buildbox ;;
   "ec2 terminate-instances") printf '%s\n' "ec2:terminate-instances" >> "$C"; echo terminating ;;
@@ -303,7 +306,6 @@ BUILD_SEQ="ec2:describe-images
 ec2:describe-subnets
 ec2:run-instances
 ssm:describe-instance-information
-ssm:build watchdog (shut down after 90 min)
 ssm:ensure build toolchain
 ssm:fetch source
 ssm:restore compiled dependencies
@@ -347,7 +349,6 @@ ec2:terminate-instances"
 ec2:describe-subnets
 ec2:run-instances
 ssm:describe-instance-information
-ssm:build watchdog (shut down after 90 min)
 ssm:ensure build toolchain
 ssm:fetch source
 ssm:restore compiled dependencies
