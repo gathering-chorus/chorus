@@ -52,7 +52,10 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "wine_diary_aws" {
   config {
     ingress_rule {
       hostname = "wine-diary-aws.chorusconsulting.ai"
-      path     = "^/wine-diary-aws/id/\\.account/account/"
+      # #5153 AC3: only the CREATE path (exactly /.account/account/). The sign-in gate now in front of
+      # CSS reads the signed-in account's own pages under it (webid, links) to finish a sign-in, as on
+      # Library; a block on the whole prefix 404'd that step ("The connection dropped").
+      path     = "^/wine-diary-aws/id/\\.account/account/?$"
       service  = "http_status:404"
     }
     ingress_rule {

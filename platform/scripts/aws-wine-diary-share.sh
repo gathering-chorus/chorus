@@ -179,7 +179,8 @@ EOF
     # Every on-box step below is a PLAIN script passed to ssm_checked, which base64-wraps it — so
     # quotes/newlines never reach the SSM JSON (the diary step's raw `"$(...)"` was Jeff's dispatch break).
     cspb64=$(printf '%s' "$WD_PUBLIC_CSP" | base64 | tr -d '\n')
-    # one-line node reverse-proxy (deployed in step 3b): listen :13611, forward to CSS :13612, and set
+    # one-line node reverse-proxy (deployed in step 3b): listen :13611, forward to the sign-in gate :13612
+    # (#5153; the gate reaches CSS on its socket), and set
     # the PUBLIC X-Forwarded-Host/Proto so CSS rebuilds its baseUrl (not the hidden host cloudflared sends).
     shimjs='const http=require("http");const T=13612;http.createServer((rq,rs)=>{const h=Object.assign({},rq.headers);h["x-forwarded-host"]="chorusconsulting.ai";h["x-forwarded-proto"]="https";const up=http.request({host:"127.0.0.1",port:T,method:rq.method,path:rq.url,headers:h},(r)=>{rs.writeHead(r.statusCode,r.headers);r.pipe(rs);});up.on("error",()=>{rs.writeHead(502);rs.end("shim-upstream-error");});rq.pipe(up);}).listen(13611,"127.0.0.1");'
     shimb64=$(printf '%s' "$shimjs" | base64 | tr -d '\n')
@@ -208,13 +209,26 @@ EOF
     ssm_checked "$iid" "re-base wine-diary-css + load Library's accounts (idempotent re-base)" "$(cat <<EOF
 set -e
 U=/etc/systemd/system/wine-diary-css.service
-if grep -q -- '-b ${WD_PUBLIC_ISSUER}' "\$U" && grep -q -- '-p 13612' "\$U"; then
-  echo 'css already re-based + on :13612'
+if grep -q -- '-b ${WD_PUBLIC_ISSUER}' "\$U"; then
+  echo 'css already on the public base'
 else
-  sed -i 's#-b http://127.0.0.1:13611/#-b ${WD_PUBLIC_ISSUER}#; s#-p 13611#-p 13612#; s#-b http://127.0.0.1:13612/#-b ${WD_PUBLIC_ISSUER}#' "\$U"
   rm -rf /opt/wine-diary/css/data; mkdir -p /opt/wine-diary/css/data
-  systemctl daemon-reload
 fi
+# #5153 AC3: CSS listens on a Unix socket, reachable only through the sign-in gate (as on Library,
+# shared-security bin/start.sh); the gate owns :13612, where the shim forwards. Written whole, every Start.
+cat > "\$U" <<UNIT
+[Unit]
+Description=wine-diary-css
+After=network-online.target
+[Service]
+ExecStartPre=-/bin/rm -f /opt/wine-diary/css/css.sock
+ExecStart=/usr/bin/env community-solid-server -c ${WD_CSS_CONFIG:-@css:config/file.json} -f /opt/wine-diary/css/data --socket /opt/wine-diary/css/css.sock -b ${WD_PUBLIC_ISSUER} --seedConfig /opt/wine-diary/css/seed-678a.json
+Restart=on-failure
+WorkingDirectory=/opt/wine-diary
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
 # #5147: replace the store with Library's accounts, Library's issuer rewritten to the box's (the file
 # backend stores absolute IRIs, #3669); CSS's --seedConfig adds the box-only aws-probe back on start.
 echo ${accb64} | base64 -d > /opt/wine-diary/accounts.sh
@@ -226,7 +240,43 @@ bash /opt/wine-diary/accounts.sh load "\$acc" /opt/wine-diary/css/data '${WD_HOM
 bash /opt/wine-diary/accounts.sh boxpw /opt/wine-diary/css/data diary-test /opt/wine-diary/css/diary-test.pw || echo "no box-only test sign-in (the live check needs diary-test); the start goes on"
 EOF
 )"
-    # (3b) the SHIM on :13611 → CSS :13612, injecting the PUBLIC X-Forwarded-Host/Proto. This is the
+    # (3a) #5153 AC3 (Jeff 12-22 09:41 "still have css interactions in sign-in"): the SIGN-IN GATE Library
+    # runs in front of its sign-in server (shared-security bin/gate.js + pages, committed at shared-security
+    # HEAD and shipped in the source upload-inputs made), so the box shows the Wine Diary's own sign-in
+    # pages, not the sign-in server's stock ones. It listens on :13612, where the shim forwards, and reaches
+    # CSS only through its socket. GATE_PREFIX: the worker forwards /wine-diary-aws/* verbatim (worker.js),
+    # so the gate sees /wine-diary-aws/id/... and strips that before matching its routes.
+    ssm_checked "$iid" "deploy + start wine-diary-gate on :13612 (the Wine Diary's sign-in pages)" "$(cat <<EOF
+set -e
+t=\$(mktemp -d); trap 'rm -rf "\$t"' EXIT
+aws s3 cp s3://${WD_BUCKET}/src/wine-diary-src.tgz "\$t/src.tgz" --region ${AWS_REGION} --only-show-errors
+mkdir "\$t/s"; tar xzf "\$t/src.tgz" -C "\$t/s" ./_vendor/shared-security
+for f in bin/gate.js pages/login.html; do test -f "\$t/s/_vendor/shared-security/\$f" || { echo "the uploaded source has no sign-in gate \$f"; exit 1; }; done
+rm -rf /opt/wine-diary/gate; mkdir -p /opt/wine-diary/gate; cp -R "\$t/s/_vendor/shared-security/." /opt/wine-diary/gate/
+cat > /etc/systemd/system/wine-diary-gate.service <<UNIT
+[Unit]
+Description=wine-diary-gate
+After=network-online.target wine-diary-css.service
+[Service]
+Environment=GATE_PORT=13612
+Environment=GATE_HOST=127.0.0.1
+Environment=GATE_PREFIX=/wine-diary-aws/id
+Environment=GATE_CSS_SOCKET=/opt/wine-diary/css/css.sock
+Environment=GATE_CSS_DATA=/opt/wine-diary/css/data
+Environment=GATE_LEDGER=/opt/wine-diary/css/invite-ledger.json
+Environment=GATE_NEXT_ORIGIN=https://chorusconsulting.ai
+Environment=GATE_DIARY_CHECK_URL=http://127.0.0.1:3510/wine-diary-aws/wine-diary-access/invite-codes/check
+ExecStart=/usr/bin/env node /opt/wine-diary/gate/bin/gate.js
+Restart=always
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable wine-diary-gate >/dev/null 2>&1 || true
+systemctl restart wine-diary-gate
+EOF
+)"
+    # (3b) the SHIM on :13611 → the gate :13612, injecting the PUBLIC X-Forwarded-Host/Proto. This is the
     # Solid-idiomatic reverse-proxy pattern (cloudflared overwrites XFH with the hidden host; the shim
     # corrects it on the box). node is already present (CSS runs on it); no new dependency, no CF change.
     ssm_checked "$iid" "deploy + start wine-diary-css-shim on :13611 (sets XFH/XFP to the public host)" "$(cat <<EOF
@@ -255,6 +305,15 @@ for _ in \$(seq 1 45); do
   sleep 2
 done
 echo 'shim+CSS did not serve 200 OIDC discovery on :13611' >&2
+exit 1
+EOF
+)"
+    # (4b) #5153 AC3: the sign-in page a browser gets is the Wine Diary's own (through shim -> gate), never
+    # the sign-in server's stock "Log in" page. NEGATIVE PROOF: a box without the gate fails here.
+    ssm_checked "$iid" "the sign-in page is the Wine Diary's own (shim -> gate -> CSS)" "$(cat <<EOF
+p=\$(curl -s -m 10 -H 'Accept: text/html' http://127.0.0.1:13611/wine-diary-aws/id/.account/login/password/)
+printf '%s' "\$p" | grep -q 'Sign in to the Wine Diary' && exit 0
+echo "the sign-in page is not the Wine Diary's: \$(printf '%s' "\$p" | grep -o '<title>[^<]*</title>' | head -1)" >&2
 exit 1
 EOF
 )"

@@ -50,11 +50,22 @@ src_hash() {
   commit="$(bash "$HERE/aws-wine-diary-release.sh" | awk -F'\t' '$1=="commit"{print $2}')"
   [ -n "$commit" ] || { echo "src_hash: no running Library release to key the binary on" >&2; return 1; }
   tree="$(git -C "$SRC_DIR" rev-parse "$commit^{tree}" 2>/dev/null)" || { echo "src_hash: Library's commit $commit is not in $SRC_DIR" >&2; return 1; }
-  {
-    printf 'wine-diary tree %s\n' "$tree"
-    ( cd "$OIDC"    && find . -type f -not -path '*/.git/*' -not -path '*/target/*' -not -path '*/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
-    ( cd "$SPARQL"  && find . -type f -not -path '*/.git/*' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 )
-  } | shasum -a 256 | awk '{print $1}'
+  # #5153 AC4: the chorus part is the git TREE of each vendored dir at chorus HEAD (committed, tracked
+  # files only), the exact content upload-inputs archives for the box. A walk of the working folder
+  # hashed whatever lay there: the 03:22 coverage run left an untracked llvm-cov-summary.json in
+  # chorus-oidc, the key moved, and the next Start refused for a build no one needed (12-22 07:21).
+  local oidc_tree sparql_tree
+  oidc_tree="$(git -C "$CHORUS_SRC" rev-parse "HEAD:platform/services/chorus-oidc")" \
+    && sparql_tree="$(git -C "$CHORUS_SRC" rev-parse "HEAD:platform/api/src/sparql")" \
+    || { echo "src_hash: chorus-oidc or its sparql is not committed at $CHORUS_SRC HEAD" >&2; return 1; }
+  # #5153 AC3: the sign-in gate and its pages the box runs, from shared-security HEAD (upload-inputs
+  # archives the same), so a gate change moves the key and the box gets the new gate on its next Start.
+  local sec="${WD_SECURITY_DIR:-/Users/jeffbridwell/CascadeProjects/shared-security}" gate_blob pages_tree
+  gate_blob="$(git -C "$sec" rev-parse "HEAD:bin/gate.js")" \
+    && pages_tree="$(git -C "$sec" rev-parse "HEAD:pages")" \
+    || { echo "src_hash: the sign-in gate is not committed at $sec HEAD" >&2; return 1; }
+  printf 'wine-diary tree %s\nchorus-oidc tree %s\nsparql tree %s\ngate %s\ngate pages %s\n' \
+    "$tree" "$oidc_tree" "$sparql_tree" "$gate_blob" "$pages_tree" | shasum -a 256 | awk '{print $1}'
 }
 
 # the S3 key box-deploy caches the built binary under (same hash) — this is the "built once" artifact.

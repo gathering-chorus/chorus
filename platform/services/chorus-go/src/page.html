@@ -128,7 +128,9 @@ async function approvalsPage() {
     // An issue with no plain lines shows its raw text open: a finding is never hidden.
     const reds = (a.reds || []).map(redBox);
     if (reds.length) { yes.textContent = `Go, overruling ${reds.length} red review${reds.length > 1 ? "s" : ""}`; }
-    row.append(yes, no); card.append(t, m, act, ...reds, row, note); $("asks").append(card);
+    // #5153 AC2 (Jeff 12-22 07:04 "i dont want to go thru 6 pages to access buttons they are at top"):
+    // the buttons and their status line come first, under the title and run line; the reviews follow
+    row.append(yes, no); card.append(t, m, act, row, note, ...reds); $("asks").append(card);
     if (a.state && a.state !== "signed-not-sent") { note.textContent = a.state; }
     if (a.blocked) { yes.disabled = true; note.textContent = `This go cannot land: ${a.blocked}`; }
     if (a.state === "signed-not-sent") {

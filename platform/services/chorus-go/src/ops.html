@@ -29,6 +29,11 @@ button.up { background:var(--ok); } button.down { background:var(--bad); } butto
 <body>
 <main>
   <h1>Wine Diary · Library and AWS</h1>
+  <!-- #5153 AC2 (Jeff 12-22 07:21 "same ux issues as go page"): Start and Stop first, above the tables -->
+  <div class="card">
+    <div class="row"><button class="up" id="up">Start the AWS box</button><button class="down" id="down">Stop it</button></div>
+    <div class="meta" id="boxmsg">Each one asks your phone (Face ID), like a go.</div>
+  </div>
   <div class="card"><div class="verdict" id="verdict">Loading…</div><ul class="flags" id="flags"></ul><div class="meta" id="checked"></div></div>
   <div class="card">
     <table>
@@ -42,10 +47,6 @@ button.up { background:var(--ok); } button.down { background:var(--bad); } butto
     </table>
   </div>
   <div class="card"><table><thead><tr><th>check</th><th>Library</th><th>AWS</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
-  <div class="card">
-    <div class="row"><button class="up" id="up">Start the AWS box</button><button class="down" id="down">Stop it</button></div>
-    <div class="meta" id="boxmsg">Each one asks your phone (Face ID), like a go.</div>
-  </div>
 </main>
 <script>
 // #5123 R5 — every value is read live by the server on each load; text only (textContent), never HTML.

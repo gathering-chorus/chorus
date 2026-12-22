@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # @test-type: unit
 # @domain: tests
+# @card: #5153
 # Covers: platform/scripts/aws-wine-diary-image.sh
 # Covers: platform/scripts/aws-wine-diary-box-image.sh
 # Covers: platform/scripts/aws-wine-diary-box-deploy.sh
@@ -47,6 +48,11 @@ release_fixture() {
   tar cf "$p/inbox/1-${c:0:12}.page.tar" -C "$BATS_TEST_TMPDIR/pg" .
   printf 'commit\t%s\npage\t%s\n' "$c" "$(shasum -a 256 "$p/inbox/1-${c:0:12}.page.tar" | awk '{print $1}')" > "$p/receipts/1-${c:0:12}.installed"
   export WD_PRODUCT_ROOT="$p"
+  # #5153 AC3: the sign-in gate the key also covers (a committed shared-security fixture, never the real one)
+  local g="$BATS_TEST_TMPDIR/security"
+  mkdir -p "$g/bin" "$g/pages"; echo '// gate' > "$g/bin/gate.js"; echo '<p>login</p>' > "$g/pages/login.html"
+  git -C "$g" init -q && git -C "$g" add -A && git -C "$g" -c user.email=t@t -c user.name=t commit -qm g
+  export WD_SECURITY_DIR="$g"
 }
 
 # The ONE aws stub every test uses. Reads WD_STUB_* from the environment AT RUNTIME (quoted heredoc):
@@ -86,7 +92,10 @@ case "$op" in
     case "$*" in *"Value=wine-diary-build"*) : ;; *) echo "run-instances without the build tag" >&2; exit 1 ;; esac
     # the watchdog rides in the launch itself (#5149 review): user-data must shut the machine down
     ud=""; prev=""; for x in "$@"; do [ "$prev" = --user-data ] && ud="$x"; prev="$x"; done
-    printf '%s' "$ud" | base64 -d 2>/dev/null | grep -q 'shutdown -h +' || { echo "run-instances without the watchdog user-data" >&2; exit 1; }
+    # #5153 AC4: sent as the plain script (the CLI encodes it once itself); a pre-encoded value is what
+    # left the watchdog unarmed (cloud-init got base64 text, not a script)
+    printf '%s\n' "$ud" | head -1 | grep -qx '#!/bin/bash' && printf '%s\n' "$ud" | grep -q '^shutdown -h +' \
+      || { echo "run-instances without the plain watchdog user-data script (got: ${ud:0:40})" >&2; exit 1; }
     [ "${WD_STUB_RUN_FAIL:-}" = 1 ] && exit 1
     echo i-buildbox ;;
   "ec2 terminate-instances") printf '%s\n' "ec2:terminate-instances" >> "$C"; echo terminating ;;
@@ -292,6 +301,56 @@ ssm:clear the deploy mark (idle stop counts again)"
   echo "uncommitted live edit" >> "$BATS_TEST_TMPDIR/src/f"           # Jeff's tree moves; the release does not
   k2="$(WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$ROOT" bash "$IMG" hash)"
   [ -n "$k1" ] && [ "$k1" = "$k2" ] || { echo "the key moved with the live checkout: $k1 vs $k2"; return 1; }
+}
+
+# #5153 AC4 (12-22 07:21: the 03:22 coverage run left an untracked file in chorus-oidc, the key moved,
+# and Start refused): the chorus part of the key is the COMMITTED tree, so an untracked file never moves
+# it. NEGATIVE PROOF both ways: a committed change does move it.
+chorus_repo() {
+  local c="$BATS_TEST_TMPDIR/chorus"
+  mkdir -p "$c/platform/services/chorus-oidc/src" "$c/platform/api/src/sparql"
+  echo 'fn main(){}' > "$c/platform/services/chorus-oidc/src/lib.rs"; echo 'SELECT 1' > "$c/platform/api/src/sparql/q.rq"
+  git -C "$c" init -q && git -C "$c" add -A && git -C "$c" -c user.email=t@t -c user.name=t commit -qm one
+  echo "$c"
+}
+@test "#5153 AC4: an untracked file in chorus-oidc leaves the image key unchanged" {
+  c="$(chorus_repo)"
+  k1="$(WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$c" bash "$IMG" hash)"
+  echo '{"coverage":1}' > "$c/platform/services/chorus-oidc/llvm-cov-summary.json"   # the 12-22 03:22 stray
+  k2="$(WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$c" bash "$IMG" hash)"
+  [ -n "$k1" ] && [ "$k1" = "$k2" ] || { echo "an untracked file moved the key: $k1 vs $k2"; return 1; }
+}
+@test "#5153 AC4 NEGATIVE PROOF: a committed chorus-oidc change does move the key" {
+  c="$(chorus_repo)"
+  k1="$(WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$c" bash "$IMG" hash)"
+  echo '// changed' >> "$c/platform/services/chorus-oidc/src/lib.rs"
+  git -C "$c" -c user.email=t@t -c user.name=t commit -qam two
+  k2="$(WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$c" bash "$IMG" hash)"
+  [ -n "$k1" ] && [ -n "$k2" ] && [ "$k1" != "$k2" ] || { echo "a real chorus-oidc change did not move the key: $k1 vs $k2"; return 1; }
+}
+@test "#5153 AC3: a committed change to the sign-in gate moves the key (the box gets the new gate on its next Start)" {
+  c="$(chorus_repo)"
+  k1="$(WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$c" bash "$IMG" hash)"
+  echo '// changed' >> "$WD_SECURITY_DIR/bin/gate.js"
+  k2="$(WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$c" bash "$IMG" hash)"
+  [ "$k1" = "$k2" ] || { echo "an uncommitted gate edit moved the key"; return 1; }
+  git -C "$WD_SECURITY_DIR" -c user.email=t@t -c user.name=t commit -qam two
+  k3="$(WD_SRC_DIR="$BATS_TEST_TMPDIR/src" WD_CHORUS_DIR="$c" bash "$IMG" hash)"
+  [ -n "$k3" ] && [ "$k1" != "$k3" ] || { echo "a committed gate change did not move the key: $k1 vs $k3"; return 1; }
+}
+@test "#5153 AC4 NEGATIVE PROOF: user-data sent pre-encoded (the old double encoding) is refused by the launch check" {
+  boximg_world
+  # the mutant: put back the pre-#5153 encoding of the watchdog script
+  python3 - "$BOXIMG_T" <<'PY'
+import sys; p=sys.argv[1]; s=open(p).read()
+a='''ud=$(printf '#!/bin/bash\\nshutdown -h +%s\\n' "$WATCHDOG_MIN")'''
+assert s.count(a)==1, "anchor"
+open(p,'w').write(s.replace(a, a[:-1]+''' | base64 | tr -d '\\n')'''))
+PY
+  grep -q "base64 | tr -d" "$BOXIMG_T" || { echo "mutant not made"; return 1; }
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" WD_STUB_CALLS="$CALLS" WD_STUB_LAST="$LAST" WD_SRC_HASH=deadbeef bash "$BOXIMG_T" provision-and-bake
+  [ "$status" -ne 0 ] || { echo "a pre-encoded user-data launched: $output"; return 1; }
+  [[ "$output" == *"plain watchdog user-data"* ]] || { echo "failed for another reason: $output"; return 1; }
 }
 
 # #5149 AC1 — the build machine. box-image runs upload-inputs first; stub it so these tests see only
