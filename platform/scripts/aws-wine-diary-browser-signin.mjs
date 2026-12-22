@@ -108,7 +108,7 @@ async function main() {
     facts.msgText = await page.locator('#msg').textContent().then((t) => (t || '').trim(), () => '');
     facts.nameTried = false; facts.nameSaved = false;
     const nameForm = page.locator('#name-form');
-    if (await nameForm.count()) {
+    if (await nameForm.count()) try {
       const name = `Probe ${Date.now() % 100000}`;
       facts.nameTried = true;
       await nameForm.locator('input[name=label]').fill(name);
@@ -131,7 +131,7 @@ async function main() {
       facts.nameSeen = seen;
       facts.nameSaved = back.label === name && seen === name;
       if (!facts.nameSaved) diag.name = JSON.stringify({ ...back, seen }).slice(0, 200);
-    }
+    } catch (e) { facts.nameSaved = false; diag.name = `the name steps failed: ${String(e).slice(0, 160)}`; }
     facts.signedIn = signedInFromPage(facts);
     delete facts.controls;
     const v = signedInVerdict(facts);
