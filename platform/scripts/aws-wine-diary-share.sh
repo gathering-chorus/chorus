@@ -206,7 +206,7 @@ aws s3 cp s3://${WD_BUCKET}/${WD_PHOTOS_KEY} "\$t/photos.tgz" --region ${AWS_REG
 rm -rf "\$D/store" "\$D/bytes"; mkdir -p "\$D/store" "\$D/bytes"
 # The Library archive is made on a Mac: its extra file details (xattr headers) mean nothing here, and
 # one warning per photo filled the whole error report and hid the real failure (#5154 run 1)
-tar --warning=no-unknown-keyword -xzf "\$t/photos.tgz" -C "\$D/bytes" || { echo "the photos archive did not unpack" >&2; exit 1; }
+tar --warning=no-unknown-keyword --exclude='._*' -xzf "\$t/photos.tgz" -C "\$D/bytes" || { echo "the photos archive did not unpack" >&2; exit 1; }
 WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store" "\$api" load "\$t/dump.trig" >/dev/null || { echo "the diary could not load the Library dump" >&2; exit 1; }
 WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store" "\$api" load /opt/wine-diary/aws-probe-grant.trig >/dev/null || { echo "the diary could not reload the aws-probe grant" >&2; exit 1; }
 WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store" "\$api" dump "\$t/after.trig" >/dev/null || { echo "the diary could not dump the loaded store to count it" >&2; exit 1; }

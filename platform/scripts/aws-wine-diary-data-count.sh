@@ -15,9 +15,11 @@ count() {
   b=$(grep -oE "a <${NS}Bottle>" "$dump" | wc -l | tr -d ' ')
   l=$(grep -oE "a <${NS}LabelPhoto>" "$dump" | wc -l | tr -d ' ')
   if [ -d "$photos" ]; then
-    f=$(find "$photos" -type f | wc -l | tr -d ' ')
+    # a Mac archive carries a hidden ._<name> copy of each file's details: a Mac's tar hides them, a
+    # Linux tar unpacks them as files (#5154 run 2: 369 on Library, 725 on the box). Never photos.
+    f=$(find "$photos" -type f ! -name '._*' | wc -l | tr -d ' ')
   elif [ -s "$photos" ]; then
-    f=$(tar -tzf "$photos" | grep -vc '/$') || { echo "data-count: $photos is not a readable archive" >&2; return 1; }
+    f=$(tar -tzf "$photos" | grep -v '/$' | grep -vc '\(^\|/\)\._') || { echo "data-count: $photos is not a readable archive" >&2; return 1; }
   else
     echo "data-count: no photos at $photos" >&2; return 1
   fi

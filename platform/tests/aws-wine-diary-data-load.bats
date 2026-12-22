@@ -59,6 +59,18 @@ fixture() {
   [ "$status" -eq 1 ] || { echo "a lost photo passed: $a / $b"; return 1; }
 }
 
+@test "#5154 AC1: a Mac's hidden ._ copies are not photos on either side (run 2: 369 on Library, 725 on the box)" {
+  fixture "$BATS_TEST_TMPDIR/lib" 3
+  a=$(bash "$COUNT" count "$BATS_TEST_TMPDIR/lib/dump.trig" "$BATS_TEST_TMPDIR/lib/photos.tgz")
+  printf 'x' > "$BATS_TEST_TMPDIR/lib/bytes/wine-diary-bottles/photos/._p1"
+  tar czf "$BATS_TEST_TMPDIR/lib/mac.tgz" -C "$BATS_TEST_TMPDIR/lib/bytes" .
+  b=$(bash "$COUNT" count "$BATS_TEST_TMPDIR/lib/dump.trig" "$BATS_TEST_TMPDIR/lib/bytes")
+  c=$(bash "$COUNT" count "$BATS_TEST_TMPDIR/lib/dump.trig" "$BATS_TEST_TMPDIR/lib/mac.tgz")
+  [ "$a" = "$b" ] && [ "$a" = "$c" ] || { echo "plain $a / folder with ._ $b / archive with ._ $c"; return 1; }
+  # and the box never unpacks them
+  grep -q -- "--exclude='._\*'" "$SHARE" || { echo "the Start unpacks the Mac copies onto the box"; return 1; }
+}
+
 @test "#5154 AC1 NEGATIVE PROOF: a side that was never counted fails, never passes as equal" {
   run bash "$COUNT" compare "" ""
   [ "$status" -eq 1 ] || return 1
