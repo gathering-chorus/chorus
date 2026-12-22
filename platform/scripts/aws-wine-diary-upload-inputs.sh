@@ -64,7 +64,8 @@ trig="$(ls -1t "$BK"/wine-diary_*.trig 2>/dev/null | head -1)"
 ts="$(basename "$trig" .trig | sed 's/^wine-diary_//')"
 bytes="$BK/wine-diary-bytes_${ts}.tar.gz"
 [ -f "$bytes" ] || fail "no matching wine-diary-bytes_${ts}.tar.gz for backup $ts"
-aws s3 cp "$trig"  "s3://$BUCKET/data/latest.trig" --region "$AWS_REGION" || fail "upload trig"
-aws s3 cp "$bytes" "s3://$BUCKET/data/photos.tgz"  --region "$AWS_REGION" || fail "upload bytes"
+# #5154: tagged with the backup it came from, so the Start (share.sh up) does not send the same night again
+aws s3 cp "$trig"  "s3://$BUCKET/${WD_DUMP_KEY:-data/latest.trig}" --metadata "backup=$ts" --region "$AWS_REGION" || fail "upload trig"
+aws s3 cp "$bytes" "s3://$BUCKET/${WD_PHOTOS_KEY:-data/photos.tgz}"  --metadata "backup=$ts" --region "$AWS_REGION" || fail "upload bytes"
 
 echo "UPLOAD OK src wine-diary-src.tgz (Library's running commit ${commit:0:12}) · dump latest.trig (from backup $ts) · photos photos.tgz"
