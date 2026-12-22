@@ -1,50 +1,85 @@
 #!/usr/bin/env bash
-# aws-wine-diary-box-image.sh (#5125 AC3) — BUILD ONCE per source: provision the AWS box in BAKE mode so
-# box-deploy compiles the diary and caches the binary to S3 under the DETERMINISTIC content-hash key.
-# This is the ONE place the ~40-min compile runs — OUTSIDE the cicd per-unit cap. It is run OUT-OF-BAND
-# with AWS access (a Jeff touch) until a generated pipeline that triggers it on diary-land + nightly
-# lands (ADR-062: a dagu pipeline must be chorus-make-generated — that is a follow-up on Wren's list).
-# Every later START (the live arm) hits that S3 binary via `image.sh resolve` and never compiles.
+# aws-wine-diary-box-image.sh — BUILD ONCE per source, on a SEPARATE large build machine (#5149 AC1).
 #
-# No AMI / no ec2:CreateImage (Wren 2026-12-17): the artifact is the S3 binary, which the bot role can
-# already write; a bootable AMI recovery-copy is a separate IAM-gated follow-up on Wren's list. The box
-# is ALWAYS stopped on exit by the trap below, so a failed build never leaves it running and billing.
+# #5125 built the diary on the serving box (t4g.small, -j1): ~40 min per diary change (measured 12-21).
+# #5149 (Jeff 12-21 "40 minutes seems long… cant we give the build more juice"): the build runs on its
+# own large arm64 machine, launched for the build and TERMINATED after, so the serving box is never
+# building and never resized. The pipeline's AWS account already has ec2:RunInstances, iam:PassRole and
+# ec2:TerminateInstances (aws-wine-diary-preflight.sh); it has no ec2:ModifyInstanceAttribute, so a
+# resize of the serving box would need an IAM change only Jeff can make. A separate machine needs none.
+#
+# The artifact is unchanged: the binary in S3 under bin/wine-diary-api-<source content hash>, which
+# every Start installs (box-deploy refuses a miss and never compiles). Compiled dependencies are kept in
+# S3 under cache/target-<sha256 of Cargo.lock>.tgz, so a diary change rebuilds only the diary's crates.
+#
+# A build machine never outlives the build: the EXIT trap terminates it, the machine shuts itself down
+# after WD_BUILD_WATCHDOG_MIN minutes (default 90), and it is launched with shutdown = terminate, so even
+# a Mac that dies mid-build leaves nothing billing.
 set -uo pipefail
 export AWS_PROFILE="${AWS_PROFILE:-wine-diary-test}" AWS_REGION="${AWS_REGION:-us-east-1}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+BUCKET="${WD_BUCKET:-wine-diary-test-backups}"
+TYPE="${WD_BUILD_TYPE:-c7g.4xlarge}"              # 16 arm64 cores, same architecture as the t4g box
+PROFILE_NAME="${WD_BUILD_PROFILE:-wine-diary-test-instance}"
+WATCHDOG_MIN="${WD_BUILD_WATCHDOG_MIN:-90}"
 note(){ echo "box-image: $*"; }
-
-# stop the box via the shared teardown (stops the tunnel then stop-instances) — no duplicate stop logic.
-stop_box(){ bash "$HERE/aws-wine-diary-share.sh" down >/dev/null 2>&1 || true; }
 
 case "${1:-}" in
   provision-and-bake)
-    note "upload current source to S3 (so the content-hash + cache key match the live arm)"
+    t0=$(date +%s)
+    sha="${WD_SRC_HASH:-}"
+    [ -n "$sha" ] || sha=$(bash "$HERE/aws-wine-diary-image.sh" hash) || { echo "box-image: could not compute the source content hash" >&2; exit 1; }
+    [ -n "$sha" ] || { echo "box-image: empty source content hash — refusing" >&2; exit 1; }
+    binkey="bin/wine-diary-api-$sha"
+
+    note "upload Library's release source to S3 (the build machine fetches it)"
     bash "$HERE/aws-wine-diary-upload-inputs.sh" || { echo "upload-inputs failed" >&2; exit 1; }
-    iid=$(aws ec2 describe-instances --filters Name=tag:Project,Values=wine-diary-test \
-      --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null)
-    [ -n "$iid" ] && [ "$iid" != None ] || { echo "no wine-diary-test box" >&2; exit 1; }
-    # the box is about to run: stop it on ANY exit of this script — the sole stop path (no DAG now).
-    # NEGATIVE PROOF: aws-wine-diary-image.bats "box-image STOPS the box when a step fails" stubs AWS,
-    # fails ec2 start-instances right after this trap arms, and asserts ec2:stop-instances IS logged —
-    # remove/no-op this trap and that test reds (no stop-instances). The suite is NOT AWS-callless.
-    trap 'stop_box' EXIT INT TERM
-    note "start box $iid"
-    aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || { echo "box start failed" >&2; exit 1; }
+
+    ami=$(aws ec2 describe-images --owners amazon \
+      --filters "Name=name,Values=al2023-ami-2023.*-arm64" "Name=state,Values=available" \
+      --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text 2>/dev/null)
+    [ -n "$ami" ] && [ "$ami" != None ] || { echo "box-image: no AL2023 arm64 image found" >&2; exit 1; }
+    subnet=$(aws ec2 describe-subnets --filters "Name=default-for-az,Values=true" \
+      --query 'Subnets[0].SubnetId' --output text 2>/dev/null)
+    [ -n "$subnet" ] && [ "$subnet" != None ] || { echo "box-image: no default subnet found" >&2; exit 1; }
+
+    note "launch a $TYPE build machine (terminated after the build)"
+    # tagged wine-diary-build, NOT wine-diary-test: share.sh and box-deploy find the serving box by its
+    # tag, so the build machine can never be mistaken for it.
+    iid=$(aws ec2 run-instances --image-id "$ami" --instance-type "$TYPE" --subnet-id "$subnet" \
+      --iam-instance-profile Name="$PROFILE_NAME" \
+      --instance-initiated-shutdown-behavior terminate \
+      --block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=40,VolumeType=gp3,DeleteOnTermination=true}' \
+      --tag-specifications 'ResourceType=instance,Tags=[{Key=Project,Value=wine-diary-build}]' \
+                           'ResourceType=volume,Tags=[{Key=Project,Value=wine-diary-build}]' \
+      --query 'Instances[0].InstanceId' --output text 2>/dev/null)
+    [ -n "$iid" ] && [ "$iid" != None ] || { echo "box-image: could not launch the build machine" >&2; exit 1; }
+    # the build machine is terminated on ANY exit of this script. NEGATIVE PROOF: aws-wine-diary-image.bats
+    # "box-image TERMINATES the build machine when a step fails".
+    trap 'aws ec2 terminate-instances --instance-ids "$iid" >/dev/null 2>&1 || echo "box-image: WARNING could not terminate $iid" >&2' EXIT INT TERM
+    note "build machine $iid; wait for it and its SSM agent"
     aws ec2 wait instance-running --instance-ids "$iid" 2>/dev/null || true
-    note "wait for the SSM agent to come Online"
     online=""
     for _ in $(seq 1 60); do
       [ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$iid" --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null)" = Online ] && { online=1; break; }
       sleep 5
     done
-    [ -n "$online" ] || { echo "SSM agent never came Online on $iid" >&2; exit 1; }
-    # BAKE mode: box-deploy compiles the diary and caches the binary to S3 (content-hash key). This is
-    # the one-time ~40-min build; every later start installs the cached binary and never compiles.
-    note "build (BAKE mode): box-deploy compiles + caches the binary to S3 under the content-hash key"
-    WD_SRC_KEY="${WD_SRC_KEY:-src/wine-diary-src.tgz}" WD_BOX_MODE=bake \
-      bash "$HERE/aws-wine-diary-box-deploy.sh" "$iid" || { echo "box-deploy (build) failed" >&2; exit 1; }
-    note "build-cache OK — the S3 binary for this source now exists; the box will be stopped on exit"
+    [ -n "$online" ] || { echo "box-image: SSM agent never came Online on $iid" >&2; exit 1; }
+
+    # shellcheck source=lib/aws-wine-diary-ssm.sh
+    source "$HERE/lib/aws-wine-diary-ssm.sh"
+    ssm_run "build watchdog (shut down after ${WATCHDOG_MIN} min)" "sudo shutdown -h +${WATCHDOG_MIN} >/dev/null 2>&1; echo armed" || exit 1
+    ssm_run "ensure build toolchain" 'command -v cargo >/dev/null || (sudo dnf -y install gcc gcc-c++ clang cmake make >/dev/null 2>&1; curl -sSf https://sh.rustup.rs | sh -s -- -y >/dev/null 2>&1); ~/.cargo/bin/cargo --version' || exit 1
+    ssm_run "fetch source" "set -e; aws s3 cp s3://$BUCKET/${WD_SRC_KEY:-src/wine-diary-src.tgz} /tmp/src.tgz --region $AWS_REGION; sudo mkdir -p /opt/wine-diary; sudo chown \$(id -u) /opt/wine-diary; tar xzf /tmp/src.tgz -C /opt/wine-diary; sed -i 's#\.\./\.\./\.\./chorus/platform/services/chorus-oidc#/opt/wine-diary/_vendor/chorus/platform/services/chorus-oidc#' /opt/wine-diary/api/Cargo.toml; ls /opt/wine-diary/api/Cargo.lock" || exit 1
+    # compiled dependencies, keyed by Cargo.lock: a hit skips rebuilding oxigraph/RocksDB. A miss is fine.
+    ssm_run "restore compiled dependencies" "cd /opt/wine-diary/api; k=cache/target-\$(sha256sum Cargo.lock | cut -c1-64).tgz; echo \$k > /tmp/depkey; if aws s3 cp s3://$BUCKET/\$k /tmp/target.tgz --region $AWS_REGION >/dev/null 2>&1; then tar xzf /tmp/target.tgz && echo deps-hit; else echo deps-miss; fi" || exit 1
+    ssm_run "cargo build --release" 'cd /opt/wine-diary/api && ~/.cargo/bin/cargo build --release -j"$(nproc)" 2>&1 | tail -8; test -f target/release/wine-diary-api' 480 || exit 1
+    # the S3 binary IS the artifact: a failed write means nothing was built, so FAIL LOUD.
+    ssm_run "cache binary to S3" "aws s3 cp /opt/wine-diary/api/target/release/wine-diary-api s3://$BUCKET/$binkey --region $AWS_REGION" \
+      || { echo "box-image: FAILED to cache the built binary to S3 — the artifact did not persist" >&2; exit 1; }
+    ssm_run "save compiled dependencies" "cd /opt/wine-diary/api; k=\$(cat /tmp/depkey); aws s3api head-object --bucket $BUCKET --key \$k >/dev/null 2>&1 && echo deps-kept || { tar czf /tmp/target.tgz target && aws s3 cp /tmp/target.tgz s3://$BUCKET/\$k --region $AWS_REGION >/dev/null && echo deps-saved; }" \
+      || note "WARNING: could not save compiled dependencies (the next build is slower, not wrong)"
+    note "built $binkey in $(( $(date +%s) - t0 )) s on $TYPE; the build machine is terminated on exit"
     ;;
   *)
     echo "usage: $(basename "$0") provision-and-bake"

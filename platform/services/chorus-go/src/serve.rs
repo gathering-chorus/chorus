@@ -30,6 +30,9 @@ fn ops_status(store: &Store) -> Value {
             _ => None,
         });
     let mut v = ops::ops_view(release.as_deref(), parity.as_ref(), box_up, now());
+    // #5149 AC2: the box's own release, recorded by its last good Start (fresher than the parity record)
+    let box_release = std::fs::read_to_string(store.dir.join("ops/wine-diary-aws-release.json")).ok();
+    ops::apply_box_release(&mut v, release.as_deref(), box_release.as_deref());
     // #5143 AC2: the cost, estimated from list price and box hours (read only while the box runs)
     let cost = if box_up == Some(true) {
         run(script("CHORUS_GO_OPS_SHARE", "aws-wine-diary-share.sh"), &["cost"])

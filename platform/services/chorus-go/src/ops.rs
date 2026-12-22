@@ -78,6 +78,25 @@ pub fn ops_view(library_release: Option<&str>, parity: Option<&Value>, box_up: O
     })
 }
 
+/// #5149 AC2 — what the box runs after its last good Start. `share.sh up` installs Library's release
+/// when the box runs another, then writes `<go store>/ops/wine-diary-aws-release.json`
+/// ({"commit": "<40 hex>", "at": <unix secs>}, 0600 in the 0700 go store). That is fresher than the
+/// parity record, so the AWS version shown is the box's own, and the page says "same as Library" or
+/// names the difference. A record that cannot be read leaves the view as it was, never guesses.
+pub fn apply_box_release(view: &mut Value, library_release: Option<&str>, box_release: Option<&str>) {
+    let Some(rec) = box_release.and_then(|t| serde_json::from_str::<Value>(t).ok()) else { return };
+    let Some(aws) = rec.get("commit").and_then(Value::as_str).filter(|c| is_commit(c)).map(str::to_string) else { return };
+    view["aws"]["version"] = json!(aws);
+    view["aws"]["installed_at"] = json!(rec.get("at").and_then(Value::as_u64).unwrap_or(0));
+    let lib = release_commit(library_release);
+    view["aws"]["same_as_library"] = json!(lib.as_deref() == Some(aws.as_str()));
+    if let Some(l) = lib.filter(|l| *l != aws) {
+        let msg = format!("version: AWS runs {}, Library runs {}: the next Start installs Library's", &aws[..12], &l[..12]);
+        if let Some(f) = view["flags"].as_array_mut() { f.push(json!(msg)); }
+        view["ok"] = json!(false);
+    }
+}
+
 /// #5143 — a box start or stop that is still running after this long is reported as stuck, and no
 /// longer holds the one-at-a-time lock (bringing the box up takes minutes, never half an hour).
 pub const OP_STUCK_SECS: u64 = 30 * 60;

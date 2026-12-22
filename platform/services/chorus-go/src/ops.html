@@ -61,7 +61,7 @@ async function load() {
   $("flags").replaceChildren(); $("rows").replaceChildren();
   for (const f of v.flags || []) { const li = document.createElement("li"); li.textContent = f; li.className = "bad"; $("flags").append(li); }
   $("lv").textContent = (v.library.version || "unreadable").slice(0, 12);
-  $("av").textContent = (v.aws.version || "unknown").slice(0, 12);
+  $("av").textContent = (v.aws.version || "unknown").slice(0, 12) + (v.aws.same_as_library ? " (same as Library)" : "");
   $("box").textContent = v.aws.box;
   $("cost").textContent = (v.aws.cost && v.aws.cost.text) || "unknown";
   const c = v.checks;

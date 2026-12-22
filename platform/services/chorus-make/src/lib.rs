@@ -252,10 +252,13 @@ pub const RUN_FINISHED: &str = concat!("  exit:\n    command: '", run_finished!(
 /// #4752 — a cicd or land red goes back to the card's pair first (`pair routed`
 /// exits 1 when the card has none, and the builder's nudge or route runs).
 pub const PAIR_ROUTED: &str = "${CHORUS_HOME}/platform/scripts/pair routed ${CARD} ${DAG_NAME} ${DAG_RUN_ID} || ";
-/// What every werk-style land does when it succeeds: the pair ends, then athena-land.
+/// What every werk-style land does when it succeeds: the pair ends, then athena-land, then
+/// #5149 the AWS image trigger (wine-diary-image-land: enqueues the build when S3 has no binary
+/// for the source Library now runs, result=none when it has). The `if` keeps the handler red when athena-land fails while
+/// still starting the image, with no shell variable for dagu to expand.
 /// #4752 — the land succeeded only after borg-prove recorded it proven in prod:
 /// the card's pair ends there (Jeff 10-30: "pair ends when card is in prod").
-pub const LAND_THEN_MODEL: &str = "${CHORUS_HOME}/platform/scripts/pair proven ${CARD}; ${CHORUS_HOME}/platform/scripts/athena-land ${CARD} ${ROLE}";
+pub const LAND_THEN_MODEL: &str = "${CHORUS_HOME}/platform/scripts/pair proven ${CARD}; if ${CHORUS_HOME}/platform/scripts/athena-land ${CARD} ${ROLE}; then ${CHORUS_HOME}/platform/scripts/wine-diary-image-land ${CARD} ${ROLE}; else ${CHORUS_HOME}/platform/scripts/wine-diary-image-land ${CARD} ${ROLE}; false; fi";
 /// #4821 — a land's exit wakes the owner, then crawls, pass or fail. The crawl
 /// sat in the success handler, so every land that merged and then stopped
 /// unproven at borg-verify-in-prod skipped it (#4772, #4805 on 10-31; #4925 three
