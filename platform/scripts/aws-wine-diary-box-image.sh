@@ -46,7 +46,9 @@ case "${1:-}" in
     note "launch a $TYPE build machine (terminated after the build)"
     # the watchdog is armed at boot by user-data, before any SSM step, so a Mac that dies right after the
     # launch still leaves a machine that shuts itself down (shutdown = terminate) within WATCHDOG_MIN.
-    ud=$(printf '#!/bin/bash\nshutdown -h +%s\n' "$WATCHDOG_MIN" | base64 | tr -d '\n')
+    # #5153 AC4: plain text. The AWS CLI base64-encodes --user-data itself; encoding it here as well
+    # handed cloud-init a base64 string instead of a script, so the watchdog never armed.
+    ud=$(printf '#!/bin/bash\nshutdown -h +%s\n' "$WATCHDOG_MIN")
     rierr=$(mktemp)
     # tagged wine-diary-build, NOT wine-diary-test: share.sh and box-deploy find the serving box by its
     # tag, so the build machine can never be mistaken for it.

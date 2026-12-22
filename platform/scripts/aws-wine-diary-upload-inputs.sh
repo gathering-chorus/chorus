@@ -43,9 +43,18 @@ tar xf "$page_tar" -C "$stage/web/dist" || fail "unpack Library's page $page_tar
 printf '%s\n' "$REL" > "$stage/RELEASE"   # the box keeps it: /opt/wine-diary/RELEASE, read by the ops page
 # Vendor chorus-oidc AND the chorus api/src/sparql it include_str!s, at the SAME relative layout the
 # source expects (chorus-oidc/src -> ../../../api/src/sparql), so the box build resolves the include.
-mkdir -p "$stage/_vendor/chorus/platform/services/chorus-oidc" "$stage/_vendor/chorus/platform/api/src/sparql"
-tar cf - -C "$OIDC" --exclude .git --exclude target . | tar xf - -C "$stage/_vendor/chorus/platform/services/chorus-oidc" || fail "stage chorus-oidc"
-tar cf - -C "$SPARQL" . | tar xf - -C "$stage/_vendor/chorus/platform/api/src/sparql" || fail "stage chorus sparql"
+# #5153 AC4: committed, tracked files at chorus HEAD only (git archive), the same trees the image key
+# hashes; an untracked file in the working folder is never built into the box.
+mkdir -p "$stage/_vendor/chorus"
+git -C "$CHORUS_SRC" archive --format=tar HEAD platform/services/chorus-oidc platform/api/src/sparql \
+  | tar xf - -C "$stage/_vendor/chorus" || fail "stage chorus-oidc and its sparql from chorus HEAD"
+# #5153 AC3 (Jeff 12-22 09:41 "still have css interactions in sign-in"): the sign-in gate Library runs in
+# front of its sign-in server (the Wine Diary's own sign-in and consent pages), committed at
+# shared-security HEAD, so the box shows the same pages. Node built-ins only: no install step.
+SECURITY_SRC="${WD_SECURITY_DIR:-/Users/jeffbridwell/CascadeProjects/shared-security}"
+mkdir -p "$stage/_vendor/shared-security"
+git -C "$SECURITY_SRC" archive --format=tar HEAD bin/gate.js pages \
+  | tar xf - -C "$stage/_vendor/shared-security" || fail "stage the sign-in gate from shared-security HEAD"
 tar czf "$tmp/src.tgz" -C "$stage" . || fail "tar source"
 aws s3 cp "$tmp/src.tgz" "s3://$BUCKET/src/wine-diary-src.tgz" --region "$AWS_REGION" || fail "upload source"
 

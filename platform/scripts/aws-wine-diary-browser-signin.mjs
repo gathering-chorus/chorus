@@ -19,7 +19,19 @@ export function signedInVerdict(f) {
   // #5151 (Jeff 12-21 12:15 and 18:04): the banner must clear, and the person's name must save and read back
   if (f.msgText === 'Signing you in…') why.push('stuck on "Signing you in…"');
   if (!f.nameSaved) why.push(f.nameTried ? 'the name did not save and read back' : 'no way to save a name was offered');
+  // #5153 AC1 (#5149 run 2 read "Wine Diary ⋯" with 0 bottles while the API had 9): a list that never
+  // drew within the wait is its own red, named as a timeout, never read as an empty diary
+  if (f.bottlesAppeared === false) why.push(`the bottles did not appear within ${f.readyWaitSecs || '?'} s (timed out waiting; the page was still loading or blank)`);
   return { ok: why.length === 0, why };
+}
+
+/** #5153 AC1 — wait until the diary has drawn at least one bottle, up to `ms`. Resolves
+ *  { appeared, secs }; never throws and never returns early: a timeout is reported, not swallowed,
+ *  so the facts are read only after the list is on screen or the wait has run out. */
+export async function waitForBottles(page, ms = 60000) {
+  const t0 = Date.now();
+  const appeared = await page.locator('[data-bottle], .bottle').first().waitFor({ state: 'visible', timeout: ms }).then(() => true, () => false);
+  return { appeared, secs: Math.round((Date.now() - t0) / 1000), limitSecs: Math.round(ms / 1000) };
 }
 
 /** PURE (run 22, 12-19): signed in only with no password box, no sign-in title, and no Sign in or
@@ -75,9 +87,11 @@ async function main() {
       if (!left) diag.login = (await page.locator('#error, .error, [role=alert]').allTextContents().catch(() => [])).join(' ').trim().slice(0, 200) || 'stayed on the login form, no error shown';
       const consent = page.locator('button:has-text("Authorize"), button:has-text("Yes")');
       if (await consent.first().waitFor({ timeout: 10000 }).then(() => true, () => false)) await consent.first().click();
-      await page.locator('[data-bottle], .bottle').first().waitFor({ timeout: 20000 }).catch(() => {});
     }
-    await page.waitForTimeout(3000);
+    // #5153 AC1: signed in or not by the form above, the facts are read only once the list has drawn,
+    // or the wait has run out and says so (the old 20 s wait swallowed its timeout and read an empty list)
+    const ready = await waitForBottles(page, Number(process.env.WD_READY_WAIT_MS) || 60000);
+    if (!ready.appeared) diag.ready = `no bottle drawn after ${ready.limitSecs} s`;
     // #5123 run 28 (measured: all 12 thumbnails 200 in ~0.7 s, all JPEG; the browser still saw 5 of 9
     // blank): the page asks for a row's thumbnail only as it scrolls near the screen (wine-diary
     // main.ts nearScreen, #5111 AC15). Scroll through the list like a person, then read the facts.
@@ -133,6 +147,7 @@ async function main() {
       if (!facts.nameSaved) diag.name = JSON.stringify({ ...back, seen }).slice(0, 200);
     } catch (e) { facts.nameSaved = false; diag.name = `the name steps failed: ${String(e).slice(0, 160)}`; }
     facts.signedIn = signedInFromPage(facts);
+    facts.bottlesAppeared = ready.appeared; facts.readyWaitSecs = ready.limitSecs;
     delete facts.controls;
     const v = signedInVerdict(facts);
     const out = JSON.stringify({ ...v, facts: { ...facts, url: facts.url.split('?')[0] }, diag });
