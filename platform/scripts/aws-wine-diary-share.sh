@@ -61,8 +61,14 @@ ssm_checked(){ local iid="$1" desc="$2" script="$3" b64 cid st err
     echo "share: FAILED to dispatch ($desc):"; sed 's/^/  aws: /' "$err" 2>/dev/null; rm -f "$err"; exit 1
   fi
   rm -f "$err"
-  aws ssm wait command-executed --command-id "$cid" --instance-id "$iid" 2>/dev/null || true
-  st=$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query Status --output text 2>/dev/null)
+  # #5154 review: `aws ssm wait` gives up after ~100 s and read a longer step as failed while it still
+  # ran; poll to a final status instead (up to WD_SSM_POLLS x 5 s, default 10 minutes)
+  local i=0; st=Pending
+  while [ "$i" -lt "${WD_SSM_POLLS:-120}" ]; do
+    st=$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query Status --output text 2>/dev/null)
+    case "$st" in Success|Failed|Cancelled|TimedOut) break ;; esac
+    sleep 5; i=$((i+1))
+  done
   [ "$st" = Success ] || { echo "share: FAILED ($desc) status=$st"; \
     aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardErrorContent --output text 2>/dev/null | sed 's/^/  box: /'; exit 1; }
 }
@@ -140,12 +146,19 @@ case "${1:-}" in
     [ -n "$dtrig" ] || { echo "share: no Library backup in $WD_BACKUP_DIR, so the box cannot be given Library's data"; exit 1; }
     dts="$(basename "$dtrig" .trig | sed 's/^wine-diary_//')"
     dbytes="$WD_BACKUP_DIR/wine-diary-bytes_${dts}.tar.gz"
+    [ -s "$dbytes" ] || { echo "share: Library's backup $dts has no photos archive beside it"; exit 1; }
+    # a pair still being written by the nightly is not taken: both files unchanged for 2 minutes
+    for f in "$dtrig" "$dbytes"; do
+      [ $(( $(date +%s) - $(stat -f %m "$f") )) -ge 120 ] || { echo "share: Library's backup $dts is still being written; start again in two minutes"; exit 1; }
+    done
     libcount="$(bash "$HERE/aws-wine-diary-data-count.sh" count "$dtrig" "$dbytes")" \
       || { echo "share: Library's backup of $dts could not be counted"; exit 1; }
     note "Library's backup $dts: $libcount"
-    sent(){ [ "$(aws s3api head-object --bucket "$WD_BUCKET" --key "$1" --query Metadata.backup --output text 2>/dev/null)" = "$dts" ]; }
-    ( { sent "$WD_DUMP_KEY" || aws s3 cp "$dtrig" "s3://$WD_BUCKET/$WD_DUMP_KEY" --metadata "backup=$dts" --only-show-errors; } \
-      && { sent "$WD_PHOTOS_KEY" || aws s3 cp "$dbytes" "s3://$WD_BUCKET/$WD_PHOTOS_KEY" --metadata "backup=$dts" --only-show-errors; } ) >/dev/null 2>&1 &
+    # already in the bucket = tagged with this night AND the same size as the local file
+    sent(){ [ "$(aws s3api head-object --bucket "$WD_BUCKET" --key "$1" --query '[Metadata.backup,ContentLength]' --output text 2>/dev/null)" = "$dts	$(stat -f %z "$2")" ]; }
+    data_log=$(mktemp)
+    ( { sent "$WD_DUMP_KEY" "$dtrig" || aws s3 cp "$dtrig" "s3://$WD_BUCKET/$WD_DUMP_KEY" --metadata "backup=$dts" --only-show-errors; } \
+      && { sent "$WD_PHOTOS_KEY" "$dbytes" || aws s3 cp "$dbytes" "s3://$WD_BUCKET/$WD_PHOTOS_KEY" --metadata "backup=$dts" --only-show-errors; } ) >"$data_log" 2>&1 &
     data_pid=$!
     aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || { echo "box start failed"; exit 1; }
     # the box is now RUNNING: tear it down on ANY failure exit (a bare `exit 1` used to leave it up —
@@ -192,26 +205,32 @@ EOF
     # #5154 AC1: replace the box's diary data with Library's backup (never added on top: a bottle deleted
     # on Library must leave the box too), then count the box's own store and photos and FAIL the Start
     # when they differ from Library's. The diary is stopped meanwhile: its embedded store is single-writer.
-    wait "$data_pid" || { echo "share: Library's backup could not be sent to the box's bucket"; exit 1; }
+    wait "$data_pid" || { echo "share: Library's backup could not be sent to the box's bucket: $(head -c 300 "$data_log")"; rm -f "$data_log"; exit 1; }
+    rm -f "$data_log"
     countb64=$(base64 < "$HERE/aws-wine-diary-data-count.sh" | tr -d '\n')
+    [ -n "$countb64" ] || { echo "share: the data count script could not be read"; exit 1; }
     ssm_checked "$iid" "load Library's backup $dts and measure it equal (#5154)" "$(cat <<EOF
 set -e
 D=/opt/wine-diary/data; api=/opt/wine-diary/wine-diary-api
 echo ${countb64} | base64 -d > /opt/wine-diary/data-count.sh
 test -f /opt/wine-diary/aws-probe-grant.trig || { echo "the box has no aws-probe grant to reload" >&2; exit 1; }
-t=\$(mktemp -d); trap 'rm -rf "\$t"; systemctl start wine-diary-api' EXIT
-systemctl stop wine-diary-api
+# #5154 review: build the new copy BESIDE the live one and swap only when it is measured equal; a load
+# or count that fails leaves the box serving its old data, never an empty or half-loaded diary
+t=\$(mktemp -d); trap 'rm -rf "\$t" "\$D/store.new" "\$D/bytes.new"; systemctl start wine-diary-api' EXIT
 aws s3 cp s3://${WD_BUCKET}/${WD_DUMP_KEY} "\$t/dump.trig" --region ${AWS_REGION} --only-show-errors
 aws s3 cp s3://${WD_BUCKET}/${WD_PHOTOS_KEY} "\$t/photos.tgz" --region ${AWS_REGION} --only-show-errors
-rm -rf "\$D/store" "\$D/bytes"; mkdir -p "\$D/store" "\$D/bytes"
-# The Library archive is made on a Mac: its extra file details (xattr headers) mean nothing here, and
-# one warning per photo filled the whole error report and hid the real failure (#5154 run 1)
-tar --warning=no-unknown-keyword --exclude='._*' -xzf "\$t/photos.tgz" -C "\$D/bytes" || { echo "the photos archive did not unpack" >&2; exit 1; }
-WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store" "\$api" load "\$t/dump.trig" >/dev/null || { echo "the diary could not load the Library dump" >&2; exit 1; }
-WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store" "\$api" load /opt/wine-diary/aws-probe-grant.trig >/dev/null || { echo "the diary could not reload the aws-probe grant" >&2; exit 1; }
-WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store" "\$api" dump "\$t/after.trig" >/dev/null || { echo "the diary could not dump the loaded store to count it" >&2; exit 1; }
-box=\$(bash /opt/wine-diary/data-count.sh count "\$t/after.trig" "\$D/bytes")
+rm -rf "\$D/store.new" "\$D/bytes.new"; mkdir -p "\$D/store.new" "\$D/bytes.new"
+# The Library archive is made on a Mac: its extra file details (xattr headers, hidden copies) mean
+# nothing here, and one warning per photo filled the whole error report (#5154 runs 1 and 2)
+tar --warning=no-unknown-keyword --exclude='._*' -xzf "\$t/photos.tgz" -C "\$D/bytes.new" || { echo "the photos archive did not unpack" >&2; exit 1; }
+WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store.new" "\$api" load "\$t/dump.trig" >/dev/null || { echo "the diary could not load the Library dump" >&2; exit 1; }
+WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store.new" "\$api" load /opt/wine-diary/aws-probe-grant.trig >/dev/null || { echo "the diary could not reload the aws-probe grant" >&2; exit 1; }
+WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store.new" "\$api" dump "\$t/after.trig" >/dev/null || { echo "the diary could not dump the loaded store to count it" >&2; exit 1; }
+box=\$(bash /opt/wine-diary/data-count.sh count "\$t/after.trig" "\$D/bytes.new")
 bash /opt/wine-diary/data-count.sh compare '${libcount}' "\$box" >&2
+# measured equal: swap (the diary pauses only for the swap; its store is single-writer)
+systemctl stop wine-diary-api
+rm -rf "\$D/store" "\$D/bytes"; mv "\$D/store.new" "\$D/store"; mv "\$D/bytes.new" "\$D/bytes"
 EOF
 )"
     note "the box holds Library's backup $dts, measured equal ($libcount)"

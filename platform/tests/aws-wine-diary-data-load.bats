@@ -106,3 +106,22 @@ mutant() { sed "$1" "$SHARE" > "$BATS_TEST_TMPDIR/m.sh"; ! cmp -s "$SHARE" "$BAT
   run check "$BATS_TEST_TMPDIR/m.sh"
   [ "$status" -ne 0 ] && [[ "$output" == *"never compares"* ]] || { echo "$output"; return 1; }
 }
+
+@test "#5154 AC1 NEGATIVE PROOF: an empty Library count is never equal, even to an empty box" {
+  run bash "$COUNT" compare "bottles=0 labelphotos=0 files=0" "bottles=0 labelphotos=0 files=0"
+  [ "$status" -eq 1 ] && [[ "$output" == *"no bottles"* ]] || { echo "$output"; return 1; }
+}
+
+@test "#5154 AC1: an archive with no photo files counts 0, not 'unreadable'" {
+  mkdir -p "$BATS_TEST_TMPDIR/e/photos"; tar czf "$BATS_TEST_TMPDIR/e.tgz" -C "$BATS_TEST_TMPDIR/e" .
+  printf '<urn:g> { <%sb1> a <%sBottle> . }\n' "$NS" "$NS" > "$BATS_TEST_TMPDIR/e.trig"
+  run bash "$COUNT" count "$BATS_TEST_TMPDIR/e.trig" "$BATS_TEST_TMPDIR/e.tgz"
+  [ "$status" -eq 0 ] && [ "$output" = "bottles=1 labelphotos=0 files=0" ] || { echo "$output"; return 1; }
+}
+
+@test "#5154 AC1: the box builds the new copy beside the live one and swaps only after the counts compare equal" {
+  body=$(awk '/measure it equal \(#5154\)/,/^EOF$/' "$SHARE")
+  c=$(grep -n "data-count.sh compare" <<<"$body" | cut -d: -f1); m=$(grep -n 'mv "\\$D/store.new"' <<<"$body" | cut -d: -f1)
+  [ -n "$c" ] && [ -n "$m" ] && [ "$c" -lt "$m" ] || { echo "the swap is not after the compare (compare $c, swap $m)"; return 1; }
+  grep -q 'STORE_PATH="\\$D/store.new"' <<<"$body" || { echo "the load is not into the side copy"; return 1; }
+}

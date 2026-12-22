@@ -19,7 +19,8 @@ count() {
     # Linux tar unpacks them as files (#5154 run 2: 369 on Library, 725 on the box). Never photos.
     f=$(find "$photos" -type f ! -name '._*' | wc -l | tr -d ' ')
   elif [ -s "$photos" ]; then
-    f=$(tar -tzf "$photos" | grep -v '/$' | grep -vc '\(^\|/\)\._') || { echo "data-count: $photos is not a readable archive" >&2; return 1; }
+    # (awk, not grep -c: grep -c exits 1 on a count of 0, which read as an unreadable archive)
+    f=$(tar -tzf "$photos" | awk '!/\/$/ && !/(^|\/)\._/ {n++} END {print n+0}') || { echo "data-count: $photos is not a readable archive" >&2; return 1; }
   else
     echo "data-count: no photos at $photos" >&2; return 1
   fi
@@ -29,6 +30,8 @@ count() {
 compare() {
   local lib="$1" box="$2"
   [ -n "$lib" ] && [ -n "$box" ] || { echo "data-count: a side was not counted (library '$lib', box '$box')"; return 1; }
+  # an empty Library side is never "equal": a dump the count cannot read would match an empty box
+  case "$lib" in bottles=0\ *) echo "Library's count found no bottles ($lib): its dump was not read, nothing is proven"; return 1 ;; esac
   [ "$lib" = "$box" ] && return 0
   echo "the AWS copy does not hold Library's data: Library $lib, AWS $box"
   return 1
