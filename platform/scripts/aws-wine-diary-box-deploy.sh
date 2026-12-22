@@ -80,6 +80,8 @@ ssm_run "load TriG into the embedded store" "WINE_DIARY_STORE_KIND=embedded WINE
 # grant aws-probe Read on Jeff's bottles — loaded NOW, BEFORE the diary service starts, because the
 # embedded oxigraph store is single-writer: a load after the service holds its LOCK fails (run 15).
 # aws-probe is box-only (not in people.trig), so load_at_start never overwrites it (BQ 16:48).
+# #5151: diary-test is a COPIED Library sign-in (the live browser check signs in as it, through the
+# copy), but not a diary member on Library; the box makes it one here, box-only, like aws-probe.
 # #5147: its webId is the HOME shape: the box maps every WebID its own sign-in server issues to
 # Library's issuer (CHORUS_WEBID_ALIAS), aws-probe's included.
 ssm_run "load aws-probe Principal (:security) + Read grant (:access)" 'set -e
@@ -93,9 +95,17 @@ cat > /opt/wine-diary/aws-probe-grant.trig <<TRIG
     wd:webId "https://wine-diary-id.chorusconsulting.ai/aws-probe/profile/card#me"^^xsd:anyURI ;
     wd:holdsRole wd:role-member .
 }
+<urn:wine-diary:domains:security> {
+  wd:principal-diary-test a wd:Principal ; rdfs:label "Diary Test" ;
+    wd:webId "https://wine-diary-id.chorusconsulting.ai/diary-test/profile/card#me"^^xsd:anyURI ;
+    wd:holdsRole wd:role-member .
+}
 <urn:wine-diary:domains:access> {
   wd:permission-aws-probe-reads a wd:Permission ;
     wd:agent wd:principal-aws-probe ; wd:accessTo wd:principal-jeff ;
+    wd:mode acl:Read ; wd:ownedBy wd:principal-jeff .
+  wd:permission-diary-test-reads a wd:Permission ;
+    wd:agent wd:principal-diary-test ; wd:accessTo wd:principal-jeff ;
     wd:mode acl:Read ; wd:ownedBy wd:principal-jeff .
 }
 TRIG

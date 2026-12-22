@@ -5,7 +5,7 @@
 //   main()                  LIVE (the live arm, as jeffbridwell): drives headless Chromium through the
 //                           sign-in at <base>, collects the facts, prints the verdict. The password is
 //                           read from WD_MEMBER_PW (fetched from the box at run time), never printed.
-// The facts the page gives: { url, signedIn, bottleCount, imagesTotal, imagesLoaded, errorText }.
+// The facts the page gives: { url, signedIn, bottleCount, imagesTotal, imagesLoaded, errorText, msgText, nameTried, nameSaved }.
 
 /** The verdict: green only when signed in, at least one bottle, and every label photo loaded. */
 export function signedInVerdict(f) {
@@ -16,6 +16,9 @@ export function signedInVerdict(f) {
   if (!(f.bottleCount > 0)) why.push('no bottles on the page (a blank page)');
   if (!(f.imagesTotal > 0)) why.push('no label photo on the page');
   else if (f.imagesLoaded !== f.imagesTotal) why.push(`${f.imagesTotal - f.imagesLoaded} of ${f.imagesTotal} label photos did not load`);
+  // #5151 (Jeff 12-21 12:15 and 18:04): the banner must clear, and the person's name must save and read back
+  if (f.msgText === 'Signing you in…') why.push('stuck on "Signing you in…"');
+  if (!f.nameSaved) why.push(f.nameTried ? 'the name did not save and read back' : 'no way to save a name was offered');
   return { ok: why.length === 0, why };
 }
 
@@ -63,7 +66,7 @@ async function main() {
     const form = await page.locator('input[type=password]').first().waitFor({ timeout: 20000 }).then(() => true, () => false);
     if (!form) diag.login = 'no login form appeared within 20 s';
     if (form) {
-      await page.fill('input[name=email], input[type=email]', `${member}@wine-diary.test`).catch(() => {});
+      await page.fill('input[name=email], input[type=email]', process.env.WD_MEMBER_EMAIL || `${member}@wine-diary.test`).catch(() => {});
       await page.fill('input[type=password]', pw);
       // run 23 (12-19): the login form posts by script and moves on later, so "network idle" came before
       // the move and the check read the login page. Wait for the page to leave the form (or say why not).
@@ -101,6 +104,34 @@ async function main() {
         pageText: (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300),
       };
     });
+    // #5151: what a person sees in the message line, then save a name the way a person does and read it back
+    facts.msgText = await page.locator('#msg').textContent().then((t) => (t || '').trim(), () => '');
+    facts.nameTried = false; facts.nameSaved = false;
+    const nameForm = page.locator('#name-form');
+    if (await nameForm.count()) try {
+      const name = `Probe ${Date.now() % 100000}`;
+      facts.nameTried = true;
+      await nameForm.locator('input[name=label]').fill(name);
+      await nameForm.locator('button[type=submit]').click();
+      await page.waitForTimeout(3000);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(5000);
+      // read it back from the diary itself, with the page's own sign-in, through the same call the page
+      // makes for "who am I" (/members → me.label). Run 3 (12-21): the profile label read empty after a reload.
+      const back = await page.evaluate(async (base) => {
+        const tok = sessionStorage.getItem('wd.token');
+        if (!tok) return { err: 'no sign-in kept after the reload' };
+        const r = await fetch(new URL('wine-diary-access/members', base), { headers: { Authorization: 'Bearer ' + tok } });
+        const d = await r.json().catch(() => ({}));
+        return { status: r.status, label: (d.me || {}).label || '' };
+      }, base).catch((e) => ({ err: String(e).slice(0, 120) }));
+      // and what a person SEES (Silas 19:39): tap the profile, read the sheet's heading
+      await page.locator('#profile').click().catch(() => {});
+      const seen = await page.locator('#profile-name').textContent({ timeout: 10000 }).then((t) => (t || '').trim(), () => '');
+      facts.nameSeen = seen;
+      facts.nameSaved = back.label === name && seen === name;
+      if (!facts.nameSaved) diag.name = JSON.stringify({ ...back, seen }).slice(0, 200);
+    } catch (e) { facts.nameSaved = false; diag.name = `the name steps failed: ${String(e).slice(0, 160)}`; }
     facts.signedIn = signedInFromPage(facts);
     delete facts.controls;
     const v = signedInVerdict(facts);

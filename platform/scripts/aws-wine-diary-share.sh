@@ -166,6 +166,7 @@ trap 'rm -f "\$acc"; systemctl start wine-diary-css' EXIT
 systemctl stop wine-diary-css
 aws s3 cp s3://${WD_BUCKET}/${WD_ACCOUNTS_KEY} "\$acc" --region ${AWS_REGION} --only-show-errors
 bash /opt/wine-diary/accounts.sh load "\$acc" /opt/wine-diary/css/data '${WD_HOME_ISSUER}' '${WD_PUBLIC_ISSUER}'
+bash /opt/wine-diary/accounts.sh boxpw /opt/wine-diary/css/data diary-test /opt/wine-diary/css/diary-test.pw || echo "no box-only test sign-in (the live check needs diary-test); the start goes on"
 EOF
 )"
     # (3b) the SHIM on :13611 → CSS :13612, injecting the PUBLIC X-Forwarded-Host/Proto. This is the
