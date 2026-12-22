@@ -222,7 +222,7 @@ Description=wine-diary-css
 After=network-online.target
 [Service]
 ExecStartPre=-/bin/rm -f /opt/wine-diary/css/css.sock
-ExecStart=/usr/bin/env community-solid-server -c @css:config/file.json -f /opt/wine-diary/css/data --socket /opt/wine-diary/css/css.sock -b ${WD_PUBLIC_ISSUER} --seedConfig /opt/wine-diary/css/seed-678a.json
+ExecStart=/usr/bin/env community-solid-server -c ${WD_CSS_CONFIG:-@css:config/file.json} -f /opt/wine-diary/css/data --socket /opt/wine-diary/css/css.sock -b ${WD_PUBLIC_ISSUER} --seedConfig /opt/wine-diary/css/seed-678a.json
 Restart=on-failure
 WorkingDirectory=/opt/wine-diary
 [Install]
@@ -251,7 +251,7 @@ set -e
 t=\$(mktemp -d); trap 'rm -rf "\$t"' EXIT
 aws s3 cp s3://${WD_BUCKET}/src/wine-diary-src.tgz "\$t/src.tgz" --region ${AWS_REGION} --only-show-errors
 mkdir "\$t/s"; tar xzf "\$t/src.tgz" -C "\$t/s" ./_vendor/shared-security
-test -f "\$t/s/_vendor/shared-security/bin/gate.js" && test -f "\$t/s/_vendor/shared-security/pages/login.html"
+for f in bin/gate.js pages/login.html; do test -f "\$t/s/_vendor/shared-security/\$f" || { echo "the uploaded source has no sign-in gate \$f"; exit 1; }; done
 rm -rf /opt/wine-diary/gate; mkdir -p /opt/wine-diary/gate; cp -R "\$t/s/_vendor/shared-security/." /opt/wine-diary/gate/
 cat > /etc/systemd/system/wine-diary-gate.service <<UNIT
 [Unit]

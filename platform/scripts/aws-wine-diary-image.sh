@@ -55,14 +55,14 @@ src_hash() {
   # hashed whatever lay there: the 03:22 coverage run left an untracked llvm-cov-summary.json in
   # chorus-oidc, the key moved, and the next Start refused for a build no one needed (12-22 07:21).
   local oidc_tree sparql_tree
-  oidc_tree="$(git -C "$CHORUS_SRC" rev-parse "HEAD:platform/services/chorus-oidc" 2>/dev/null)" \
-    && sparql_tree="$(git -C "$CHORUS_SRC" rev-parse "HEAD:platform/api/src/sparql" 2>/dev/null)" \
+  oidc_tree="$(git -C "$CHORUS_SRC" rev-parse "HEAD:platform/services/chorus-oidc")" \
+    && sparql_tree="$(git -C "$CHORUS_SRC" rev-parse "HEAD:platform/api/src/sparql")" \
     || { echo "src_hash: chorus-oidc or its sparql is not committed at $CHORUS_SRC HEAD" >&2; return 1; }
   # #5153 AC3: the sign-in gate and its pages the box runs, from shared-security HEAD (upload-inputs
   # archives the same), so a gate change moves the key and the box gets the new gate on its next Start.
   local sec="${WD_SECURITY_DIR:-/Users/jeffbridwell/CascadeProjects/shared-security}" gate_blob pages_tree
-  gate_blob="$(git -C "$sec" rev-parse "HEAD:bin/gate.js" 2>/dev/null)" \
-    && pages_tree="$(git -C "$sec" rev-parse "HEAD:pages" 2>/dev/null)" \
+  gate_blob="$(git -C "$sec" rev-parse "HEAD:bin/gate.js")" \
+    && pages_tree="$(git -C "$sec" rev-parse "HEAD:pages")" \
     || { echo "src_hash: the sign-in gate is not committed at $sec HEAD" >&2; return 1; }
   printf 'wine-diary tree %s\nchorus-oidc tree %s\nsparql tree %s\ngate %s\ngate pages %s\n' \
     "$tree" "$oidc_tree" "$sparql_tree" "$gate_blob" "$pages_tree" | shasum -a 256 | awk '{print $1}'

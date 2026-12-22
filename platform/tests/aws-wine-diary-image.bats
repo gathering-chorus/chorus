@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # @test-type: unit
 # @domain: tests
+# @card: #5153
 # Covers: platform/scripts/aws-wine-diary-image.sh
 # Covers: platform/scripts/aws-wine-diary-box-image.sh
 # Covers: platform/scripts/aws-wine-diary-box-deploy.sh

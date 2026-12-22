@@ -30,8 +30,10 @@ export function signedInVerdict(f) {
  *  so the facts are read only after the list is on screen or the wait has run out. */
 export async function waitForBottles(page, ms = 60000) {
   const t0 = Date.now();
-  const appeared = await page.locator('[data-bottle], .bottle').first().waitFor({ state: 'visible', timeout: ms }).then(() => true, () => false);
-  return { appeared, secs: Math.round((Date.now() - t0) / 1000), limitSecs: Math.round(ms / 1000) };
+  let error = '';
+  const appeared = await page.locator('[data-bottle], .bottle').first().waitFor({ state: 'visible', timeout: ms })
+    .then(() => true, (e) => { if (!/Timeout/i.test(String(e))) error = String(e).slice(0, 160); return false; });
+  return { appeared, secs: Math.round((Date.now() - t0) / 1000), limitSecs: Math.round(ms / 1000), error };
 }
 
 /** PURE (run 22, 12-19): signed in only with no password box, no sign-in title, and no Sign in or
@@ -90,8 +92,10 @@ async function main() {
     }
     // #5153 AC1: signed in or not by the form above, the facts are read only once the list has drawn,
     // or the wait has run out and says so (the old 20 s wait swallowed its timeout and read an empty list)
-    const ready = await waitForBottles(page, Number(process.env.WD_READY_WAIT_MS) || 60000);
-    if (!ready.appeared) diag.ready = `no bottle drawn after ${ready.limitSecs} s`;
+    // a sign-in already known to have failed gets no 60 s wait: the facts below say why
+    const ready = diag.login ? { appeared: false, secs: 0, limitSecs: 0, error: 'sign-in failed' }
+      : await waitForBottles(page, Number(process.env.WD_READY_WAIT_MS) || 60000);
+    if (!ready.appeared) diag.ready = ready.error ? `the bottle wait stopped: ${ready.error}` : `no bottle drawn after ${ready.limitSecs} s`;
     // #5123 run 28 (measured: all 12 thumbnails 200 in ~0.7 s, all JPEG; the browser still saw 5 of 9
     // blank): the page asks for a row's thumbnail only as it scrolls near the screen (wine-diary
     // main.ts nearScreen, #5111 AC15). Scroll through the list like a person, then read the facts.
