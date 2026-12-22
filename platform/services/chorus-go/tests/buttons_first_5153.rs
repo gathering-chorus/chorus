@@ -1,5 +1,5 @@
 // @test-type: unit
-// @domain: werk
+// @domain: security
 // @card: #5153
 //! #5153 AC2 (Jeff 12-22 07:04 "i dont want to go thru 6 pages to access buttons they are at top";
 //! 07:21 "same ux issues as go page"): on /go each ask shows Go and Decline right under its title and
