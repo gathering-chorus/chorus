@@ -54,11 +54,20 @@ setup() {
   mkdir -p "$T/bin" "$T/up" "$T/chorus/platform/services/chorus-oidc" "$T/chorus/platform/api/src/sparql" "$T/bk"
   printf '#!/bin/sh\n[ "$1 $2" = "s3 cp" ] && cp "$3" "%s/$(basename "$4")"\nexit 0\n' "$T/up" > "$T/bin/aws"; chmod +x "$T/bin/aws"
   touch "$T/bk/wine-diary_1.trig" "$T/bk/wine-diary-bytes_1.tar.gz"
-  run env PATH="$T/bin:$PATH" WD_SRC_DIR="$REPO" WD_CHORUS_DIR="$T/chorus" WD_BACKUP_DIR="$T/bk" bash "$UP"
+  # #5153 AC4: chorus-oidc, its sparql and the sign-in gate are vendored from COMMITTED trees (git archive
+  # HEAD), so the fixtures are repos with a commit; an untracked file is never shipped
+  echo 'fn x(){}' > "$T/chorus/platform/services/chorus-oidc/lib.rs"; echo q > "$T/chorus/platform/api/src/sparql/q.rq"
+  git -C "$T/chorus" init -q && git -C "$T/chorus" add -A && git -C "$T/chorus" -c user.name=t -c user.email=t@t commit -qm c
+  echo stray > "$T/chorus/platform/services/chorus-oidc/llvm-cov-summary.json"
+  mkdir -p "$T/sec/bin" "$T/sec/pages"; echo '// gate' > "$T/sec/bin/gate.js"; echo '<p>login</p>' > "$T/sec/pages/login.html"
+  git -C "$T/sec" init -q && git -C "$T/sec" add -A && git -C "$T/sec" -c user.name=t -c user.email=t@t commit -qm g
+  run env PATH="$T/bin:$PATH" WD_SRC_DIR="$REPO" WD_CHORUS_DIR="$T/chorus" WD_SECURITY_DIR="$T/sec" WD_BACKUP_DIR="$T/bk" bash "$UP"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   mkdir "$T/x"; tar xzf "$T/up/wine-diary-src.tgz" -C "$T/x"
   [ "$(cat "$T/x/api.rs")" = "v1" ] || { echo "built from the wrong commit: $(cat "$T/x/api.rs")"; return 1; }
   [ ! -e "$T/x/scratch.rs" ] || { echo "the live checkout leaked into the box source"; return 1; }
   grep -q "Add a bottle" "$T/x/web/dist/index.html" || return 1
   grep -q "commit	$RUNNING" "$T/x/RELEASE" || return 1
+  [ -f "$T/x/_vendor/shared-security/bin/gate.js" ] || { echo "the sign-in gate was not shipped"; return 1; }
+  [ ! -e "$T/x/_vendor/chorus/platform/services/chorus-oidc/llvm-cov-summary.json" ] || { echo "an untracked chorus file was shipped to the box"; return 1; }
 }

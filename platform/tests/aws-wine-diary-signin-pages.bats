@@ -56,3 +56,21 @@ mutant() { sed "$1" "$SHARE" > "$BATS_TEST_TMPDIR/m.sh"; ! cmp -s "$SHARE" "$BAT
   run check "$BATS_TEST_TMPDIR/m.sh"
   [ "$status" -ne 0 ] && [[ "$output" == *"checks the page"* || "$output" == *"check the page"* ]] || { echo "$output"; return 1; }
 }
+
+# the tunnel's account block, read from cloudflare.tf as cloudflared applies it (a regex on the path)
+CF="${BATS_TEST_DIRNAME}/../terraform/wine-diary-cf/cloudflare.tf"
+acct_block() { grep -oE 'path +=  *"\^/wine-diary-aws/id/\\\\\.account/account/[^"]*"' "$1" | sed -E 's/^path +=  *"//; s/"$//; s/\\\\/\\/g'; }
+blocks() { local re; re="$(acct_block "$1")"; [ -n "$re" ] || { echo "no account block"; return 2; }; printf '%s\n' "$2" | grep -qE "$re"; }
+
+@test "#5153 AC3: the tunnel still refuses account creation but lets the gate finish a sign-in" {
+  blocks "$CF" "/wine-diary-aws/id/.account/account/" || { echo "account creation is no longer blocked at the tunnel"; return 1; }
+  ! blocks "$CF" "/wine-diary-aws/id/.account/account/ce8723a5-64a1-45dd-893b-5e23415f8513/webid/" \
+    || { echo "the tunnel 404s the signed-in account's own webid page (the gate's next step)"; return 1; }
+}
+
+@test "#5153 AC3 NEGATIVE PROOF: the old whole-prefix block (run 2's 404) fails the check" {
+  sed 's#account/account/?\$"#account/account/"#' "$CF" > "$BATS_TEST_TMPDIR/cf.tf"
+  ! cmp -s "$CF" "$BATS_TEST_TMPDIR/cf.tf" || { echo "mutant not made"; return 1; }
+  run blocks "$BATS_TEST_TMPDIR/cf.tf" "/wine-diary-aws/id/.account/account/ce8723a5-64a1-45dd-893b-5e23415f8513/webid/"
+  [ "$status" -eq 0 ] || { echo "the old block should have matched the webid page: $output"; return 1; }
+}
