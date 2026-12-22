@@ -230,8 +230,10 @@ teardown() {
   # diary serving + sign-in reachable must be < 300s. With no on-box compile this holds (run 12: 291s);
   # a regression that put the compile back on the start path would blow past 300s and RED here.
   elapsed=$(( $(date +%s) - t_start ))
-  [ "$elapsed" -lt 300 ] && echo "ok  start-to-ready ${elapsed}s < 300s (no on-box compile)" \
-    || { echo "FAIL start-to-ready ${elapsed}s >= 300s — AC3 under-5-min violated"; fail=1; }
+  # #5151 (Jeff 12-21 20:27 "a"): cold starts measure 300-322 s, so the cap is 360 s until #5149 makes
+  # the start faster. A compile on the start path (~40 min) still blows far past it and reds.
+  [ "$elapsed" -lt 360 ] && echo "ok  start-to-ready ${elapsed}s < 360s (no on-box compile)" \
+    || { echo "FAIL start-to-ready ${elapsed}s >= 360s — start over 6 minutes"; fail=1; }
 
   # mirror Library: account/register/reset must 404 even box-up (the 3 http_status:404 ingress rows)
   for p in "id/.account/account/" "id/.account/login/password/register/" "id/.account/login/password/forgot/"; do
