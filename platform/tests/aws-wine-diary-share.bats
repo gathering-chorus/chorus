@@ -312,6 +312,24 @@ teardown() {
     echo "FAIL Library's users on AWS:"; cat "$BATS_TEST_TMPDIR/users"; fail=1
   fi
 
+  # #5154 AC2 PHONE SPEED AT 2,000 BOTTLES (Jeff 12-22 15:30 "AWS mirrors Library": the 2,000 live on
+  # the box only). Speed-check bottles bring the box's diary to 2,000, then a real browser on the box
+  # signs in as diary-test and times 20 list loads and 20 bottle openings on a throttled phone profile
+  # against the budget in aws-wine-diary-perf.mjs. The next Start replaces them with Library's backup.
+  sb_b64=$(base64 < "$ROOT/platform/scripts/aws-wine-diary-speed-bottles.sh" | tr -d '\n')
+  pf_b64=$(base64 < "$ROOT/platform/scripts/aws-wine-diary-perf.mjs" | tr -d '\n')
+  if ssm_run "add speed-check bottles to 2,000 (on the box only)" "printf '%s' '$sb_b64' | base64 -d > /tmp/sb.sh && sudo bash /tmp/sb.sh add 2000" > "$BATS_TEST_TMPDIR/speed-add" 2>&1 \
+     && grep -q '^stored=2000 ' "$BATS_TEST_TMPDIR/speed-add"; then
+    echo "ok  the box holds 2,000 bottles for the speed check ($(grep '^stored=' "$BATS_TEST_TMPDIR/speed-add"))"
+    if ssm_run "phone speed at 2,000 bottles (on the box)" "printf '%s' '$pf_b64' | base64 -d > /opt/wine-diary/browser/perf.mjs && cd /opt/wine-diary/browser && WD_MEMBER_EMAIL=\$(sudo cat /opt/wine-diary/css/diary-test.email) WD_MEMBER_PW=\$(sudo cat /opt/wine-diary/css/diary-test.pw) PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright node perf.mjs $AWS" > "$BATS_TEST_TMPDIR/perf" 2>&1; then
+      echo "ok  fast on a phone at 2,000 bottles: $(tail -1 "$BATS_TEST_TMPDIR/perf" | cut -c1-240)"
+    else
+      echo "FAIL phone speed at 2,000 bottles:"; tail -5 "$BATS_TEST_TMPDIR/perf"; fail=1
+    fi
+  else
+    echo "FAIL could not bring the box to 2,000 bottles for the speed check:"; cat "$BATS_TEST_TMPDIR/speed-add"; fail=1
+  fi
+
   # (#5123 R3 live) the box STOPS ITSELF and survives: run the installed idle stop with the cap at 0 so
   # its real path fires now (a shutdown inside the box). The SSM call cannot report success from a box
   # going down, so its status is ignored; the EC2 state below is the proof.

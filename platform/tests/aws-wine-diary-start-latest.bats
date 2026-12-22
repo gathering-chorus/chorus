@@ -21,6 +21,10 @@ setup() {
   printf '#!/bin/sh\necho deadbeef01\n' > "$FAKE/aws-wine-diary-image.sh"
   printf '#!/bin/sh\n: > "$3"\n' > "$FAKE/aws-wine-diary-accounts.sh"
   printf '#!/bin/sh\n:\n' > "$FAKE/aws-wine-diary-idle-stop.sh"
+  # #5154: the Start counts Library's newest backup before the box starts (the count itself is
+  # aws-wine-diary-data-load.bats's); a backup pair stands in here
+  printf '#!/bin/sh\necho bottles=1 labelphotos=1 files=1\n' > "$FAKE/aws-wine-diary-data-count.sh"
+  mkdir -p "$FAKE/bk"; : > "$FAKE/bk/wine-diary_2026-12-22_04-00-59.trig"; : > "$FAKE/bk/wine-diary-bytes_2026-12-22_04-00-59.tar.gz"
   # aws stand-in: WD_T_BOX = the commit the box's RELEASE names (the only stdout read back);
   # WD_T_BUILT=1 means S3 has the binary for the key. Every call is logged by service and verb.
   cat > "$FAKE/aws" <<'EOF'
@@ -39,7 +43,7 @@ EOF
   chmod +x "$FAKE"/*
 }
 teardown() { rm -rf "$FAKE"; }
-up(){ run env -i HOME="$HOME" PATH=/usr/bin:/bin WD_T_FAKE="$FAKE" WD_GO_STORE="$GO" "$@" bash "$FAKE/share.sh" up; }
+up(){ run env -i HOME="$HOME" PATH=/usr/bin:/bin WD_T_FAKE="$FAKE" WD_GO_STORE="$GO" WD_BACKUP_DIR="$FAKE/bk" "$@" bash "$FAKE/share.sh" up; }
 
 @test "#5149 AC2: a box on another release gets Library's installed, and the page records it as the same" {
   up WD_T_BOX=oldbuild0001 WD_T_BUILT=1
@@ -54,7 +58,8 @@ up(){ run env -i HOME="$HOME" PATH=/usr/bin:/bin WD_T_FAKE="$FAKE" WD_GO_STORE="
   up WD_T_BOX=deadbeef01 WD_T_BUILT=0
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"box already runs Library's release ${WANT:0:12}"* ]] || { echo "$output"; return 1; }
-  ! grep -q '^s3api head-object' "$FAKE/calls" || { echo "checked for a build it did not need"; return 1; }
+  # #5154: the backup upload asks S3 whether last night's data is already there; only a BUILD lookup counts here
+  ! grep -q '^s3api head-object.*bin/wine-diary-api' "$FAKE/calls" || { echo "checked for a build it did not need"; return 1; }
 }
 
 @test "#5149 AC2 NEGATIVE PROOF: no build for Library's release fails the Start and stops the box, never the old copy" {

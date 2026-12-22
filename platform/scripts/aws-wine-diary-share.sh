@@ -28,6 +28,10 @@ export WD_HOME_ISSUER="${WD_HOME_ISSUER:-https://wine-diary-id.chorusconsulting.
 WD_CSS_DIR="${WD_CSS_DIR:-$HOME/CascadeProjects/shared-security/data/wine-diary-css}"
 WD_BUCKET="${WD_BUCKET:-wine-diary-test-backups}"
 WD_ACCOUNTS_KEY="${WD_ACCOUNTS_KEY:-data/wine-diary-css.tgz}"
+# #5154: where the Start sends Library's newest nightly backup (the same keys upload-inputs uses)
+WD_BACKUP_DIR="${WD_BACKUP_DIR:-/Users/wine-diary/backups}"
+WD_DUMP_KEY="${WD_DUMP_KEY:-data/latest.trig}"
+WD_PHOTOS_KEY="${WD_PHOTOS_KEY:-data/photos.tgz}"
 export WD_PUBLIC_CSP="default-src 'self'; script-src 'self' 'sha256-NkSN/d2KtN3a/SEnPcIqIblJGPaqA10HmE8O+bR4R5k='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' blob: data:; connect-src 'self' https://chorusconsulting.ai/wine-diary-aws/id/; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 note(){ echo "share: $*"; }
@@ -128,6 +132,21 @@ case "${1:-}" in
         && aws s3 cp "$acct" "s3://$WD_BUCKET/$WD_ACCOUNTS_KEY" --sse AES256 --only-show-errors >/dev/null 2>&1; rc=$?
       rm -f "$acct"; exit $rc ) &
     acct_pid=$!
+    # #5154 AC1 (Jeff 12-21 "wd run exactly same on library and aws down to users"; 12-22 15:30 "AWS
+    # mirrors Library"): Library's newest nightly backup (the store dump and its photos) goes to the box
+    # at EVERY Start, counted here so the box's copy can be measured equal. A backup already in the
+    # bucket (same night, tagged) is not sent again. Picked and counted before the box starts (costs nothing).
+    dtrig="$(ls -1t "$WD_BACKUP_DIR"/wine-diary_*.trig 2>/dev/null | head -1)"
+    [ -n "$dtrig" ] || { echo "share: no Library backup in $WD_BACKUP_DIR, so the box cannot be given Library's data"; exit 1; }
+    dts="$(basename "$dtrig" .trig | sed 's/^wine-diary_//')"
+    dbytes="$WD_BACKUP_DIR/wine-diary-bytes_${dts}.tar.gz"
+    libcount="$(bash "$HERE/aws-wine-diary-data-count.sh" count "$dtrig" "$dbytes")" \
+      || { echo "share: Library's backup of $dts could not be counted"; exit 1; }
+    note "Library's backup $dts: $libcount"
+    sent(){ [ "$(aws s3api head-object --bucket "$WD_BUCKET" --key "$1" --query Metadata.backup --output text 2>/dev/null)" = "$dts" ]; }
+    ( { sent "$WD_DUMP_KEY" || aws s3 cp "$dtrig" "s3://$WD_BUCKET/$WD_DUMP_KEY" --metadata "backup=$dts" --only-show-errors; } \
+      && { sent "$WD_PHOTOS_KEY" || aws s3 cp "$dbytes" "s3://$WD_BUCKET/$WD_PHOTOS_KEY" --metadata "backup=$dts" --only-show-errors; } ) >/dev/null 2>&1 &
+    data_pid=$!
     aws ec2 start-instances --instance-ids "$iid" >/dev/null 2>&1 || { echo "box start failed"; exit 1; }
     # the box is now RUNNING: tear it down on ANY failure exit (a bare `exit 1` used to leave it up —
     # Wren's catch). Cleared on success below, so a good `up` leaves the box up for Jeff.
@@ -170,6 +189,30 @@ printf '%s' '${sha}' > /opt/wine-diary/IMAGE_KEY
 EOF
 )"
     fi
+    # #5154 AC1: replace the box's diary data with Library's backup (never added on top: a bottle deleted
+    # on Library must leave the box too), then count the box's own store and photos and FAIL the Start
+    # when they differ from Library's. The diary is stopped meanwhile: its embedded store is single-writer.
+    wait "$data_pid" || { echo "share: Library's backup could not be sent to the box's bucket"; exit 1; }
+    countb64=$(base64 < "$HERE/aws-wine-diary-data-count.sh" | tr -d '\n')
+    ssm_checked "$iid" "load Library's backup $dts and measure it equal (#5154)" "$(cat <<EOF
+set -e
+D=/opt/wine-diary/data; api=/opt/wine-diary/wine-diary-api
+echo ${countb64} | base64 -d > /opt/wine-diary/data-count.sh
+test -f /opt/wine-diary/aws-probe-grant.trig || { echo "the box has no aws-probe grant to reload" >&2; exit 1; }
+t=\$(mktemp -d); trap 'rm -rf "\$t"; systemctl start wine-diary-api' EXIT
+systemctl stop wine-diary-api
+aws s3 cp s3://${WD_BUCKET}/${WD_DUMP_KEY} "\$t/dump.trig" --region ${AWS_REGION} --only-show-errors
+aws s3 cp s3://${WD_BUCKET}/${WD_PHOTOS_KEY} "\$t/photos.tgz" --region ${AWS_REGION} --only-show-errors
+rm -rf "\$D/store" "\$D/bytes"; mkdir -p "\$D/store" "\$D/bytes"
+tar xzf "\$t/photos.tgz" -C "\$D/bytes"
+WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store" "\$api" load "\$t/dump.trig" >/dev/null
+WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store" "\$api" load /opt/wine-diary/aws-probe-grant.trig >/dev/null
+WINE_DIARY_STORE_KIND=embedded WINE_DIARY_STORE_PATH="\$D/store" "\$api" dump "\$t/after.trig" >/dev/null
+box=\$(bash /opt/wine-diary/data-count.sh count "\$t/after.trig" "\$D/bytes")
+bash /opt/wine-diary/data-count.sh compare '${libcount}' "\$box" >&2
+EOF
+)"
+    note "the box holds Library's backup $dts, measured equal ($libcount)"
     # #5143: install THIS idle stop on the box at every start. `up` boots the image and never ran
     # box-deploy, so a fix to the idle stop never reached the box.
     idleb64=$(base64 < "$(dirname "$0")/aws-wine-diary-idle-stop.sh" | tr -d '\n')

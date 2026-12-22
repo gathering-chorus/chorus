@@ -46,6 +46,38 @@ export function signedInFromPage(p) {
   return !(p.controls || []).some((t) => /^\s*(sign in|log in)\s*$/i.test(String(t)));
 }
 
+/** LIVE: sign in through the diary's own Sign in button and the sign-in pages, as a person does. Sets
+ *  diag.login when the form never came or never let go; a refused sign-in never throws (the caller
+ *  reads the page). Shared by this check and the #5154 speed check (aws-wine-diary-perf.mjs). */
+export async function signIn(page, base, email, pw, diag) {
+  // #5123 run 29: 'networkidle' never came (timed out 60 s) — wait for the document, then the steps below wait for the page's own elements
+  // #5143 run 4: the first navigation got no answer in 60 s while curl from the same box answered in
+  // 0.1 s (run 5's measure). One retry on a timeout; a second timeout is still a failure.
+  await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 60000 })
+    .catch((e) => { if (!/Timeout/.test(String(e))) throw e; return page.goto(base, { waitUntil: 'domcontentloaded', timeout: 60000 }); });
+  // run 22 (12-19): the diary opens on its own "Sign in" button; the identity provider's form comes
+  // only after it is pressed. Press it first, or the check never signs in at all.
+  const start = page.getByRole('button', { name: /^sign in$/i });
+  // run 29: network idle may never come; a short bounded wait, never a failure on its own
+  const settle = () => page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+  if (await start.count()) await Promise.all([settle(), start.first().click()]);
+  await settle();
+  // the sign-in form at the identity provider (Solid community server): email + password
+  // run 24 (12-19): the login form is drawn by script after the page loads, so a count() taken at once
+  // saw no form and the login was skipped (no login attempt was ever recorded). Wait for it to appear.
+  const form = await page.locator('input[type=password]').first().waitFor({ timeout: 20000 }).then(() => true, () => false);
+  if (!form) { diag.login = 'no login form appeared within 20 s'; return; }
+  await page.fill('input[name=email], input[type=email]', email).catch(() => {});
+  await page.fill('input[type=password]', pw);
+  // run 23 (12-19): the login form posts by script and moves on later, so "network idle" came before
+  // the move and the check read the login page. Wait for the page to leave the form (or say why not).
+  await page.locator('button[type=submit]').first().click();
+  const left = await page.waitForURL((u) => !/\/login\/password\//.test(String(u)), { timeout: 20000 }).then(() => true, () => false);
+  if (!left) diag.login = (await page.locator('#error, .error, [role=alert]').allTextContents().catch(() => [])).join(' ').trim().slice(0, 200) || 'stayed on the login form, no error shown';
+  const consent = page.locator('button:has-text("Authorize"), button:has-text("Yes")');
+  if (await consent.first().waitFor({ timeout: 10000 }).then(() => true, () => false)) await consent.first().click();
+}
+
 async function main() {
   const base = process.argv[2];
   const member = process.env.WD_MEMBER || 'aws-probe';
@@ -62,34 +94,7 @@ async function main() {
     page.on('console', (m) => { if (m.type() === 'error' && diag.console.length < 10) diag.console.push(m.text().replace(/\?[^\s"']*/g, '?…').slice(0, 200)); });
     page.on('requestfailed', (r) => { if (diag.failed.length < 10) diag.failed.push(`${r.method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText || 'failed'}`); });
     page.on('response', (r) => { if (r.status() >= 400 && diag.failed.length < 10) diag.failed.push(`${r.request().method()} ${new URL(r.url()).pathname} ${r.status()}`); });
-    // #5123 run 29: 'networkidle' never came (timed out 60 s) — wait for the document, then the steps below wait for the page's own elements
-    // #5143 run 4: the first navigation got no answer in 60 s while curl from the same box answered in
-    // 0.1 s (run 5's measure). One retry on a timeout; a second timeout is still a failure.
-    await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 60000 })
-      .catch((e) => { if (!/Timeout/.test(String(e))) throw e; return page.goto(base, { waitUntil: 'domcontentloaded', timeout: 60000 }); });
-    // run 22 (12-19): the diary opens on its own "Sign in" button; the identity provider's form comes
-    // only after it is pressed. Press it first, or the check never signs in at all.
-    const start = page.getByRole('button', { name: /^sign in$/i });
-    // run 29: network idle may never come; a short bounded wait, never a failure on its own
-    const settle = () => page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-    if (await start.count()) await Promise.all([settle(), start.first().click()]);
-    await settle();
-    // the sign-in form at the identity provider (Solid community server): email + password
-    // run 24 (12-19): the login form is drawn by script after the page loads, so a count() taken at once
-    // saw no form and the login was skipped (no login attempt was ever recorded). Wait for it to appear.
-    const form = await page.locator('input[type=password]').first().waitFor({ timeout: 20000 }).then(() => true, () => false);
-    if (!form) diag.login = 'no login form appeared within 20 s';
-    if (form) {
-      await page.fill('input[name=email], input[type=email]', process.env.WD_MEMBER_EMAIL || `${member}@wine-diary.test`).catch(() => {});
-      await page.fill('input[type=password]', pw);
-      // run 23 (12-19): the login form posts by script and moves on later, so "network idle" came before
-      // the move and the check read the login page. Wait for the page to leave the form (or say why not).
-      await page.locator('button[type=submit]').first().click();
-      const left = await page.waitForURL((u) => !/\/login\/password\//.test(String(u)), { timeout: 20000 }).then(() => true, () => false);
-      if (!left) diag.login = (await page.locator('#error, .error, [role=alert]').allTextContents().catch(() => [])).join(' ').trim().slice(0, 200) || 'stayed on the login form, no error shown';
-      const consent = page.locator('button:has-text("Authorize"), button:has-text("Yes")');
-      if (await consent.first().waitFor({ timeout: 10000 }).then(() => true, () => false)) await consent.first().click();
-    }
+    await signIn(page, base, process.env.WD_MEMBER_EMAIL || `${member}@wine-diary.test`, pw, diag);
     // #5153 AC1: signed in or not by the form above, the facts are read only once the list has drawn,
     // or the wait has run out and says so (the old 20 s wait swallowed its timeout and read an empty list)
     // a sign-in already known to have failed gets no 60 s wait: the facts below say why
