@@ -116,9 +116,21 @@ async function main() {
       await page.waitForTimeout(3000);
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(5000);
-      const label = await page.locator('#profile').getAttribute('aria-label').catch(() => '');
-      facts.nameSaved = String(label || '').includes(name);
-      if (!facts.nameSaved) diag.name = `profile reads "${String(label || '').slice(0, 80)}"`;
+      // read it back from the diary itself, with the page's own sign-in, through the same call the page
+      // makes for "who am I" (/members → me.label). Run 3 (12-21): the profile label read empty after a reload.
+      const back = await page.evaluate(async (base) => {
+        const tok = sessionStorage.getItem('wd.token');
+        if (!tok) return { err: 'no sign-in kept after the reload' };
+        const r = await fetch(new URL('wine-diary-access/members', base), { headers: { Authorization: 'Bearer ' + tok } });
+        const d = await r.json().catch(() => ({}));
+        return { status: r.status, label: (d.me || {}).label || '' };
+      }, base).catch((e) => ({ err: String(e).slice(0, 120) }));
+      // and what a person SEES (Silas 19:39): tap the profile, read the sheet's heading
+      await page.locator('#profile').click().catch(() => {});
+      const seen = await page.locator('#profile-name').textContent({ timeout: 10000 }).then((t) => (t || '').trim(), () => '');
+      facts.nameSeen = seen;
+      facts.nameSaved = back.label === name && seen === name;
+      if (!facts.nameSaved) diag.name = JSON.stringify({ ...back, seen }).slice(0, 200);
     }
     facts.signedIn = signedInFromPage(facts);
     delete facts.controls;
