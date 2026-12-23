@@ -1616,6 +1616,18 @@
       "description": "Observed on the spine 2026-10-05 but never registered; payload unknown (#4438).",
       "fields": {}
     },
+    "clearing.command.ran": {
+      "producer": "messages",
+      "category": "audit",
+      "version": "1",
+      "description": "Jeff ran a leading ! shell command from Clearing v2 (#4720).",
+      "fields": {
+        "who": { "type": "string", "required": true },
+        "role": { "type": "string", "required": true },
+        "command": { "type": "string", "required": true },
+        "exit_code": { "type": "number", "required": true }
+      }
+    },
     "clearing.probe.failed": {
       "producer": "messages",
       "category": "diagnostic",

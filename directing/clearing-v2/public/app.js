@@ -930,6 +930,9 @@ function isMessageVisibleWithFilters(from, content) {
   // 1. If message is from one of the selected roles ("u"), always visible
   if (activeRoleFilters.has(fromRole)) return true;
 
+  // #4720 — shell output from Jeff's ! commands stays visible under active role filters
+  if (fromRole === 'shell') return true;
+
   // 2. If message is from Jeff ("me")
   if (fromRole === 'jeff') {
     const filterRoles = Array.from(activeRoleFilters);
