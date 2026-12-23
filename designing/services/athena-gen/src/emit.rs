@@ -438,7 +438,7 @@ pub fn crate_files_ops(p: &Product, model_version: &str, settings: &[(String, St
     out.insert("src/embedded_tests.rs".into(), embedded_rs(!p.redeem_ops.is_empty()));
     out.insert("src/door_tests.rs".into(), retag(DOOR_TESTS, UNPLACED));
     out.insert("tests/model.rs".into(), retag(MODEL_TEST, UNPLACED));
-    out.insert("tests/drops.rs".into(), retag(DROPS_BIN_TEST, UNPLACED).replace("@@PRODUCT@@", &p.name));
+    out.insert("tests/drops_bin.rs".into(), retag(DROPS_BIN_TEST, UNPLACED).replace("@@PRODUCT@@", &p.name));
     out.insert("src/store.rs".into(), store_rs(domain, !p.redeem_ops.is_empty()));
     out.insert("src/spine.rs".into(), spine_rs(domain, !p.redeem_ops.is_empty()));
     out.insert("src/spine_log.rs".into(), retag(SPINE_LOG, domain));
