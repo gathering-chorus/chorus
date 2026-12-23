@@ -132,7 +132,8 @@ pub fn stage_release_with_page(root: &str, id: &str, src_binary: &str, page_tar:
     }
     for e in fs::read_dir(&inbox).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if let Some(old) = name.strip_suffix(".tsv").or_else(|| name.strip_suffix(".bin")).or_else(|| name.strip_suffix(".page.tar")) {
+        if let Some(old) = name.strip_suffix(".tsv").or_else(|| name.strip_suffix(".bin")).or_else(|| name.strip_suffix(".page.tar"))
+            .or_else(|| name.strip_suffix(".data.trig")) {
             if has_receipt(root, old) { let _ = fs::remove_file(e.path()); }
         }
     }
@@ -681,12 +682,184 @@ pub fn open_logs(root: &str) -> Vec<String> {
     out
 }
 
+// ---- #5155 AC1 — a DATA drop through the same inbox (Jeff 12-22 16:50 "so im the permanent copy
+// paste monkey for data loads?"; design with Silas 16:53-16:57, 19:02). Chorus drops `<id>.data.trig`
+// then `<id>.tsv` naming `kind data` and the file's sha256. The installer, AS the product account,
+// checks the digest and MOVES the file into `<root>/data-drops/`, then restarts the API with its
+// existing restart command (no new privilege). The diary loads data-drops/ at start, into a side copy
+// swapped in whole (the Wine Diary half). A drop whose digest does not match never reaches data-drops/.
+
+/// Where verified data drops wait for the diary's next start (product-owned, read at start).
+pub const DATA_DROPS: &str = "data-drops";
+
+/// A data drop's manifest: `kind\tdata`, `data\t<sha256>`, `card\t<n>`. Pure.
+pub fn data_tsv(sha256: &str, card: u64) -> String {
+    format!("kind\tdata\ndata\t{sha256}\ncard\t{card}\n")
+}
+
+/// The sha256 a manifest names when it is a data drop; None for a release. Pure.
+pub fn data_drop_digest(manifest: &str) -> Option<String> {
+    (receipt_field(manifest, "kind") == Some("data")).then(|| receipt_field(manifest, "data").unwrap_or("").to_string())
+}
+
+/// Chorus's side — drop a data file: the file first, then the manifest that marks it whole.
+pub fn stage_data(root: &str, id: &str, src: &str, card: u64) -> R<String> {
+    let inbox = dir(root, INBOX);
+    if !inbox.is_dir() {
+        return Err(format!("{} does not exist: the product's account is not set up (its one root step)", inbox.display()));
+    }
+    let sha = crate::file_sha256(src).ok_or_else(|| format!("could not read or hash {src}"))?;
+    let bytes = fs::read(src).map_err(|e| format!("read {src}: {e}"))?;
+    write_whole(&inbox_file(root, id, "data.trig"), &bytes, 0o644)?;
+    write_whole(&inbox_file(root, id, "tsv"), data_tsv(&sha, card).as_bytes(), 0o644)?;
+    Ok(sha)
+}
+
+/// How long the installer waits for the diary's own outcome (loaded/ or refused/) after the
+/// restart: PRODUCT_DATA_TIMEOUT_SECS, default 600 (a large drop loads before the API serves).
+fn data_timeout() -> Duration {
+    Duration::from_secs(std::env::var("PRODUCT_DATA_TIMEOUT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(600))
+}
+
+/// The diary's outcome for a placed drop, if it has given one: Ok(()) loaded, Err(why) refused.
+fn data_outcome(drops: &Path, name: &str) -> Option<R<()>> {
+    if drops.join("loaded").join(name).exists() { return Some(Ok(())); }
+    if drops.join("refused").join(name).exists() {
+        let why = fs::read_to_string(drops.join("refused").join(format!("{name}.why"))).unwrap_or_default();
+        return Some(Err(format!("the diary refused the data drop and its store is unchanged: {}", why.trim())));
+    }
+    None
+}
+
+/// The installer's side of a data drop. Ok(Some(installed receipt)), Err(why refused), or Ok(None)
+/// when the diary has not answered yet: then no receipt is written and the drop keeps waiting.
+/// The answer is always the diary's own (it moves each drop to loaded/ or refused/ at start); the
+/// installer moves a drop itself only when the API is serving and the drop is still waiting, which
+/// means the loader has already run and passed it by (an old diary, or a store that is not embedded).
+/// Re-entrant and non-blocking on a re-ask: a drop already placed is not placed again and causes no
+/// restart and no wait; one the diary has already answered is answered from that.
+fn install_data(inst: &Installer, id: &str, want: &str) -> R<Option<String>> {
+    let root = inst.root.as_str();
+    if want.len() != 64 || !want.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("the data drop names no sha256 (got '{want}')"));
+    }
+    let src = inbox_file(root, id, "data.trig");
+    let drops = dir(root, DATA_DROPS);
+    let name = format!("{id}.trig");
+    let placed = drops.join(&name);
+    let installed = |api: &str| -> R<Option<String>> { let _ = fs::remove_file(&src); Ok(Some(format!("kind\tdata\ndata\t{want}\napi\t{api}\n"))) };
+    let fresh = data_outcome(&drops, &name).is_none() && !placed.exists();
+    if fresh {
+        let bytes = fs::read(&src).map_err(|e| format!("the data drop names {want} but {} cannot be read: {e}", src.display()))?;
+        fs::create_dir_all(&drops).map_err(|e| format!("mkdir {}: {e}", drops.display()))?;
+        // the digest is checked on the very bytes that are placed: read once, hash the placed copy
+        let part = drops.join(format!(".{name}.part"));
+        let placed_ok = (|| -> R<()> {
+            fs::write(&part, &bytes).map_err(|e| format!("write {}: {e}", part.display()))?;
+            let got = crate::file_sha256(&part.to_string_lossy()).ok_or_else(|| format!("could not hash {}", part.display()))?;
+            if got != want { return Err(format!("data digest mismatch: the drop names {want}, its file is {got}")); }
+            fs::set_permissions(&part, fs::Permissions::from_mode(0o640)).map_err(|e| e.to_string())?;
+            fs::rename(&part, &placed).map_err(|e| format!("rename {} -> {}: {e}", part.display(), placed.display()))
+        })();
+        if let Err(why) = placed_ok { let _ = fs::remove_file(&part); return Err(why); }
+    }
+    // a re-ask (Silas 03:57, option b): placed by an earlier run and not answered yet. No restart and
+    // no wait, so the releases queued behind it are never held up; the drop stays safe in data-drops/
+    // and loads at the API's next start. Chorus's side owns asking again.
+    if !fresh && data_outcome(&drops, &name).is_none() { return Ok(None); }
+    // placed now: restart so the diary's loader sees it
+    if fresh && !run_ok(&inst.restart) {
+        // nothing restarted: the drop loads at the API's next start, so the answer waits for it
+        return Ok(None);
+    }
+    let came_back = healthy(inst);
+    let t = Instant::now();
+    loop {
+        match data_outcome(&drops, &name) {
+            Some(Ok(())) => {
+                if placed.exists() { let _ = fs::remove_file(&placed); }
+                // the loader answers before the API serves: wait the health window again, not one look
+                return installed(if came_back || healthy(inst) { "healthy" } else { "not healthy" });
+            }
+            Some(Err(why)) => { let _ = fs::remove_file(&src); return Err(why); }
+            None => {}
+        }
+        if !placed.exists() {
+            // the loader renames the drop into loaded/ or refused/ in one step: look once more
+            if data_outcome(&drops, &name).is_some() { continue; }
+            let _ = fs::remove_file(&src);
+            return Err("the drop left data-drops/ with no outcome from the diary: it was not loaded".to_string());
+        }
+        if run_ok(&inst.health) {
+            // serving, so the loader has run and left this drop waiting: it will not load it
+            let why = "the API is serving but its diary did not load the drop (is it new enough, #5155, with an embedded store?)";
+            let refused = drops.join("refused");
+            let _ = fs::create_dir_all(&refused);
+            // the move first, the reason after: a drop the diary answered meanwhile keeps the diary's reason
+            if fs::rename(&placed, refused.join(&name)).is_ok() {
+                let _ = fs::write(refused.join(format!("{name}.why")), why);
+                let _ = fs::remove_file(&src);
+                return Err(why.to_string());
+            }
+            // it moved under us, or the move failed: the next pass reads the outcome, bounded below
+        }
+        if t.elapsed() >= data_timeout() { return Ok(None); }
+        sleep(Duration::from_millis(500));
+    }
+}
+
+/// Chorus's side — wait for the installer's answer to a data drop: green only on an `installed`
+/// receipt naming the same digest, owned by the product account.
+pub fn wait_data_receipt(root: &str, id: &str, want: &str, account_uid: u32, timeout: Duration) -> R<String> {
+    let t = Instant::now();
+    loop {
+        if let Ok(why) = fs::read_to_string(receipt_path(root, id, "refused")) {
+            return Err(format!("the product installer refused data drop {id}: {}", why.trim()));
+        }
+        let ok = receipt_path(root, id, "installed");
+        if let (Ok(text), Ok(meta)) = (fs::read_to_string(&ok), fs::metadata(&ok)) {
+            if meta.uid() != account_uid {
+                return Err(format!("the receipt for data drop {id} is owned by uid {}, not the product account", meta.uid()));
+            }
+            return match receipt_field(&text, "data") {
+                Some(got) if got == want && receipt_field(&text, "api") == Some("not healthy") =>
+                    Err(format!("data drop {id} loaded, but the API did not come back healthy after it")),
+                Some(got) if got == want => Ok(text),
+                got => Err(format!("the installer answered data {} for a drop of {want}", got.unwrap_or("none"))),
+            };
+        }
+        if t.elapsed() >= timeout {
+            return Err(format!("no answer from the product installer for data drop {id} within {timeout:?}: is its installer new enough (#5155)?"));
+        }
+        sleep(Duration::from_millis(200));
+    }
+}
+
+/// The whole of Chorus's side for a data drop: the account check, the drop, the verified receipt.
+pub fn ship_data(root: &str, product: &str, src: &str, card: u64, timeout: Duration) -> R<(String, String)> {
+    let account_uid = check_account(root, product)?;
+    let id = release_id(&format!("data{card}"));
+    let sha = stage_data(root, &id, src, card)?;
+    let receipt = wait_data_receipt(root, &id, &sha, account_uid, timeout)?;
+    Ok((id, receipt))
+}
+
 /// One run of the installer: every pending release in order, each answered with a receipt.
 /// Returns one line per release acted on.
 pub fn install_pending(inst: &Installer) -> Vec<String> {
     let mut out = open_logs(&inst.root);
     for id in pending(&inst.root) {
-        let (kind, text) = match install_one(inst, &id) {
+        // #5155 AC1 — a data drop is answered by install_data; a release by install_one
+        let manifest = fs::read_to_string(inbox_file(&inst.root, &id, "tsv")).unwrap_or_default();
+        let acted = match data_drop_digest(&manifest) {
+            Some(want) => match install_data(inst, &id, &want) {
+                Ok(Some(t)) => Ok(t),
+                Ok(None) => { out.push(format!("{id}: the diary has not answered the data drop yet; no receipt, the drop waits in {DATA_DROPS}/ for the API's next start")); continue; }
+                Err(why) => Err(why),
+            },
+            None => install_one(inst, &id),
+        };
+        let (kind, text) = match acted {
             Ok(t) => ("installed", t),
             Err(why) => ("refused", format!("{why}\n")),
         };

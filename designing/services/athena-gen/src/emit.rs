@@ -16,6 +16,9 @@ const SETTINGS: &str = include_str!("../templates/settings.rs");
 const AUTH: &str = include_str!("../templates/auth.rs");
 const BYTES: &str = include_str!("../templates/bytes.rs");
 const BACKUP: &str = include_str!("../templates/backup.rs");
+const DROPS: &str = include_str!("../templates/drops.rs");
+// #5155 AC2 (Silas 12-23 04:53) — the binary proof that a failed put-back stops the API
+const DROPS_BIN_TEST: &str = include_str!("../templates/drops_bin_test.rs");
 const REDEEM: &str = include_str!("../templates/redeem.rs");
 const STATIC_FILES: &str = include_str!("../templates/static_files.rs");
 const REQLOG: &str = include_str!("../templates/reqlog.rs");
@@ -423,6 +426,7 @@ pub fn crate_files_ops(p: &Product, model_version: &str, settings: &[(String, St
     out.insert("Cargo.toml".into(), cargo_toml(p, oidc));
     out.insert("src/auth.rs".into(), retag(AUTH, domain));
     out.insert("src/backup.rs".into(), retag(BACKUP, UNPLACED));
+    out.insert("src/drops.rs".into(), retag(DROPS, UNPLACED));
     out.insert("src/bytes.rs".into(), retag(BYTES, bytes_domain(p)));
     out.insert("src/redeem.rs".into(), retag(REDEEM, UNPLACED));
     out.insert("src/static_files.rs".into(), retag(STATIC_FILES, UNPLACED));
@@ -434,6 +438,7 @@ pub fn crate_files_ops(p: &Product, model_version: &str, settings: &[(String, St
     out.insert("src/embedded_tests.rs".into(), embedded_rs(!p.redeem_ops.is_empty()));
     out.insert("src/door_tests.rs".into(), retag(DOOR_TESTS, UNPLACED));
     out.insert("tests/model.rs".into(), retag(MODEL_TEST, UNPLACED));
+    out.insert("tests/drops.rs".into(), retag(DROPS_BIN_TEST, UNPLACED).replace("@@PRODUCT@@", &p.name));
     out.insert("src/store.rs".into(), store_rs(domain, !p.redeem_ops.is_empty()));
     out.insert("src/spine.rs".into(), spine_rs(domain, !p.redeem_ops.is_empty()));
     out.insert("src/spine_log.rs".into(), retag(SPINE_LOG, domain));

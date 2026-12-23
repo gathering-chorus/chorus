@@ -39,6 +39,7 @@ const TESTS_PROVE_THE_GENERATOR: &[&str] = &[
     "src/reqlog.rs",
     "src/static_files.rs",
     "tests/model.rs",
+    "tests/drops.rs",
 ];
 
 fn read(ttl: &str, name: &str) -> athena_gen::model::Product {
