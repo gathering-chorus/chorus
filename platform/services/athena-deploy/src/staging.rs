@@ -277,9 +277,25 @@ pub fn running_compactions(list: &str) -> Vec<String> {
 /// #5058 — compact staging and wait for Fuseki's task to finish. The athena pipeline
 /// runs on the `werk` queue (one run at a time), so no other run is using staging here.
 pub fn compact(base: &str, prod: &str, staging: &str) -> Result<String, String> {
-    let limit = std::time::Duration::from_secs(
-        std::env::var("STAGING_COMPACT_WAIT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(3600));
+    let limit = std::time::Duration::from_secs(compact_wait_secs());
     compact_polling(base, prod, staging, std::time::Duration::from_secs(5), limit)
+}
+
+/// #5132 — the compaction wait cap, seconds. 600 (10 min), down from 3600 (#5058).
+/// Staging holds model graphs only (COPY_SKIP drops the 5.5M-triple tests), so a
+/// healthy compaction is small — run 3 (2026-12-23) did ~4 min of real work, then
+/// stalled on a Fuseki-heap wall and the old 1hr default hung the step silently.
+/// 600s is ~2-3x the healthy work; longer IS that wall, surfaced in 10 min not 60.
+/// STAGING_COMPACT_WAIT_SECS overrides (the nightly's larger scope).
+pub fn compact_wait_secs() -> u64 {
+    parse_wait_secs(std::env::var("STAGING_COMPACT_WAIT_SECS").ok())
+}
+
+/// Pure core of `compact_wait_secs`: 600 unless a parseable value overrides. Split
+/// out so the cap is tested without mutating the process env (the `copy` tests read
+/// the live var through `compact`).
+fn parse_wait_secs(v: Option<String>) -> u64 {
+    v.and_then(|v| v.parse().ok()).unwrap_or(600)
 }
 
 /// #5058 — `compact` with its poll interval and limit named (the tests poll at once).
@@ -318,7 +334,11 @@ fn wait_task(base: &str, id: &str, started: std::time::Instant, every: std::time
             Some(true) => return Ok(()),
             Some(false) => return Err(format!("compact task {id} failed: {}", t.trim())),
             None if started.elapsed() > limit => return Err(format!("compact task {id} still running after {}s", limit.as_secs())),
-            None => std::thread::sleep(every),
+            None => {
+                eprintln!("compact task {id}: still running, {}s elapsed of {}s cap",
+                          started.elapsed().as_secs(), limit.as_secs());
+                std::thread::sleep(every);
+            }
         }
     }
 }
@@ -721,6 +741,18 @@ mod tests {
         let e = compact_polling(&base, "pods", "staging", std::time::Duration::ZERO, std::time::Duration::ZERO).unwrap_err();
         assert!(e.contains("compact task 9 still running after 0s"), "{e}");
         assert_eq!(seen.try_iter().count(), 3, "the task list, one POST, one poll, then the limit");
+    }
+
+    // #5132 — the compaction cap is 600s (10 min), not the old 3600 that hung the step a full
+    // hour. The MISSING-var case is the real default (the hang happened with no env set); garbage
+    // and empty fall back to it; a valid value overrides. A regression to 3600 reddens here. Pure
+    // (parse_wait_secs), so no env mutation races the copy tests that read the live var.
+    #[test]
+    fn the_compaction_cap_defaults_to_600_and_honors_the_override() {
+        assert_eq!(parse_wait_secs(None), 600);                    // no env: the real default
+        assert_eq!(parse_wait_secs(Some("120".into())), 120);      // a valid value overrides
+        assert_eq!(parse_wait_secs(Some("nonsense".into())), 600); // unparseable: safe default
+        assert_eq!(parse_wait_secs(Some(String::new())), 600);     // empty: safe default
     }
 
 
