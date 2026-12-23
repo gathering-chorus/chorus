@@ -27,27 +27,41 @@ fn exec(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// What the fixture diary does at its restart: load the waiting drops (moves them to loaded/, as
-/// drops::load_at_start does), ignore them (an old diary), or not come back at all.
+/// What the fixture diary does at its restart, the way drops::load_at_start answers each drop:
+/// load it (moved to loaded/), load it slowly (after the health wait has run out), refuse it
+/// (moved to refused/ with a .why), lose it (gone, no outcome), ignore it (an old diary, serving),
+/// or never come back at all.
 #[derive(Clone, Copy, PartialEq)]
-enum Diary { Loads, Ignores, Sick }
+enum Diary { Loads, Slow, Refuses, Loses, Ignores, Sick }
 
 /// the fixture account and the installer's restart (counted) and health
 fn account(t: &Path, diary: Diary) -> PathBuf {
     let root = t.join("acct");
     for d in ["inbox", "receipts", "bin", "logs"] { fs::create_dir_all(root.join(d)).unwrap(); }
-    let load = if diary == Diary::Loads {
-        format!("mkdir -p '{0}/data-drops/loaded' && for f in '{0}'/data-drops/*.trig; do [ -f \"$f\" ] && mv \"$f\" '{0}/data-drops/loaded/'; done\n", root.display())
-    } else { String::new() };
-    exec(&t.join("restart"), &format!("#!/bin/sh\necho restart >> '{}/restarts'\n{load}exit 0\n", t.display()));
-    exec(&t.join("health"), if diary == Diary::Sick { "#!/bin/sh\nexit 1\n" } else { "#!/bin/sh\nexit 0\n" });
+    let dd = format!("{}/data-drops", root.display());
+    let each = |act: &str| format!("for f in '{dd}'/*.trig; do [ -f \"$f\" ] && {act}; done\n");
+    let act = match diary {
+        Diary::Loads => format!("mkdir -p '{dd}/loaded'\n{}", each(&format!("mv \"$f\" '{dd}/loaded/'"))),
+        Diary::Slow => format!("( sleep 2; mkdir -p '{dd}/loaded'; {}) >/dev/null 2>&1 &\n", each(&format!("mv \"$f\" '{dd}/loaded/'")).replace('\n', " ")),
+        Diary::Refuses => format!("mkdir -p '{dd}/refused'\n{}", each(&format!("echo 'broken TriG at line 1' > \"$f.why\" && mv \"$f\" \"$f.why\" '{dd}/refused/'"))),
+        Diary::Loses => each("rm \"$f\""),
+        Diary::Ignores | Diary::Sick => String::new(),
+    };
+    exec(&t.join("restart"), &format!("#!/bin/sh\necho restart >> '{}/restarts'\n{act}exit 0\n", t.display()));
+    let health = match diary {
+        Diary::Sick => "#!/bin/sh\nexit 1\n".to_string(),
+        // a slow diary serves only once it has loaded (the loader runs before the API serves)
+        Diary::Slow => format!("#!/bin/sh\nls '{dd}'/loaded/*.trig >/dev/null 2>&1\n"),
+        _ => "#!/bin/sh\nexit 0\n".to_string(),
+    };
+    exec(&t.join("health"), &health);
     root
 }
 
 fn run_installer(t: &Path, root: &Path) -> String {
     let o = Command::new(env!("CARGO_BIN_EXE_product-installer"))
         .env("PRODUCT_ROOT", root).env("PRODUCT_RESTART", t.join("restart")).env("PRODUCT_HEALTH", t.join("health"))
-        .env("PRODUCT_HEALTH_TIMEOUT_SECS", "1").output().unwrap();
+        .env("PRODUCT_HEALTH_TIMEOUT_SECS", "1").env("PRODUCT_DATA_TIMEOUT_SECS", "4").output().unwrap();
     String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
 }
 
@@ -113,19 +127,61 @@ fn negative_proof_a_manifest_naming_no_digest_is_refused() {
     let _ = fs::remove_dir_all(&t);
 }
 
+/// NEGATIVE PROOF: an API that never comes back gives no answer, so the installer writes no
+/// receipt at all (neither installed nor refused): Chorus is never told something untrue.
 #[test]
-fn negative_proof_an_api_that_does_not_come_back_is_refused_not_installed() {
+fn negative_proof_an_api_that_does_not_come_back_gets_no_receipt() {
     let t = tmp("sick");
     let root = account(&t, Diary::Sick);
     fs::write(t.join("d.trig"), DATA).unwrap();
     stage_data(&root.to_string_lossy(), "4-data", &t.join("d.trig").to_string_lossy(), 5155).unwrap();
+    let out = run_installer(&t, &root);
+    assert!(!root.join("receipts/4-data.installed").exists() && !root.join("receipts/4-data.refused").exists(), "an unanswered drop got a receipt: {out}");
+    assert!(out.contains("has not answered"), "{out}");
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// NEGATIVE PROOF: a diary that loads after the health wait has run out is still answered
+/// installed, and the drop is never moved to refused/ under the loader.
+#[test]
+fn negative_proof_a_load_slower_than_the_health_wait_is_installed_not_refused() {
+    let t = tmp("slow");
+    let root = account(&t, Diary::Slow);
+    fs::write(t.join("d.trig"), DATA).unwrap();
+    let sha = stage_data(&root.to_string_lossy(), "6-data", &t.join("d.trig").to_string_lossy(), 5155).unwrap();
+    let out = run_installer(&t, &root);
+    let receipt = fs::read_to_string(root.join("receipts/6-data.installed")).unwrap_or_else(|_| panic!("not installed: {out}"));
+    assert!(receipt.contains(&format!("data\t{sha}")) && receipt.contains("api\thealthy"), "{receipt}");
+    assert!(!root.join(DATA_DROPS).join("refused/6-data.trig").exists(), "moved to refused/ under the loader");
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// NEGATIVE PROOF: the diary's own refusal is the answer, with its reason.
+#[test]
+fn negative_proof_a_drop_the_diary_refuses_is_answered_refused_with_its_reason() {
+    let t = tmp("refuses");
+    let root = account(&t, Diary::Refuses);
+    fs::write(t.join("d.trig"), DATA).unwrap();
+    stage_data(&root.to_string_lossy(), "7-data", &t.join("d.trig").to_string_lossy(), 5155).unwrap();
     run_installer(&t, &root);
-    assert!(!root.join("receipts/4-data.installed").exists(), "a sick API was answered installed");
-    let why = fs::read_to_string(root.join("receipts/4-data.refused")).expect("refused");
-    assert!(why.contains("did not come back healthy"), "{why}");
-    // a refused drop never waits to load at the next start behind its refused receipt
-    assert!(waiting(&root).is_empty(), "a refused drop is still waiting: {:?}", waiting(&root));
-    assert!(root.join(DATA_DROPS).join("refused/4-data.trig").exists());
+    assert!(!root.join("receipts/7-data.installed").exists());
+    let why = fs::read_to_string(root.join("receipts/7-data.refused")).expect("refused");
+    assert!(why.contains("diary refused") && why.contains("broken TriG"), "{why}");
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// NEGATIVE PROOF: a drop that leaves data-drops/ without going to loaded/ is not answered
+/// installed: gone is not loaded.
+#[test]
+fn negative_proof_a_drop_that_vanishes_is_not_installed() {
+    let t = tmp("loses");
+    let root = account(&t, Diary::Loses);
+    fs::write(t.join("d.trig"), DATA).unwrap();
+    stage_data(&root.to_string_lossy(), "8-data", &t.join("d.trig").to_string_lossy(), 5155).unwrap();
+    run_installer(&t, &root);
+    assert!(!root.join("receipts/8-data.installed").exists(), "a vanished drop was answered installed");
+    let why = fs::read_to_string(root.join("receipts/8-data.refused")).expect("refused");
+    assert!(why.contains("not loaded"), "{why}");
     let _ = fs::remove_dir_all(&t);
 }
 

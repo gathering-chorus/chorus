@@ -36,15 +36,23 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Move a drop into `sub`; when the rename fails, copy it there and remove it, so a drop is never
+/// left waiting after its outcome is known.
 fn move_into(file: &Path, sub: &Path) -> bool {
     let _ = fs::create_dir_all(sub);
-    file.file_name().is_some_and(|name| fs::rename(file, sub.join(name)).is_ok())
+    let Some(name) = file.file_name() else { return false };
+    let to = sub.join(name);
+    fs::rename(file, &to).is_ok() || (fs::copy(file, &to).is_ok() && fs::remove_file(file).is_ok())
 }
 
+/// One line of what the loader did, with its log level: "info" when it went as meant, "warn" otherwise.
+pub type Line = (&'static str, String);
+
 /// Load every waiting drop into the store at `store_path` (embedded stores only), all or none.
+/// Every waiting drop leaves the start answered: moved to loaded/ or to refused/ with a `.why`.
 /// Returns what it did, one line each; never stops the API from starting.
-pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<String> {
-    let mut out = Vec::new();
+pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
     let store_path = match store_path.trim_end_matches('/') { "" => store_path, p => p };
     let live = Path::new(store_path);
     let side = PathBuf::from(format!("{store_path}.new"));
@@ -52,15 +60,17 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Stri
     // a start that was stopped between the two renames of a swap left only the previous store:
     // put it back before anything opens the store, so the next open never builds an empty one
     if store_kind == "embedded" && !live.exists() && prev.exists() {
-        out.push(match fs::rename(&prev, live) {
-            Ok(()) => "the store was missing after an interrupted swap: the previous store is put back".to_string(),
-            Err(e) => format!("the store is missing after an interrupted swap and the previous store could not be put back: {e}"),
-        });
+        if let Err(e) = fs::rename(&prev, live) {
+            // the previous store is the only copy: touch nothing, load nothing
+            out.push(("warn", format!("the store is missing after an interrupted swap and the previous store could not be put back ({e}): no data drop is loaded and {} is left as it is", prev.display())));
+            return out;
+        }
+        out.push(("warn", "the store was missing after an interrupted swap: the previous store is put back".to_string()));
     }
     let drops = waiting(dir);
     if drops.is_empty() { return out; }
     if store_kind != "embedded" {
-        out.push(format!("{} data drop(s) wait in {} but store.kind is '{store_kind}': only an embedded store loads them", drops.len(), dir.display()));
+        out.push(("warn", format!("{} data drop(s) wait in {} but store.kind is '{store_kind}': only an embedded store loads them", drops.len(), dir.display())));
         return out;
     }
     let _ = fs::remove_dir_all(&side);
@@ -74,6 +84,15 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Stri
         Ok(())
     })();
     let names = |v: &[PathBuf]| v.iter().filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>().join(", ");
+    let refuse_all = |why_of: &dyn Fn(&PathBuf) -> String| {
+        let refused = dir.join("refused");
+        let _ = fs::create_dir_all(&refused);
+        for d in &drops {
+            let name = d.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let _ = fs::write(refused.join(format!("{name}.why")), why_of(d));
+            move_into(d, &refused);
+        }
+    };
     match loaded {
         Ok(()) => {
             let _ = fs::remove_dir_all(&prev);
@@ -81,39 +100,33 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Stri
             if !swapped {
                 if !live.exists() && prev.exists() { let _ = fs::rename(&prev, live); }
                 let _ = fs::remove_dir_all(&side);
-                out.push(format!("{} data drop(s) loaded into the side copy but the swap failed: the store is unchanged", drops.len()));
+                let why = "the drops loaded into the side copy but the swap failed: the store is unchanged".to_string();
+                refuse_all(&|_| why.clone());
+                out.push(("warn", format!("{} data drop(s) refused: {why}", drops.len())));
                 return out;
             }
             let stuck: Vec<PathBuf> = drops.iter().filter(|d| !move_into(d, &dir.join("loaded"))).cloned().collect();
-            out.push(format!("{} data drop(s) loaded and swapped in whole: {}", drops.len(), names(&drops)));
+            out.push(("info", format!("{} data drop(s) loaded and swapped in whole: {}", drops.len(), names(&drops))));
             if !stuck.is_empty() {
-                out.push(format!("data drops loaded but could not be moved to loaded/ (loading them again adds nothing new): {}", names(&stuck)));
+                out.push(("warn", format!("data drops loaded but could not be moved to loaded/ (loading them again adds nothing new): {}", names(&stuck))));
             }
         }
-        // the side copy itself failed (not any drop): every drop stays waiting for the next start
+        // the side copy itself failed (not any drop): every drop is refused with that reason, so
+        // nothing waits behind a store that cannot be copied; Chorus may send them again
         Err((None, why)) => {
             let _ = fs::remove_dir_all(&side);
-            out.push(format!("data drops not loaded, the store is unchanged and {} drop(s) still wait: {why}", drops.len()));
+            let why = format!("the side copy of the store could not be made, the store is unchanged: {why}");
+            refuse_all(&|_| why.clone());
+            out.push(("warn", format!("{} data drop(s) refused: {why}", drops.len())));
         }
         Err((Some(bad), why)) => {
             let _ = fs::remove_dir_all(&side);
-            let refused = dir.join("refused");
-            let _ = fs::create_dir_all(&refused);
-            for d in &drops {
-                let name = d.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let reason = if *d == bad { why.clone() } else { format!("refused with {}, which did not load: {why}", bad.file_name().unwrap_or_default().to_string_lossy()) };
-                let _ = fs::write(refused.join(format!("{name}.why")), reason);
-                move_into(d, &refused);
-            }
-            out.push(format!("data drops refused, the store is unchanged ({}): {why}", bad.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+            let bad_name = bad.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            refuse_all(&|d| if *d == bad { why.clone() } else { format!("refused with {bad_name}, which did not load: {why}") });
+            out.push(("warn", format!("data drops refused, the store is unchanged ({bad_name}): {why}")));
         }
     }
     out
-}
-
-/// The level a load line is logged at: refusals and failures are warnings.
-pub fn level(line: &str) -> &'static str {
-    if ["refused", "failed", "not loaded", "could not", "missing"].iter().any(|w| line.contains(w)) { "warn" } else { "info" }
 }
 
 #[cfg(test)]
@@ -143,8 +156,7 @@ mod tests {
         let d = t.join("data-drops"); fs::create_dir_all(&d).unwrap();
         fs::write(d.join("1-data.trig"), NEW).unwrap();
         let out = load_at_start("embedded", &s, &d);
-        assert!(out[0].contains("swapped in whole"), "{out:?}");
-        assert_eq!(level(&out[0]), "info");
+        assert!(out[0].1.contains("swapped in whole") && out[0].0 == "info", "{out:?}");
         let q = quads(&s);
         assert!(q.contains("dropped") && q.contains("kept"), "both the old rows and the drop: {q}");
         assert!(d.join("loaded/1-data.trig").exists() && !d.join("1-data.trig").exists());
@@ -164,11 +176,10 @@ mod tests {
         fs::write(d.join("1-data.trig"), NEW).unwrap();
         fs::write(d.join("2-data.trig"), "<urn:g> { <urn:x:broken> ").unwrap();
         let out = load_at_start("embedded", &s, &d);
-        assert!(out[0].contains("refused, the store is unchanged"), "{out:?}");
+        assert!(out[0].1.contains("refused, the store is unchanged") && out[0].0 == "warn", "{out:?}");
         assert_eq!(quads(&s), before, "the store changed after a refused drop");
         assert!(d.join("refused/2-data.trig").exists() && d.join("refused/2-data.trig.why").exists());
         assert!(d.join("refused/1-data.trig.why").exists(), "every refused drop says why");
-        assert_eq!(level(&out[0]), "warn");
         assert!(waiting(&d).is_empty(), "a refused drop is retried on every start");
         let _ = fs::remove_dir_all(&t);
     }
@@ -182,9 +193,26 @@ mod tests {
         fs::rename(&s, format!("{s}.prev")).unwrap();
         let d = t.join("data-drops"); fs::create_dir_all(&d).unwrap();
         let out = load_at_start("embedded", &format!("{s}/"), &d);
-        assert!(out[0].contains("previous store is put back"), "{out:?}");
+        assert!(out[0].1.contains("previous store is put back") && out[0].0 == "warn", "{out:?}");
         assert!(quads(&s).contains("kept"), "the old rows came back");
-        assert_eq!(level(&out[0]), "warn");
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    /// NEGATIVE PROOF: when the side copy cannot be made (here the store path is a file, not a
+    /// folder), nothing is swapped, the store is untouched, and every drop is refused with a reason:
+    /// none is left waiting.
+    #[test]
+    fn negative_proof_a_side_copy_that_fails_refuses_every_drop_and_touches_nothing() {
+        let t = tmp("side");
+        let s = t.join("store").to_string_lossy().into_owned();
+        fs::write(&s, "not a store").unwrap();
+        let d = t.join("data-drops"); fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("1-data.trig"), NEW).unwrap();
+        let out = load_at_start("embedded", &s, &d);
+        assert!(out[0].1.contains("side copy of the store could not be made") && out[0].0 == "warn", "{out:?}");
+        assert_eq!(fs::read_to_string(&s).unwrap(), "not a store", "the store was touched");
+        assert!(waiting(&d).is_empty(), "a drop was left waiting");
+        assert!(d.join("refused/1-data.trig").exists() && d.join("refused/1-data.trig.why").exists());
         let _ = fs::remove_dir_all(&t);
     }
 
@@ -196,7 +224,7 @@ mod tests {
         assert!(load_at_start("embedded", &s, &d).is_empty());
         fs::write(d.join("1-data.trig"), NEW).unwrap();
         let out = load_at_start("fuseki", &s, &d);
-        assert!(out[0].contains("only an embedded store"), "{out:?}");
+        assert!(out[0].1.contains("only an embedded store"), "{out:?}");
         assert!(d.join("1-data.trig").exists(), "a drop a remote store cannot load is left waiting");
         let _ = fs::remove_dir_all(&t);
     }

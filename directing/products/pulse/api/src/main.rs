@@ -644,8 +644,8 @@ fn main() {
     // #5155 AC2 — waiting data drops (the product installer's, data-drops/) load into a side copy of
     // the store, swapped in whole, before anything opens it for serving (see drops.rs)
     if let Some(dd) = drops::dir() {
-        for line in drops::load_at_start(&s.store_kind, &s.store_path, &dd) {
-            reqlog::log(drops::level(&line), "api.data.drops", &format!("{PRODUCT}-api: {line}"));
+        for (level, line) in drops::load_at_start(&s.store_kind, &s.store_path, &dd) {
+            reqlog::log(level, "api.data.drops", &format!("{PRODUCT}-api: {line}"));
         }
     }
     // #4524 — one engine for rows and for sign-in: an embedded product never reaches
