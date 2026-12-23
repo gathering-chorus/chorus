@@ -649,7 +649,7 @@ fn main() {
     // the store, swapped in whole, before anything opens it for serving (see drops.rs)
     if let Some(dd) = drops::dir() {
         for line in drops::load_at_start(&s.store_kind, &s.store_path, &dd) {
-            reqlog::log("info", "api.data.drops", &format!("{PRODUCT}-api: {line}"));
+            reqlog::log(drops::level(&line), "api.data.drops", &format!("{PRODUCT}-api: {line}"));
         }
     }
     //@@people-load@@
