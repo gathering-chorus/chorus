@@ -732,12 +732,12 @@ fn data_outcome(drops: &Path, name: &str) -> Option<R<()>> {
 }
 
 /// The installer's side of a data drop. Ok(Some(installed receipt)), Err(why refused), or Ok(None)
-/// when the diary has not answered yet: then no receipt is written and the next run asks again.
+/// when the diary has not answered yet: then no receipt is written and the drop keeps waiting.
 /// The answer is always the diary's own (it moves each drop to loaded/ or refused/ at start); the
 /// installer moves a drop itself only when the API is serving and the drop is still waiting, which
 /// means the loader has already run and passed it by (an old diary, or a store that is not embedded).
-/// Re-entrant: a drop already placed by an interrupted run is not placed again, and one the diary
-/// has already answered is answered from that, with no restart.
+/// Re-entrant and non-blocking on a re-ask: a drop already placed is not placed again and causes no
+/// restart and no wait; one the diary has already answered is answered from that.
 fn install_data(inst: &Installer, id: &str, want: &str) -> R<Option<String>> {
     let root = inst.root.as_str();
     if want.len() != 64 || !want.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -748,7 +748,8 @@ fn install_data(inst: &Installer, id: &str, want: &str) -> R<Option<String>> {
     let name = format!("{id}.trig");
     let placed = drops.join(&name);
     let installed = |api: &str| -> R<Option<String>> { let _ = fs::remove_file(&src); Ok(Some(format!("kind\tdata\ndata\t{want}\napi\t{api}\n"))) };
-    if data_outcome(&drops, &name).is_none() && !placed.exists() {
+    let fresh = data_outcome(&drops, &name).is_none() && !placed.exists();
+    if fresh {
         let bytes = fs::read(&src).map_err(|e| format!("the data drop names {want} but {} cannot be read: {e}", src.display()))?;
         fs::create_dir_all(&drops).map_err(|e| format!("mkdir {}: {e}", drops.display()))?;
         // the digest is checked on the very bytes that are placed: read once, hash the placed copy
@@ -762,8 +763,12 @@ fn install_data(inst: &Installer, id: &str, want: &str) -> R<Option<String>> {
         })();
         if let Err(why) = placed_ok { let _ = fs::remove_file(&part); return Err(why); }
     }
-    // placed now, or by an interrupted run: restart so the diary's loader sees it (twice is harmless)
-    if data_outcome(&drops, &name).is_none() && !run_ok(&inst.restart) {
+    // a re-ask (Silas 03:57, option b): placed by an earlier run and not answered yet. No restart and
+    // no wait, so the releases queued behind it are never held up; the drop stays safe in data-drops/
+    // and loads at the API's next start. Chorus's side owns asking again.
+    if !fresh && data_outcome(&drops, &name).is_none() { return Ok(None); }
+    // placed now: restart so the diary's loader sees it
+    if fresh && !run_ok(&inst.restart) {
         // nothing restarted: the drop loads at the API's next start, so the answer waits for it
         return Ok(None);
     }
@@ -773,7 +778,8 @@ fn install_data(inst: &Installer, id: &str, want: &str) -> R<Option<String>> {
         match data_outcome(&drops, &name) {
             Some(Ok(())) => {
                 if placed.exists() { let _ = fs::remove_file(&placed); }
-                return installed(if came_back || run_ok(&inst.health) { "healthy" } else { "not healthy" });
+                // the loader answers before the API serves: wait the health window again, not one look
+                return installed(if came_back || healthy(inst) { "healthy" } else { "not healthy" });
             }
             Some(Err(why)) => { let _ = fs::remove_file(&src); return Err(why); }
             None => {}
@@ -789,9 +795,13 @@ fn install_data(inst: &Installer, id: &str, want: &str) -> R<Option<String>> {
             let why = "the API is serving but its diary did not load the drop (is it new enough, #5155, with an embedded store?)";
             let refused = drops.join("refused");
             let _ = fs::create_dir_all(&refused);
-            let _ = fs::write(refused.join(format!("{name}.why")), why);
-            if fs::rename(&placed, refused.join(&name)).is_ok() { let _ = fs::remove_file(&src); return Err(why.to_string()); }
-            continue; // it moved under us: read the diary's outcome again
+            // the move first, the reason after: a drop the diary answered meanwhile keeps the diary's reason
+            if fs::rename(&placed, refused.join(&name)).is_ok() {
+                let _ = fs::write(refused.join(format!("{name}.why")), why);
+                let _ = fs::remove_file(&src);
+                return Err(why.to_string());
+            }
+            // it moved under us, or the move failed: the next pass reads the outcome, bounded below
         }
         if t.elapsed() >= data_timeout() { return Ok(None); }
         sleep(Duration::from_millis(500));
@@ -844,7 +854,7 @@ pub fn install_pending(inst: &Installer) -> Vec<String> {
         let acted = match data_drop_digest(&manifest) {
             Some(want) => match install_data(inst, &id, &want) {
                 Ok(Some(t)) => Ok(t),
-                Ok(None) => { out.push(format!("{id}: the diary has not answered the data drop yet; no receipt, the next run asks again")); continue; }
+                Ok(None) => { out.push(format!("{id}: the diary has not answered the data drop yet; no receipt, the drop waits in {DATA_DROPS}/ for the API's next start")); continue; }
                 Err(why) => Err(why),
             },
             None => install_one(inst, &id),

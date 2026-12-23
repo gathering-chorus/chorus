@@ -644,9 +644,12 @@ fn main() {
     // #5155 AC2 — waiting data drops (the product installer's, data-drops/) load into a side copy of
     // the store, swapped in whole, before anything opens it for serving (see drops.rs)
     if let Some(dd) = drops::dir() {
-        for (level, line) in drops::load_at_start(&s.store_kind, &s.store_path, &dd) {
+        let lines = drops::load_at_start(&s.store_kind, &s.store_path, &dd);
+        for (level, line) in &lines {
             reqlog::log(level, "api.data.drops", &format!("{PRODUCT}-api: {line}"));
         }
+        // the previous store could not be put back: opening the store would serve an empty one
+        if drops::must_stop(&lines) { std::process::exit(2); }
     }
     // #4524 — one engine for rows and for sign-in: an embedded product never reaches
     // for a remote store (or its credential) to learn who its people are.

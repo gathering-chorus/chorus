@@ -42,7 +42,8 @@ fn account(t: &Path, diary: Diary) -> PathBuf {
     let each = |act: &str| format!("for f in '{dd}'/*.trig; do [ -f \"$f\" ] && {act}; done\n");
     let act = match diary {
         Diary::Loads => format!("mkdir -p '{dd}/loaded'\n{}", each(&format!("mv \"$f\" '{dd}/loaded/'"))),
-        Diary::Slow => format!("( sleep 2; mkdir -p '{dd}/loaded'; {}) >/dev/null 2>&1 &\n", each(&format!("mv \"$f\" '{dd}/loaded/'")).replace('\n', " ")),
+        // loads after the first health wait has run out, and serves half a second after it loaded
+        Diary::Slow => format!("( sleep 4; mkdir -p '{dd}/loaded'; {}; sleep 0.5; touch '{}/serving' ) >/dev/null 2>&1 &\n", each(&format!("mv \"$f\" '{dd}/loaded/'")).replace('\n', " "), t.display()),
         Diary::Refuses => format!("mkdir -p '{dd}/refused'\n{}", each(&format!("echo 'broken TriG at line 1' > \"$f.why\" && mv \"$f\" \"$f.why\" '{dd}/refused/'"))),
         Diary::Loses => each("rm \"$f\""),
         Diary::Ignores | Diary::Sick => String::new(),
@@ -50,18 +51,21 @@ fn account(t: &Path, diary: Diary) -> PathBuf {
     exec(&t.join("restart"), &format!("#!/bin/sh\necho restart >> '{}/restarts'\n{act}exit 0\n", t.display()));
     let health = match diary {
         Diary::Sick => "#!/bin/sh\nexit 1\n".to_string(),
-        // a slow diary serves only once it has loaded (the loader runs before the API serves)
-        Diary::Slow => format!("#!/bin/sh\nls '{dd}'/loaded/*.trig >/dev/null 2>&1\n"),
+        // a slow diary serves only after it has loaded (the loader runs before the API serves)
+        Diary::Slow => format!("#!/bin/sh\n[ -f '{}/serving' ]\n", t.display()),
         _ => "#!/bin/sh\nexit 0\n".to_string(),
     };
     exec(&t.join("health"), &health);
     root
 }
 
-fn run_installer(t: &Path, root: &Path) -> String {
+fn run_installer(t: &Path, root: &Path) -> String { run_installer_with(t, root, "1", "4") }
+
+/// the installer with its health wait and its wait for the diary's answer, in seconds
+fn run_installer_with(t: &Path, root: &Path, health_secs: &str, data_secs: &str) -> String {
     let o = Command::new(env!("CARGO_BIN_EXE_product-installer"))
         .env("PRODUCT_ROOT", root).env("PRODUCT_RESTART", t.join("restart")).env("PRODUCT_HEALTH", t.join("health"))
-        .env("PRODUCT_HEALTH_TIMEOUT_SECS", "1").env("PRODUCT_DATA_TIMEOUT_SECS", "4").output().unwrap();
+        .env("PRODUCT_HEALTH_TIMEOUT_SECS", health_secs).env("PRODUCT_DATA_TIMEOUT_SECS", data_secs).output().unwrap();
     String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
 }
 
@@ -141,18 +145,42 @@ fn negative_proof_an_api_that_does_not_come_back_gets_no_receipt() {
     let _ = fs::remove_dir_all(&t);
 }
 
-/// NEGATIVE PROOF: a diary that loads after the health wait has run out is still answered
-/// installed, and the drop is never moved to refused/ under the loader.
+/// NEGATIVE PROOF: a diary that loads after the health wait has run out, and serves only after
+/// it has loaded, is still answered installed AND healthy (Silas 03:56, release:776: one look at the
+/// instant of the load said not healthy), and the drop is never moved to refused/ under the loader.
+/// The answer wait (30 s) is far beyond the load (4 s), so the proof does not hang on the clock.
 #[test]
 fn negative_proof_a_load_slower_than_the_health_wait_is_installed_not_refused() {
     let t = tmp("slow");
     let root = account(&t, Diary::Slow);
     fs::write(t.join("d.trig"), DATA).unwrap();
     let sha = stage_data(&root.to_string_lossy(), "6-data", &t.join("d.trig").to_string_lossy(), 5155).unwrap();
-    let out = run_installer(&t, &root);
+    let out = run_installer_with(&t, &root, "2", "30");
     let receipt = fs::read_to_string(root.join("receipts/6-data.installed")).unwrap_or_else(|_| panic!("not installed: {out}"));
     assert!(receipt.contains(&format!("data\t{sha}")) && receipt.contains("api\thealthy"), "{receipt}");
     assert!(!root.join(DATA_DROPS).join("refused/6-data.trig").exists(), "moved to refused/ under the loader");
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// NEGATIVE PROOF (Silas 03:57, option b; release:796): asked again about a drop it already
+/// placed and the diary has not answered, the installer neither restarts nor waits, so releases
+/// queued behind it are not held up, and the drop stays waiting in data-drops/, never refused.
+#[test]
+fn negative_proof_a_re_ask_neither_restarts_nor_waits() {
+    let t = tmp("reask");
+    let root = account(&t, Diary::Sick);
+    fs::write(t.join("d.trig"), DATA).unwrap();
+    stage_data(&root.to_string_lossy(), "9-data", &t.join("d.trig").to_string_lossy(), 5155).unwrap();
+    run_installer(&t, &root);
+    assert_eq!(restarts(&t), 1, "the first ask restarts once");
+    let began = std::time::Instant::now();
+    let out = run_installer(&t, &root);
+    // a run that waited would take the health wait plus the answer wait, 5 s here
+    assert!(began.elapsed() < std::time::Duration::from_secs(3), "the re-ask waited {:?}: {out}", began.elapsed());
+    assert_eq!(restarts(&t), 1, "the re-ask restarted the API");
+    assert!(out.contains("has not answered"), "{out}");
+    assert_eq!(waiting(&root), vec!["9-data.trig".to_string()], "the drop left data-drops/");
+    assert!(!root.join("receipts/9-data.refused").exists() && !root.join("receipts/9-data.installed").exists());
     let _ = fs::remove_dir_all(&t);
 }
 

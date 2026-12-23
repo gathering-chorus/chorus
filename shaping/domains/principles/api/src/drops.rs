@@ -36,21 +36,28 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Move a drop into `sub`; when the rename fails, copy it there and remove it, so a drop is never
-/// left waiting after its outcome is known.
+/// Move a drop into `sub` by one rename, never a copy: the drop is in exactly one place, so an
+/// outcome the installer reads is never beside a drop that still waits. False when it did not move.
 fn move_into(file: &Path, sub: &Path) -> bool {
     let _ = fs::create_dir_all(sub);
     let Some(name) = file.file_name() else { return false };
-    let to = sub.join(name);
-    fs::rename(file, &to).is_ok() || (fs::copy(file, &to).is_ok() && fs::remove_file(file).is_ok())
+    fs::rename(file, sub.join(name)).is_ok()
 }
 
-/// One line of what the loader did, with its log level: "info" when it went as meant, "warn" otherwise.
+/// One line of what the loader did, with its log level: "info" when it went as meant, "warn"
+/// otherwise, and "error" when the API must not start (see `must_stop`).
 pub type Line = (&'static str, String);
 
+/// True when a line says the API must not open its store: the caller exits instead of serving.
+pub fn must_stop(lines: &[Line]) -> bool {
+    lines.iter().any(|(level, _)| *level == "error")
+}
+
 /// Load every waiting drop into the store at `store_path` (embedded stores only), all or none.
-/// Every waiting drop leaves the start answered: moved to loaded/ or to refused/ with a `.why`.
-/// Returns what it did, one line each; never stops the API from starting.
+/// A loaded drop moves to loaded/, a refused one to refused/ and then gets its `.why`. A drop whose
+/// move fails, or that waits behind a store that is not embedded, stays waiting and is named in a
+/// warn line. An "error" line (the previous store could not be put back) means the API must not
+/// start: opening the store then would build an empty one at the live path.
 pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
     let store_path = match store_path.trim_end_matches('/') { "" => store_path, p => p };
@@ -61,8 +68,9 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
     // put it back before anything opens the store, so the next open never builds an empty one
     if store_kind == "embedded" && !live.exists() && prev.exists() {
         if let Err(e) = fs::rename(&prev, live) {
-            // the previous store is the only copy: touch nothing, load nothing
-            out.push(("warn", format!("the store is missing after an interrupted swap and the previous store could not be put back ({e}): no data drop is loaded and {} is left as it is", prev.display())));
+            // the previous store is the only copy: touch nothing, load nothing, and do not serve,
+            // since opening the store now would build an empty one at the live path
+            out.push(("error", format!("the store is missing after an interrupted swap and the previous store could not be put back ({e}): the API does not start, no data drop is loaded and {} is left as it is", prev.display())));
             return out;
         }
         out.push(("warn", "the store was missing after an interrupted swap: the previous store is put back".to_string()));
@@ -84,14 +92,19 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
         Ok(())
     })();
     let names = |v: &[PathBuf]| v.iter().filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>().join(", ");
-    let refuse_all = |why_of: &dyn Fn(&PathBuf) -> String| {
+    // the move first, the reason after: a drop that could not move stays waiting with no `.why`
+    // beside a refused/ copy that does not exist; returns the drops that stayed waiting
+    let refuse_all = |why_of: &dyn Fn(&PathBuf) -> String| -> Vec<PathBuf> {
         let refused = dir.join("refused");
-        let _ = fs::create_dir_all(&refused);
+        let mut stuck = Vec::new();
         for d in &drops {
             let name = d.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let _ = fs::write(refused.join(format!("{name}.why")), why_of(d));
-            move_into(d, &refused);
+            if move_into(d, &refused) { let _ = fs::write(refused.join(format!("{name}.why")), why_of(d)); } else { stuck.push(d.clone()); }
         }
+        stuck
+    };
+    let still_waiting = |out: &mut Vec<Line>, stuck: Vec<PathBuf>| if !stuck.is_empty() {
+        out.push(("warn", format!("data drops refused but could not be moved to refused/, so they wait for the next start: {}", names(&stuck))));
     };
     match loaded {
         Ok(()) => {
@@ -101,8 +114,9 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
                 if !live.exists() && prev.exists() { let _ = fs::rename(&prev, live); }
                 let _ = fs::remove_dir_all(&side);
                 let why = "the drops loaded into the side copy but the swap failed: the store is unchanged".to_string();
-                refuse_all(&|_| why.clone());
+                let stuck = refuse_all(&|_| why.clone());
                 out.push(("warn", format!("{} data drop(s) refused: {why}", drops.len())));
+                still_waiting(&mut out, stuck);
                 return out;
             }
             let stuck: Vec<PathBuf> = drops.iter().filter(|d| !move_into(d, &dir.join("loaded"))).cloned().collect();
@@ -116,14 +130,16 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
         Err((None, why)) => {
             let _ = fs::remove_dir_all(&side);
             let why = format!("the side copy of the store could not be made, the store is unchanged: {why}");
-            refuse_all(&|_| why.clone());
+            let stuck = refuse_all(&|_| why.clone());
             out.push(("warn", format!("{} data drop(s) refused: {why}", drops.len())));
+            still_waiting(&mut out, stuck);
         }
         Err((Some(bad), why)) => {
             let _ = fs::remove_dir_all(&side);
             let bad_name = bad.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            refuse_all(&|d| if *d == bad { why.clone() } else { format!("refused with {bad_name}, which did not load: {why}") });
+            let stuck = refuse_all(&|d| if *d == bad { why.clone() } else { format!("refused with {bad_name}, which did not load: {why}") });
             out.push(("warn", format!("data drops refused, the store is unchanged ({bad_name}): {why}")));
+            still_waiting(&mut out, stuck);
         }
     }
     out
@@ -213,6 +229,48 @@ mod tests {
         assert_eq!(fs::read_to_string(&s).unwrap(), "not a store", "the store was touched");
         assert!(waiting(&d).is_empty(), "a drop was left waiting");
         assert!(d.join("refused/1-data.trig").exists() && d.join("refused/1-data.trig.why").exists());
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    /// NEGATIVE PROOF (Silas 03:56, drops.rs:66): when the previous store cannot be put back, the
+    /// loader says the API must not start, and the previous store, the only copy, is untouched.
+    #[test]
+    fn negative_proof_a_failed_put_back_stops_the_api_and_keeps_the_previous_store() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tmp("putback");
+        let s = store_with_old(&t);
+        let prev = format!("{s}.prev");
+        fs::rename(&s, &prev).unwrap();
+        let d = t.join("data-drops"); fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("1-data.trig"), NEW).unwrap();
+        // a folder that refuses the rename back
+        fs::set_permissions(&t, fs::Permissions::from_mode(0o555)).unwrap();
+        let out = load_at_start("embedded", &s, &d);
+        fs::set_permissions(&t, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(must_stop(&out), "the API would open an empty store: {out:?}");
+        assert!(out[0].1.contains("does not start"), "{out:?}");
+        assert!(Path::new(&prev).exists() && !Path::new(&s).exists(), "the previous store moved or a live one was made");
+        assert!(d.join("1-data.trig").exists(), "a drop was loaded or moved behind a missing store");
+        // the check tells the states apart: a put-back that works does not stop the API
+        let out = load_at_start("embedded", &s, &d);
+        assert!(!must_stop(&out), "{out:?}");
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    /// NEGATIVE PROOF (Silas 03:56, drops.rs:45): a drop whose move to loaded/ fails stays in one
+    /// place, still waiting, and is named; no copy of it appears where the installer reads outcomes.
+    #[test]
+    fn negative_proof_a_drop_that_cannot_move_is_never_in_two_places() {
+        let t = tmp("move");
+        let s = store_with_old(&t);
+        let d = t.join("data-drops"); fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("1-data.trig"), NEW).unwrap();
+        fs::write(d.join("loaded"), "a file where loaded/ would be").unwrap();
+        let out = load_at_start("embedded", &s, &d);
+        assert!(out.iter().any(|(l, m)| *l == "warn" && m.contains("could not be moved to loaded/") && m.contains("1-data.trig")), "{out:?}");
+        assert!(d.join("1-data.trig").exists(), "the drop left data-drops/ without an outcome");
+        assert!(d.join("loaded").is_file(), "a loaded/ copy appeared");
+        assert!(!must_stop(&out), "{out:?}");
         let _ = fs::remove_dir_all(&t);
     }
 
