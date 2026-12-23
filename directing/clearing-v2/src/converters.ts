@@ -28,7 +28,7 @@ export function toClearingMessage(event: NostrEvent, role: string, tick: boolean
     from: role,
     text: event.content,
     ts: new Date(event.created_at * 1000).toISOString(),
-    type: role === 'jeff' ? 'jeff-input' : 'role-response',
+    type: role === 'jeff' ? 'jeff-input' : role === 'shell' ? 'system' : 'role-response',
     visible: true,
     pubkey: event.pubkey,
     room: roomOf(event),
