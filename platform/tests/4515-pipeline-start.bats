@@ -2,6 +2,7 @@
 # @test-type: unit — a stand-in dagu records its arguments; no live scheduler
 # @domain: pipelines
 # @card: 4515 · owner: wren
+# Covers #5132 — AC2 case no_entry_path_reaches_cicd_without_card_check (Kade)
 # What Jeff sees (2026-10-14): `chorus-<product> [stream]` starts that
 # product's pipeline for a card. chorus-werk, chorus-athena and chorus-borg
 # all run pipeline-start; a pipeline with no generated workflow is refused by
@@ -16,8 +17,13 @@ setup() {
   W="$CHORUS_WERK_BASE/wren-4515"
   mkdir -p "$CHORUS_HOME" "$W/platform/pipelines"
   for p in cicd athena borg-prove; do touch "$W/platform/pipelines/$p.yaml"; done
+  # #5132 — the `card` pipeline is read from CANONICAL ($CHORUS_HOME), the pre-werk bootstrap, never the werk
+  mkdir -p "$CHORUS_HOME/platform/pipelines"; touch "$CHORUS_HOME/platform/pipelines/card.yaml"
   # #4579 — cicd reads the card's diff (model changes start as athena), so the werk is a repo
   git -C "$W" init -q && git -C "$W" config user.email t@t && git -C "$W" config user.name t && git -C "$W" add -A && git -C "$W" commit -qm base && git -C "$W" update-ref refs/remotes/origin/main HEAD
+  # #5132 — the cicd build-entry gate needs a card.check.passed receipt for HEAD. The other tests are not
+  # testing the gate, so setup satisfies it; the gate's own test (#5132) removes/stales it to prove the refusal.
+  printf '%s\n' "$(git -C "$W" rev-parse HEAD)" > "$W/.werk-check-passed"
   export DAGU="$BATS_TEST_TMPDIR/dagu"
   printf '#!/bin/sh\necho "$@" > "%s/args"\n' "$BATS_TEST_TMPDIR" > "$DAGU"; chmod +x "$DAGU"
 }
@@ -33,10 +39,19 @@ setup() {
   done
 }
 
-@test "werk-v2 is the cicd starter, unchanged" {
+# #5132 — /cw (werk-v2) DIRECT routes through the card pipeline (re-check -> fresh receipt), NOT a direct cicd
+# start (that would skip the check). athena's success handler keeps the direct cicd start.
+@test "#5132: werk-v2 direct routes through card.yaml; athena-handler starts cicd" {
+  # direct /cw: no DAG_NAME -> pipeline-start card -> enqueue canonical card.yaml
   run "$ROOT/platform/scripts/werk-v2" 4515 wren
-  [ "$status" -eq 0 ]
-  [[ "$(cat "$BATS_TEST_TMPDIR/args")" == *" enqueue $W/platform/pipelines/cicd.yaml -- CARD=4515 ROLE=wren" ]] || return 1
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$(cat "$BATS_TEST_TMPDIR/args")" == *" enqueue $CHORUS_HOME/platform/pipelines/card.yaml -- CARD=4515 ROLE=wren" ]] || { echo "$(cat "$BATS_TEST_TMPDIR/args")"; return 1; }
+  # athena's success handler: DAG_NAME=athena -> re-emit the HEAD receipt, then start cicd directly (gate finds it)
+  rm -f "$BATS_TEST_TMPDIR/args"
+  DAG_NAME=athena DAG_RUN_ID=run-x run "$ROOT/platform/scripts/werk-v2" 4515 wren
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$(cat "$BATS_TEST_TMPDIR/args")" == *" enqueue $W/platform/pipelines/cicd.yaml -- CARD=4515 ROLE=wren" ]] || { echo "$(cat "$BATS_TEST_TMPDIR/args")"; return 1; }
+  [ "$(cat "$W/.werk-check-passed")" = "$(git -C "$W" rev-parse HEAD)" ] || { echo "athena did not re-emit the HEAD receipt"; return 1; }
 }
 
 @test "negative proof: an unknown pipeline is refused by name and never enqueued" {
@@ -120,4 +135,45 @@ setup() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ "$(cat "$BATS_TEST_TMPDIR/pair-args")" = "rerun 4515 wren" ] || return 1
   [[ "$(cat "$BATS_TEST_TMPDIR/args")" == *" enqueue $W/platform/pipelines/cicd.yaml"* ]] || return 1
+}
+
+# #5132 — pipeline-start reads the `card` bootstrap pipeline from CANONICAL ($CHORUS_HOME), every other
+# pipeline from the werk. Scoped to pipeline==card so a stale canonical copy can never bypass the werk.
+@test "#5132: pipeline-start card enqueues canonical card.yaml; a werk card.yaml never bypasses it" {
+  run "$ROOT/platform/scripts/pipeline-start" card 4515 wren
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$(cat "$BATS_TEST_TMPDIR/args")" == *" enqueue $CHORUS_HOME/platform/pipelines/card.yaml -- CARD=4515 ROLE=wren" ]] || { echo "$(cat "$BATS_TEST_TMPDIR/args")"; return 1; }
+  # NEGATIVE PROOF: `card` reads CANONICAL only — remove the canonical card.yaml but PUT one in the werk;
+  # card still refuses (it never reads the werk copy), so a werk card.yaml can't bootstrap the pipeline.
+  rm -f "$CHORUS_HOME/platform/pipelines/card.yaml"; touch "$W/platform/pipelines/card.yaml"; rm -f "$BATS_TEST_TMPDIR/args"
+  run "$ROOT/platform/scripts/pipeline-start" card 4515 wren
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no canonical workflow"* ]] || { echo "$output"; return 1; }
+  [ ! -f "$BATS_TEST_TMPDIR/args" ]
+}
+
+# #5132 AC2/AC3 — the full invariant at the cicd build-entry: a card reaches cicd ONLY carrying a
+# card.check.passed receipt for its CURRENT HEAD (every path PRODUCES it via werk-check-receipt; the gate
+# REFUSES without one or on a stale HEAD). cicd-land is a separate pipeline and never passes this entry.
+@test "#5132: cicd enqueues with a HEAD receipt; refused with none, refused on a stale HEAD" {
+  # positive: setup wrote the receipt for HEAD -> cicd passes the gate and enqueues
+  run "$ROOT/platform/scripts/pipeline-start" cicd 4515 wren
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$(cat "$BATS_TEST_TMPDIR/args")" == *" enqueue $W/platform/pipelines/cicd.yaml -- CARD=4515 ROLE=wren" ]] || return 1
+
+  # NEGATIVE PROOF 1: no receipt -> refused by name, nothing enqueued
+  rm -f "$W/.werk-check-passed" "$BATS_TEST_TMPDIR/args"
+  run "$ROOT/platform/scripts/pipeline-start" cicd 4515 wren
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no card.check.passed receipt"* ]] || { echo "$output"; return 1; }
+  [ ! -f "$BATS_TEST_TMPDIR/args" ]
+
+  # NEGATIVE PROOF 2: a receipt for a stale HEAD (a commit landed since the check) -> refused, nothing enqueued
+  printf '%s\n' "$(git -C "$W" rev-parse HEAD)" > "$W/.werk-check-passed"
+  git -C "$W" commit -q --allow-empty -m "unchecked fix commit"
+  rm -f "$BATS_TEST_TMPDIR/args"
+  run "$ROOT/platform/scripts/pipeline-start" cicd 4515 wren
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"must be re-checked before cicd"* ]] || { echo "$output"; return 1; }
+  [ ! -f "$BATS_TEST_TMPDIR/args" ]
 }

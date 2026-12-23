@@ -104,7 +104,7 @@ pub fn count_messages(rows: &[MessageRow], today: &str) -> Counts {
 
 /// A string field of a one-line JSON object. Spaces around the colon are
 /// allowed: a writer that adds one must not drop the line (Kade, #4634).
-fn json_str<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+pub fn json_str<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let k = format!("\"{key}\"");
     let mut from = 0;
     while let Some(i) = line[from..].find(&k) {

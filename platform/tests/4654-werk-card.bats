@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # @test-type: unit — the card pipeline's steps, with stubs for the runner, the starter and the nudge
 # @domain: cicd
+# Covers #5132 — AC3 case direct_pull_or_cicd_without_card_run_is_refused (Kade)
 # What Jeff sees (#4654): a card's run starts at its pull. The role is told how
 # to say its code is done; only that role's "done" moves the card on (Jeff may
 # end it); and the hand-off starts athena for a model card, cicd for any other.
@@ -12,6 +13,8 @@ setup() {
   export CHORUS_HOME="$T/home" CHORUS_WERK_BASE="$T/werks" HOME="$T"
   mkdir -p "$CHORUS_HOME/platform/scripts" "$CHORUS_WERK_BASE"
   printf '#!/bin/sh\nexit 0\n' > "$CHORUS_HOME/platform/scripts/chorus-log"
+  # #5132 — werk-card check calls the real werk-check-receipt (it resolves $CH/platform/scripts); put it there
+  cp "$ROOT/platform/scripts/werk-check-receipt" "$CHORUS_HOME/platform/scripts/werk-check-receipt"
   # stubs record what they were asked to do
   printf '#!/bin/sh\necho "runner ROLE=$ROLE $*" >> "%s/calls"\n[ -n "$STUB_RUNNER_FAIL" ] && { echo refused; exit 1; }\nexit 0\n' "$T" > "$T/runner"
   printf '#!/bin/sh\necho "start $*" >> "%s/calls"\necho "enqueued $1"\n' "$T" > "$T/start"
@@ -41,9 +44,22 @@ werk_with() { # a card's werk off a main, with the named file changed
   ! grep -q "^nudge" "$T/calls" || return 1
 }
 
-@test "check: the card's role saying done passes" {
+@test "check: the card's role saying done passes and emits the card.check.passed receipt for HEAD" {
+  werk_with 4654 platform/scripts/x.sh
   run "$WC" check 4654 kade kade done
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  # #5132 — the check produces the ONE receipt (werk-check-receipt): the werk marker holds the werk HEAD,
+  # which the cicd build-entry gate pins against. This is the card.yaml path PRODUCING the receipt.
+  head="$(git -C "$CHORUS_WERK_BASE/kade-4654" rev-parse HEAD)"
+  [ "$(cat "$CHORUS_WERK_BASE/kade-4654/.werk-check-passed")" = "$head" ] || { echo "receipt: got $(cat "$CHORUS_WERK_BASE/kade-4654/.werk-check-passed" 2>&1), want $head"; return 1; }
+}
+
+# #5132 NEGATIVE PROOF: a done that cannot emit the receipt (no werk) FAILS — the check never passes
+# silently without producing the receipt the cicd gate requires.
+@test "#5132 NP: done with no werk fails because the check receipt cannot be produced" {
+  run "$WC" check 4654 kade kade done
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"check receipt failed"* ]] || { echo "$output"; return 1; }
 }
 
 @test "negative proof: done from another role fails" {

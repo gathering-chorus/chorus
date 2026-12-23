@@ -96,7 +96,7 @@ pub fn resolve_from(card: &str, role: Option<String>, base: &str) -> Result<Card
     let sources = changed_sources(&werk, CARD_RANGE).map_err(|e| format!("card #{card}: {e}"))?;
     if sources.is_empty() {
         return Err(format!(
-            "card #{card}: no model change — {CARD_RANGE} in {werk} touches no model source (roles/*/ontology/*.ttl, designing/schemas/model-retirements.jsonl)"
+            "card #{card}: no model change — {CARD_RANGE} in {werk} touches no model source (roles/*/ontology/*.ttl, designing/schemas/model-retirements.jsonl, designing/schemas/row-changes.jsonl)"
         ));
     }
     Ok(Card { card, role, werk, sources, commit: None, since: None })

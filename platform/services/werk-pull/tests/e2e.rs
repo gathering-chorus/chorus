@@ -1,4 +1,5 @@
 // @domain: builds — placed by chorus-crawl's domain rules (#4538)
+// Covers #5132 — AC1 case pull_routes_through_card_pipeline (Kade)
 //! Real end-to-end: actual `git` on temp repos + PATH-shimmed `cards` and `gh`.
 //! Proves pull() against the v6 diagram (gh = process holder): worktree off
 //! origin/main, branch pushed so gh has a ref, gh state registered, board WIP —
@@ -11,7 +12,7 @@ use std::sync::Mutex;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use werk_pull::{lock, pull};
+use werk_pull::{classify_entry, lock, pull, route_pull, PullEntry};
 
 fn nanos() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
@@ -290,4 +291,40 @@ fn e2e_pull_into_declared_target_repo() {
         String::from_utf8_lossy(&out.stdout).contains("kade-7101"),
         "target repo administers the worktree"
     );
+}
+
+// #5132 AC1 — the PUBLIC werk-pull entry routes every pull through the card pipeline
+// (`pipeline-start card`) and makes NO worktree; only the internal `pull-internal` subcommand
+// reaches pull(). This retires the direct-to-pull() path at the public door (AC3's receipt
+// gate at the cicd entry is the complementary half: a receipt-less run is refused there).
+#[test]
+fn pull_routes_through_card_pipeline() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let home = tmp("rp-home");
+    let scripts = home.join("platform/scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    // stub pipeline-start: record its argv so we can assert the card pipeline was the target.
+    let ps_log = tmp("rp-ps").join("calls");
+    write_exec(
+        &scripts.join("pipeline-start"),
+        &format!("#!/bin/sh\necho \"$@\" >> \"{}\"\n", ps_log.display()),
+    );
+    let werk_base = tmp("rp-werk");
+
+    // PUBLIC entry (no subcommand) -> routes to `pipeline-start card <card> <role>`.
+    let out = route_pull(&["7001".to_string(), "kade".to_string()], &home, &werk_base, None)
+        .expect("public entry routes");
+    let logged = fs::read_to_string(&ps_log).unwrap_or_default();
+    assert!(logged.contains("card 7001 kade"), "public pull enqueues the card pipeline: {logged:?} / {out}");
+    // NEGATIVE PROOF: the public entry must NOT reach pull() -> no worktree. If the direct path
+    // were still live (route reaching pull()), kade-7001 would exist here and this assert fails.
+    assert!(
+        !werk_base.join("kade-7001").exists(),
+        "public entry made a worktree — it reached pull() instead of enqueuing the card pipeline"
+    );
+
+    // classify_entry is the pure seam: only `pull-internal` (what card.yaml's step calls) is Internal.
+    assert_eq!(classify_entry(None), PullEntry::Public);
+    assert_eq!(classify_entry(Some("7001")), PullEntry::Public);
+    assert_eq!(classify_entry(Some("pull-internal")), PullEntry::Internal);
 }

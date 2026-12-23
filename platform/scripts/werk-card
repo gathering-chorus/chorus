@@ -33,7 +33,11 @@ case "$cmd" in
 pull)
   card="${1:-}"; role="${2:-}"
   [[ "$card" =~ ^[0-9]+$ && -n "$role" ]] || die "usage: werk-card pull CARD ROLE"
-  out=$(ROLE="$role" "$RUNNER" call werk-pull "card=$card" atomic=true 2>&1) || die "#$card: werk-pull refused: $out"
+  # #5132 — call the INTERNAL raw entry, not the public werk-pull. The public verb now ROUTES
+  # (run_pull -> pipeline-start card), so calling it here would re-enqueue card.yaml -> loop.
+  # werk-pull-internal carries `pull-internal` through the runner's uid-forward as argv, so
+  # classify_entry sees Internal and reaches pull() directly — no env, no spoofable flag.
+  out=$(ROLE="$role" "$RUNNER" call werk-pull-internal "card=$card" 2>&1) || die "#$card: werk-pull-internal refused: $out"
   spine card.pulled "$role" "card=$card" "run=${DAG_RUN_ID:-}"
   say "#$card pulled for $role"
   nudge "$role" "#$card is pulled and its werk is ready. Code it; when it is done: \`$(done_cmd "$card" "$role")\` (or decision=stop to end the run)"
@@ -49,7 +53,14 @@ check)
     esac
   fi
   case "$decision" in
-    done) spine card.coded "$role" "card=$card"; say "#$card: $role says the code is done" ;;
+    done)
+      spine card.coded "$role" "card=$card"
+      # #5132 — emit the ONE check receipt via the shared helper. card.yaml's check, pair check and
+      # mob check all call werk-check-receipt, so cicd's build-entry gate (AC3) has exactly one producer
+      # to verify and no replica can drift. A new HEAD must pass its path's check again before cicd.
+      r=$(bash "$S/werk-check-receipt" "$card" "$role" 2>&1) || die "#$card: check receipt failed: $r"
+      say "#$card: $role says the code is done — $r"
+      ;;
     stop) die "#$card: $by ended the run before the code was done" ;;
     *) die "#$card: '$decision' is not done or stop" ;;
   esac

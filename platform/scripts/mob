@@ -193,7 +193,12 @@ check)
       head="$(werk_head "${driver:-}" "$card")"
       for n in "${seats[@]}"; do passed "$card" "$run" "$n" "$head" || die "#$card: $n has not verified mob run $run at ${head:0:9}"; done
       spine mob.verified.all system "card=$card" "run_id=$run"
-      say "#$card: every seat verified mob run $run" ;;
+      # #5132 — every seat verified THIS HEAD = the mob's check, so emit the ONE receipt via
+      # werk-check-receipt (same producer as card.yaml's check and pair's green; no replica).
+      # cicd's build-entry (AC3) refuses a run whose card has no receipt for this HEAD.
+      [ -n "${driver:-}" ] || die "#$card: no driver for the open mob run; cannot emit the check receipt"
+      r=$(bash "$S/werk-check-receipt" "$card" "$driver" 2>&1) || die "#$card: check receipt failed after verified: $r"
+      say "#$card: every seat verified mob run $run — $r" ;;
     *) die "#$card: '$decision' is not verified, fail or stop" ;;
   esac
   ;;

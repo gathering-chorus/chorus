@@ -2790,6 +2790,50 @@ fn buzz_relay_host() -> Option<String> { pulse_env("PULSE_BUZZ_RELAY_HOST") }
 /// Since the 10-25 cutover the relay refuses any other; without it the reader is unmeasured.
 fn buzz_auth_relay_url() -> Option<String> { pulse_env("BUZZ_AUTH_RELAY_URL") }
 
+/// #5132 AC4 — the card-flow drift sensor's pass. Streams the live spine and keeps
+/// the lines whose Boston day is the last day or the one before (the sensor runs
+/// daily, so a day-granular lookback reuses the tested boston_day, offset and all),
+/// then counts the two INDEPENDENT signals with sensor_run::card_flow_counts. A
+/// bypass — cards reached WIP with zero card-pipeline runs — reds (exit 1); activity,
+/// or a quiet window, is green (a tally line and exit 0); a spine it cannot read is
+/// unmeasured (exit 3), never a false green. The 10-minute sensor framework records
+/// the SensorRun and emits the owner-routed event; this pass only reads and reports.
+fn run_card_flow(args: &[String]) -> i32 {
+    use std::io::BufRead;
+    if let Some(bad) = args.iter().find(|a| a.as_str() != "--dry-run") {
+        eprintln!("chorus-crawl card-flow: unknown arg {bad} — nothing ran");
+        return 2;
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let spine = std::env::var("CHORUS_SPINE").unwrap_or_else(|_| format!("{home}/.chorus/chorus.log"));
+    let cutoff = chorus_crawl::readings::boston_day(&chorus_crawl::iso_from_secs(now_secs().saturating_sub(86_400))).unwrap_or_default();
+    let file = match std::fs::File::open(&spine) {
+        Ok(f) => f,
+        Err(e) => { println!("card-flow: UNMEASURED — cannot read {spine} ({e}); nothing counted"); return chorus_crawl::sensor_run::UNMEASURED_EXIT; }
+    };
+    // streamed line by line: the spine is gigabytes, never read whole into memory;
+    // only the window's lines are kept
+    let lines: Vec<String> = std::io::BufReader::new(file)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .filter(|l| chorus_crawl::readings::json_str(l, "timestamp")
+            .and_then(chorus_crawl::readings::boston_day)
+            .map(|d| d >= cutoff)
+            .unwrap_or(false))
+        .collect();
+    let (pulls, runs) = chorus_crawl::sensor_run::card_flow_counts(lines.iter().map(String::as_str));
+    if chorus_crawl::sensor_run::card_flow_outcome(pulls, runs) == "red" {
+        // the finding is the last line, so run_reason carries it onto the event
+        println!("card-flow: {pulls} card(s) moved to WIP in the window but {runs} card-pipeline run(s) started — cards are reaching WIP outside the card pipeline (a routing bypass, #5132)");
+        return 1;
+    }
+    // green: a tally line (so the run reads measured, never a bare exit 0) and the reason in plain words
+    println!("card-flow: create 0 · update 0 · unchanged {}", pulls + runs);
+    println!("card-flow: {pulls} card(s) to WIP, {runs} card-pipeline run(s) in the window — no bypass");
+    0
+}
+
 fn main() {
     // #4446 — under launchd, a failed run is logged as service.failed (shared/service_lifecycle.rs).
     service_lifecycle::run_as_job();
@@ -2819,6 +2863,11 @@ fn main() {
     }
     if let Some(which) = argv.get(1).filter(|a| matches!(a.as_str(), "messages" | "events")) {
         std::process::exit(run_readings(which, &argv[2..]));
+    }
+    // #5132 AC4 — `card-flow`: the card-pipeline drift sensor's pass (run_sensor
+    // starts it as this binary; its default pass arm routes the name here).
+    if argv.get(1).map(String::as_str) == Some("card-flow") {
+        std::process::exit(run_card_flow(&argv[2..]));
     }
     // #4485 — `infra`: machines and their disks.
     if argv.get(1).map(String::as_str) == Some("infra") {

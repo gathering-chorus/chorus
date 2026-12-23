@@ -56,10 +56,18 @@ EOF
   [ "$status" -eq 1 ]
 }
 
-@test "the navigator's green passes the check" {
+@test "the navigator's green passes the check and emits the card.check.passed receipt for HEAD" {
+  # #5132 — the green IS the pair's check, so it produces the ONE receipt via werk-check-receipt. That needs
+  # the registration (for the driver whose werk it is), the driver's werk, and the helper where pair resolves $S.
+  export CHORUS_WERK_BASE="$BATS_TEST_TMPDIR/werks"
+  cp "$ROOT/platform/scripts/werk-check-receipt" "$S/werk-check-receipt"
+  w="$CHORUS_WERK_BASE/kade-4577"; mkdir -p "$w"
+  git -C "$w" init -q && git -C "$w" config user.email t@t && git -C "$w" config user.name t && git -C "$w" commit -q --allow-empty -m base
+  bash "$PAIR" start 4577 kade silas >/dev/null
   run bash "$PAIR" check 4577 silas silas green
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   grep -q '^pair.green system card=4577' "$L/spine"
+  [ "$(cat "$w/.werk-check-passed")" = "$(git -C "$w" rev-parse HEAD)" ] || { echo "no HEAD receipt after the green"; return 1; }
 }
 
 @test "negative proof: the driver cannot give the navigator's green" {

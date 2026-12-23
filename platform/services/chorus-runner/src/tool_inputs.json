@@ -320,7 +320,8 @@
           "messages",
           "events",
           "spine",
-          "sync"
+          "sync",
+          "card-flow"
         ],
         "type": "string"
       },

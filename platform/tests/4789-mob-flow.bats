@@ -126,6 +126,8 @@ esac
 C
   echo 'echo "$*" >> "$L/spine"' > "$S/chorus-log"
   echo 'echo "$1|$2" >> "$L/nudges"' > "$S/ops-nudge"
+  # #5132 — mob check's verified branch emits the ONE receipt via werk-check-receipt; mob resolves it at $S
+  cp "$ROOT/platform/scripts/werk-check-receipt" "$S/werk-check-receipt"
   printf '#!/bin/sh\necho "$*" >> %s/dagu\n' "$L" > "$BATS_TEST_TMPDIR/mdagu"; chmod +x "$BATS_TEST_TMPDIR/mdagu"
   export MOB_DAGU="$BATS_TEST_TMPDIR/mdagu" DAG_RUN_ID=mobrun1
   printf '#!/bin/sh\necho "mobrun1 4789 %s %s,%s"\n' "$1" "$2" "$3" > "$BATS_TEST_TMPDIR/mopen"; chmod +x "$BATS_TEST_TMPDIR/mopen"
@@ -293,6 +295,9 @@ new_head() { git -C "$WK" -c user.email=t@t -c user.name=t commit -q --allow-emp
   done_task navb t0 mobrun1 pass; done_task nava t1 mobrun1 pass
   run bash "$MOB" check 4789 mob verified
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  # #5132 — every seat verified THIS HEAD = the mob's check, so it produces the ONE receipt for the driver's
+  # werk HEAD (the mob path PRODUCING the receipt cicd's build-entry gate requires).
+  [ "$(cat "$WK/.werk-check-passed")" = "$(git -C "$WK" rev-parse HEAD)" ] || { echo "no HEAD receipt after verified"; return 1; }
 }
 
 @test "AC5 NEGATIVE PROOF: a PASS at an older head is not counted after the head moves" {

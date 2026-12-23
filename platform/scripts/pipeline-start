@@ -48,7 +48,13 @@ if [ -d "$werk" ]; then
   kind="$("${WERK_KIND_BIN:-$(dirname "$0")/werk-kind}" "$werk")" || { echo "pipeline-start: cannot tell $werk's repo; nothing was enqueued" >&2; exit 1; }
   [[ "$kind" == target\ * ]] && target_repo=1
 fi
-if ! workflow="$("${PIPELINE_CHILD_BIN:-$(dirname "$0")/pipeline-child}" path "$pipeline" "$card" "$role" 2>&1)"; then
+# #5132 — the `card` pipeline is the pre-werk bootstrap: its own pull step makes the werk, so its
+# workflow is read from CANONICAL, not a werk that does not exist yet. Scoped to pipeline==card ONLY —
+# every other pipeline stays werk-local, so a stale canonical copy can never bypass the werk.
+if [ "$pipeline" = card ]; then
+  workflow="$CHORUS_HOME/platform/pipelines/card.yaml"
+  [ -f "$workflow" ] || { echo "pipeline-start: the card pipeline has no canonical workflow at $workflow; nothing was enqueued" >&2; exit 1; }
+elif ! workflow="$("${PIPELINE_CHILD_BIN:-$(dirname "$0")/pipeline-child}" path "$pipeline" "$card" "$role" 2>&1)"; then
   echo "pipeline-start: $pipeline has no generated pipeline yet: ${workflow:-no workflow} (chorus-make generates it from the graph); nothing was enqueued" >&2
   exit 1
 fi
@@ -94,7 +100,7 @@ changed_verbs() { # the card's changed paths on stdin
       sed -n 's/^name *= *"\(.*\)".*/\1/p' "$werk/$dir/Cargo.toml"
     done
 }
-if [ -d "$slot" ] || [ "$pipeline" = cicd ]; then
+if { [ -d "$slot" ] || [ "$pipeline" = cicd ]; } && [ "$pipeline" != card ]; then
   # #4602 — a werk another user owns (abby-normal's, uid 505) is "dubious
   # ownership" to git: it exited 129 inside the old pipeline here and
   # set -e ended the script before the enqueue, silently (Jeff 10-18 08:18).
@@ -203,7 +209,7 @@ if [ "$pipeline" = cicd ] && [ "${DAG_NAME:-}" != athena ] && [ -z "$target_repo
   fi
 fi
 
-if [ -d "$slot" ]; then
+if [ -d "$slot" ] && [ "$pipeline" != card ]; then
   mine=" $(changed_verbs <<<"$diff_names" | tr '\n' ' ') "
   for f in "$slot"/*; do
     name="$(basename "$f")"
@@ -239,6 +245,25 @@ fi
 if [ "$pipeline" = cicd ]; then
   "${CICD_SUPERSEDE_BIN:-$CHORUS_HOME/platform/scripts/cicd-supersede}" "$card" "$role" >&2 ||
     echo "pipeline-start: could not supersede #$card's older runs; enqueueing anyway" >&2
+fi
+
+# #5132 AC3 — the cicd BUILD-entry gate: a card reaches the cicd build ONLY carrying a card.check.passed
+# receipt for its CURRENT HEAD. Every entry path (card.yaml's werk-card check, pair green, mob verified,
+# athena rehearsal) produces it via werk-check-receipt; the receipt holds the checked HEAD. A run with no
+# receipt, or one for a stale HEAD (an unchecked fix commit), is refused here — the direct-to-cicd path is
+# retired. Scoped to pipeline==cicd: cicd-land is a separate pipeline and never passes this entry, so there
+# is nothing to exempt (an explicit land-exemption would itself be the hole).
+if [ "$pipeline" = cicd ]; then
+  cur_head="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+    git -C "$werk" rev-parse HEAD 2>/dev/null)" || {
+    echo "pipeline-start: #$card cannot read its werk HEAD at $werk to check the card.check.passed receipt; nothing was enqueued" >&2; exit 1; }
+  rcpt_head="$(tr -d '[:space:]' < "$werk/.werk-check-passed" 2>/dev/null || true)"
+  if [ -z "$rcpt_head" ]; then
+    echo "pipeline-start: #$card reached cicd with no card.check.passed receipt ($werk/.werk-check-passed) — route it through the card pipeline (/pull or /cw), a pair green, or a mob verify so its check runs; nothing was enqueued" >&2; exit 1
+  fi
+  if [ "$rcpt_head" != "$cur_head" ]; then
+    echo "pipeline-start: #$card's card.check.passed receipt is for ${rcpt_head:0:9} but HEAD is ${cur_head:0:9} — the new commit must be re-checked before cicd; nothing was enqueued" >&2; exit 1
+  fi
 fi
 
 rc=0

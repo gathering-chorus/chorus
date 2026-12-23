@@ -7,7 +7,7 @@
 
 /// The passes the herald core has, by Sensor name. `files` is the default pass
 /// (no subcommand).
-pub const SENSORS: [&str; 9] = ["files", "code", "services", "stores", "infra", "messages", "events", "spine", "sync"];
+pub const SENSORS: [&str; 10] = ["files", "code", "services", "stores", "infra", "messages", "events", "spine", "sync", "card-flow"];
 
 /// What each sensor is, as its Sensor row states it. The rows live in the
 /// store (#4432: rows are not replayed from files); a sensor writes its own
@@ -20,7 +20,7 @@ pub struct SensorDef {
     pub window_minutes: u32,
 }
 
-pub const SENSOR_DEFS: [SensorDef; 9] = [
+pub const SENSOR_DEFS: [SensorDef; 10] = [
     SensorDef { name: "files", reads: "git ls-files since the last watermark: files, tests, pages, endpoints, logs", writes: &["CodeFile", "Test", "Page", "Endpoint", "LogSource"], takes_target: false, window_minutes: 1440 },
     SensorDef { name: "code", reads: "Cargo.toml, package.json and Python build files in the target repository", writes: &["CodeUnit", "Repository"], takes_target: true, window_minutes: 1440 },
     SensorDef { name: "services", reads: "launchctl, ps and lsof on Library; ssh to Bedroom; deploy events on the spine", writes: &["ServiceInstance", "ScheduledJob"], takes_target: false, window_minutes: 60 },
@@ -32,6 +32,8 @@ pub const SENSOR_DEFS: [SensorDef; 9] = [
     SensorDef { name: "events", reads: "the spine (chorus.log and its archive): events and each role's commands per Boston day", writes: &[], takes_target: false, window_minutes: 1440 },
     // #4647 — measuring-only: the crawler's read-only check, per crawled class, as readings
     SensorDef { name: "sync", reads: "the crawler's read-only check: git against the graph for every crawled class", writes: &[], takes_target: false, window_minutes: 1440 },
+    // #5132 AC4 — card-pipeline drift: a bypass is pulls (card.item.moved to=WIP) with zero card-pipeline runs
+    SensorDef { name: "card-flow", reads: "the spine over 24h: card.item.moved to=WIP (pulls, board-independent of card.yaml) vs pipeline.run.started pipeline=card (card-pipeline runs); red when pulls>0 and runs==0", writes: &[], takes_target: false, window_minutes: 1440 },
 ];
 
 /// A Sensor row's fields, without its name. `sensorWrites` repeats, one per kind.
@@ -199,6 +201,38 @@ pub fn outcome(exit: i32, counts: Option<Counts>) -> &'static str {
         "green"
     } else {
         "red"
+    }
+}
+
+/// #5132 AC4 — the card-flow drift sensor's two INDEPENDENT signals, counted from spine JSON lines already
+/// filtered to the window. The spine is JSON and the board writes each field at TOP LEVEL (verified on the
+/// real spine, Loki 12-23), so the match is on the json `event` field, NEVER a substring. PULLS = an `event`
+/// of `card.item.moved` whose `to` field is `WIP` (the board's own move, cards sdk.ts — it fires for ANY pull
+/// path, so it is independent of card.yaml). CARD_RUNS = an `event` of `pipeline.run.started` whose `pipeline`
+/// field is `card` (only card.yaml routes emit that one; every other run names a different pipeline). Matching
+/// the `event` field is what makes RED reachable: a nudge that merely QUOTES these names in its content has an
+/// `event` of `nudge.emitted` and must not count, or the sensor is hollow (#3734).
+pub fn card_flow_counts<'a>(lines: impl Iterator<Item = &'a str>) -> (u64, u64) {
+    use crate::readings::json_str;
+    let (mut pulls, mut runs) = (0u64, 0u64);
+    for l in lines {
+        match json_str(l, "event") {
+            Some("card.item.moved") if json_str(l, "to") == Some("WIP") => pulls += 1,
+            Some("pipeline.run.started") if json_str(l, "pipeline") == Some("card") => runs += 1,
+            _ => {}
+        }
+    }
+    (pulls, runs)
+}
+
+/// The three states a drift read tells apart: a bypass (cards reached WIP but the card pipeline ran zero
+/// times) reds; pulls WITH runs is green; a quiet window (no pulls) is green, never a false red. The red is
+/// reachable ONLY because the two signals are independent sources — see card_flow_counts.
+pub fn card_flow_outcome(pulls: u64, card_runs: u64) -> &'static str {
+    if pulls > 0 && card_runs == 0 {
+        "red"
+    } else {
+        "green"
     }
 }
 
@@ -381,7 +415,7 @@ mod tests_4405 {
         for s in SENSORS {
             let f = sensor_fields(s).unwrap_or_else(|| panic!("{s} has no Sensor row"));
             // #4634 — measuring sensors write readings only; every other sensor writes rows
-            let measuring = matches!(s, "messages" | "events" | "spine" | "sync");
+            let measuring = matches!(s, "messages" | "events" | "spine" | "sync" | "card-flow");
             assert_eq!(f.iter().any(|(k, _)| k == "sensorWrites"), !measuring, "{s}: sensorWrites must be {}", if measuring { "absent" } else { "present" });
             assert!(f.iter().any(|(k, v)| k == "sensorReads" && !v.is_empty()), "{s} says nothing about what it reads");
         }

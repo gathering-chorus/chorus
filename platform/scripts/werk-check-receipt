@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# @domain: cicd
+# @card: #5132
+# werk-check-receipt <card> <role> — #5132: the ONE emit of the card's check receipt.
+#
+# Every entry path to cicd produces this after ITS own check passes, never a replica
+# (no-competing-implementations): card.yaml's `werk-card check`, pair's `pair check`
+# (navigator green), and mob's `mob check` (every seat PASS) all call this one script.
+# /cw and /pull reach the check by routing through card.yaml, so they produce it too.
+#
+# The receipt is two things, both keyed to the card's current werk HEAD:
+#   1. a spine event  card.check.passed <card> <head>  (Loki-queryable audit)
+#   2. a werk marker  <werk>/.werk-check-passed  holding HEAD  (what the cicd build-entry
+#      gate reads, AC3: a run whose card has no receipt for THIS HEAD is refused).
+# A new HEAD (a fix commit) has no receipt until its path's check runs again — that is the
+# point: the gate cannot be rubber-stamped, every HEAD that reaches cicd passed a real check.
+set -uo pipefail
+
+CH="${CHORUS_HOME:?werk-check-receipt: CHORUS_HOME not set}"
+card="${1:-}"; role="${2:-}"
+[[ "$card" =~ ^[0-9]+$ && -n "$role" ]] || { echo "werk-check-receipt: usage: werk-check-receipt <card> <role>" >&2; exit 2; }
+
+werk="${CHORUS_WERK_BASE:?werk-check-receipt: CHORUS_WERK_BASE not set}/$role-$card"
+[ -d "$werk" ] || { echo "werk-check-receipt: #$card has no werk at $werk — no HEAD to receipt" >&2; exit 1; }
+
+head=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$werk" \
+  git -C "$werk" rev-parse HEAD 2>/dev/null) || { echo "werk-check-receipt: #$card cannot read werk HEAD at $werk" >&2; exit 1; }
+
+printf '%s\n' "$head" > "$werk/.werk-check-passed" || { echo "werk-check-receipt: #$card cannot write the receipt marker in $werk" >&2; exit 1; }
+bash "$CH/platform/scripts/chorus-log" card.check.passed "$role" "card=$card" "head=$head" >/dev/null 2>&1 || true
+echo "werk-check-receipt: #$card check receipt at $head"

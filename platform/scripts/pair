@@ -131,7 +131,15 @@ check)
     esac
   fi
   case "$decision" in
-    green) spine pair.green system "card=$card" "nav=$nav"; say "#$card: $nav says every AC is green" ;;
+    green)
+      spine pair.green system "card=$card" "nav=$nav"
+      # #5132 — the navigator's green IS the pair's check, so emit the ONE receipt for the greened HEAD via
+      # werk-check-receipt (the same producer card.yaml's check uses; no replica). cicd's build-entry (AC3)
+      # refuses a run whose card has no receipt for this HEAD, so a fix commit must be greened again.
+      drv=$(reg_field "$card" driver); [ -n "$drv" ] || die "#$card: no driver in the pair registration; cannot emit the check receipt"
+      r=$(bash "$S/werk-check-receipt" "$card" "$drv" 2>&1) || die "#$card: check receipt failed after green: $r"
+      say "#$card: $nav says every AC is green — $r"
+      ;;
     stop) drv=$(grep -o '"driver":"[^"]*"' "$REG/$card.json" 2>/dev/null | cut -d'"' -f4)
           "$0" end "$card" "${drv:-?}" "$nav" >/dev/null; die "#$card: $by ended the pair" ;;
     *) die "#$card: '$decision' is not green or stop" ;;

@@ -363,15 +363,58 @@ pub fn parse_pull_args(args: &[String], deploy_role: Option<String>) -> R<(u64, 
     Ok((card, role, atomic))
 }
 
+/// #5132 — how the werk-pull entry routes. The PUBLIC entry always enqueues the card
+/// pipeline (card.yaml) through pipeline-start, so every pull goes pull -> werk-code ->
+/// check (which emits the `card.check.passed` receipt cicd's build-entry requires) -> cicd;
+/// the direct-to-pull() path is retired — its receipt-less run is refused at the cicd entry
+/// (AC3). The card pipeline's OWN pull step reaches pull() through the INTERNAL `pull-internal`
+/// subcommand, carried through the runner's uid-forward as argv — no env, no spoofable flag.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PullEntry {
+    Internal,
+    Public,
+}
+
+pub fn classify_entry(first_arg: Option<&str>) -> PullEntry {
+    match first_arg {
+        Some("pull-internal") => PullEntry::Internal,
+        _ => PullEntry::Public,
+    }
+}
+
+/// Enqueue the card pipeline through the ONE router (pipeline-start), which reads card.yaml
+/// from canonical for the pre-werk bootstrap. No second dagu path lives here (no competing
+/// implementation): pipeline-start stays the only enqueue.
+fn enqueue_card_pipeline(home: &Path, card: u64, role: &str) -> R<String> {
+    let out = run(&script(home, "pipeline-start"), &["card", &card.to_string(), role])?;
+    let out = out.trim();
+    Ok(if out.is_empty() { format!("enqueued card pipeline for #{card}") } else { out.to_string() })
+}
+
+/// The routing core, inputs explicit so e2e tests it directly (the AC1 negative proof lives
+/// here): a PUBLIC invocation enqueues the card pipeline and makes NO worktree; only the
+/// INTERNAL `pull-internal` subcommand reaches pull().
+pub fn route_pull(args: &[String], home: &Path, werk_base: &Path, deploy_role: Option<String>) -> R<String> {
+    match classify_entry(args.first().map(|s| s.as_str())) {
+        PullEntry::Internal => {
+            let (card, role, _atomic) = parse_pull_args(&args[1..], deploy_role)?;
+            pull(card, &role, home, werk_base)
+        }
+        PullEntry::Public => {
+            let (card, role, _atomic) = parse_pull_args(args, deploy_role)?;
+            enqueue_card_pipeline(home, card, &role)
+        }
+    }
+}
+
 /// Conforms to ADR-032 (zero-dep Rust, flock, spine emit, all-or-nothing rollback) +
 /// ADR-037 (--atomic; pull = free group, local/reversible worktree creation, no approval).
 pub fn run_pull() -> R<String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    let (card, role, _atomic) = parse_pull_args(&args, env::var("DEPLOY_ROLE").ok())?;
     let home = PathBuf::from(env::var("CHORUS_HOME").map_err(|_| "CHORUS_HOME not set".to_string())?);
     let werk_base =
         PathBuf::from(env::var("CHORUS_WERK_BASE").map_err(|_| "CHORUS_WERK_BASE not set".to_string())?);
-    pull(card, &role, &home, &werk_base)
+    route_pull(&args, &home, &werk_base, env::var("DEPLOY_ROLE").ok())
 }
 
 /// The whole verb, all inputs explicit so it is testable against a real temp

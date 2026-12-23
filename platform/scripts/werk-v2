@@ -29,4 +29,18 @@ if [ "${DAG_NAME:-}" = athena ] && [ -n "${DAG_RUN_ID:-}" ] && [[ "$card" =~ ^[0
     echo "werk-v2: athena run $DAG_RUN_ID names no deployed commit in its seed log; not recorded (a later direct start will be refused)" >&2
   fi
 fi
-exec "$(dirname "$self")/pipeline-start" cicd "$card" "$role"
+# #5132 — a DIRECT /cw is a re-run with a (possibly new) HEAD that must be re-checked, so route it through
+# the card pipeline (card.yaml): pull is idempotent (the werk exists), the code re-ask IS the re-check, and
+# werk-card check refreshes the card.check.passed receipt for this HEAD. A direct cicd start here would skip
+# the check — the rubber-stamp hole #5132 kills. athena's own success handler (DAG_NAME=athena) is the
+# exception: the card.yaml check that ran before athena already produced the receipt for this HEAD, so it
+# starts cicd directly (its build-entry gate finds that receipt).
+if [ "${DAG_NAME:-}" = athena ]; then
+  # #5132 — athena's rehearsal IS its check: re-emit the receipt for the CURRENT HEAD before cicd, never
+  # assume HEAD is unchanged (if regen moved HEAD, assuming would start an UNCHECKED HEAD = the hollow gate).
+  # Idempotent when HEAD didn't move — a 5th caller of the one helper.
+  r=$(bash "$(dirname "$self")/werk-check-receipt" "$card" "$role" 2>&1) || { echo "werk-v2: #$card athena check receipt failed: $r" >&2; exit 1; }
+  echo "werk-v2: $r" >&2
+  exec "$(dirname "$self")/pipeline-start" cicd "$card" "$role"
+fi
+exec "$(dirname "$self")/pipeline-start" card "$card" "$role"
