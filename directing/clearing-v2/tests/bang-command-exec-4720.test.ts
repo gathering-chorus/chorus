@@ -3,22 +3,23 @@
 // @card: #4720
 // @owner: abby-normal
 import http from 'http';
-import { formatBangOutput, parseBangCommand, runShellCommand } from '../src/bang-command';
-import { JEFF, mintCookie, postSend, signEvent, startTestClearing } from './helpers/bang-4720-harness';
+import { decodeUtf8Safe, formatBangOutput, parseBangCommand, runShellCommand } from '../src/bang-command';
+import { toClearingMessage } from '../src/converters';
+import { JEFF, NOW_SEC, mintCookie, postSend, signEvent, startTestClearing } from './helpers/bang-4720-harness';
 
 const clearingApp = require('../public/app.js');
 
 describe('#4720 AC1: Jeff ! command execution and room output', () => {
   const roles = ['jeff', 'wren', 'silas', 'kade', 'abby-normal', 'borg-queen'];
 
-  test('parses leading ! and @<role> ! commands', () => {
+  test('parses leading ! <cmd> and @<role> ! <cmd>', () => {
     expect(parseBangCommand('! echo hello', roles)).toEqual({ role: 'jeff', command: 'echo hello' });
-    expect(parseBangCommand('  !sh /tmp/jeff-next.sh', roles)).toEqual({ role: 'jeff', command: 'sh /tmp/jeff-next.sh' });
+    expect(parseBangCommand('  ! sh /tmp/jeff-next.sh', roles)).toEqual({ role: 'jeff', command: 'sh /tmp/jeff-next.sh' });
     expect(parseBangCommand('@wren ! git status', roles)).toEqual({ role: 'wren', command: 'git status' });
     expect(parseBangCommand('@Abby-Normal ! pwd', roles)).toEqual({ role: 'abby-normal', command: 'pwd' });
   });
 
-  test('executes a real shell command and captures stdout, stderr, exit code, timeout, and output cap', async () => {
+  test('executes real shell commands with stdout, stderr, exit code, timeout, UTF-8-safe cap, and daemon drain', async () => {
     const ok = await runShellCommand('echo bang-ok-4720', { timeoutMs: 5000 });
     expect(ok.exitCode).toBe(0);
     expect(ok.timedOut).toBe(false);
@@ -38,31 +39,49 @@ describe('#4720 AC1: Jeff ! command execution and room output', () => {
     });
     expect(capped.stdout).toContain('0123456789abcdef');
     expect(capped.stdout).toContain('(output truncated)');
+
+    // UTF-8 safety: cutting mid-sequence on a 4-byte emoji drops the partial trailing bytes cleanly
+    const partial = Buffer.from('ok🎉', 'utf8').subarray(0, 4);
+    expect(decodeUtf8Safe(partial)).toBe('ok');
+
+    // Background child holding stdout open settles promptly after parent exits
+    const bg = await runShellCommand('(sleep 3 &) ; echo bg-done', { timeoutMs: 2000 });
+    expect(bg.timedOut).toBe(false);
+    expect(bg.exitCode).toBe(0);
+    expect(bg.stdout).toContain('bg-done');
   });
 
-  test('formatBangOutput includes command, exit code, and output block', () => {
-    const out = formatBangOutput('echo hi', { stdout: 'hi\n', stderr: '', exitCode: 0, timedOut: false });
-    expect(out).toContain('$ echo hi');
-    expect(out).toContain('exit 0');
-    expect(out).toContain('hi');
+  test('formatBangOutput uses a non-colliding fence, redacts secrets, and toClearingMessage keeps shell type=system', () => {
+    const out = formatBangOutput('echo hi', {
+      stdout: '```inner```\nAKIAIOSFODNN7EXAMPLE\n',
+      stderr: '',
+      exitCode: 0,
+      timedOut: false,
+    });
+    expect(out).toContain('````\n```inner```');
+    expect(out).toContain('[REDACTED_AWS_KEY]');
+    expect(out).not.toContain('AKIAIOSFODNN7EXAMPLE');
+
+    const rebuilt = toClearingMessage(signEvent(JEFF, out), 'shell', true, 'bridge');
+    expect(rebuilt.type).toBe('system');
   });
 
-  test('Jeff sends ! <command> and output shows in room directly under his line, not forwarded to Pulse', async () => {
+  test('Jeff sends ! <command> (including repeated identical output); both outputs appear in room under his lines, not sent to Pulse', async () => {
     const h = await startTestClearing();
     try {
-      const ev = signEvent(JEFF, '! echo hello-4720');
-      const res = await postSend(h.baseUrl, { event: ev }, mintCookie('jeff'));
-      expect(res.status).toBe(200);
-      expect(res.json.ok).toBe(true);
-      expect(h.executed).toEqual([{ command: 'echo hello-4720', role: 'jeff' }]);
+      const r1 = await postSend(h.baseUrl, { event: signEvent(JEFF, '! echo hello-4720', 'team', NOW_SEC) }, mintCookie('jeff'));
+      expect(r1.status).toBe(200);
+      expect(r1.json.ok).toBe(true);
+
+      const r2 = await postSend(h.baseUrl, { event: signEvent(JEFF, '! echo hello-4720', 'team', NOW_SEC + 1) }, mintCookie('jeff'));
+      expect(r2.status).toBe(200);
+      expect(h.executed).toHaveLength(2);
 
       const msgs = h.appHandle.router.getRecent(10, 'team');
-      expect(msgs.length).toBe(2);
-      expect(msgs[0].from).toBe('jeff');
-      expect(msgs[0].text).toBe('! echo hello-4720');
-      expect(msgs[1].from).toBe('shell');
-      expect(msgs[1].text).toContain('ran:echo hello-4720');
-      expect(msgs[1].text).toContain('exit 0');
+      const shellMsgs = msgs.filter((m) => m.from === 'shell');
+      expect(shellMsgs).toHaveLength(2);
+      expect(shellMsgs[0].text).toContain('ran:echo hello-4720');
+      expect(shellMsgs[1].text).toContain('ran:echo hello-4720');
 
       await new Promise((r) => setTimeout(r, 30));
       expect(h.pulse.received).toEqual([]);

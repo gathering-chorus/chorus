@@ -19,11 +19,14 @@ function b64url(b: Buffer): string {
   return b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export function mintCookie(role: string, exp = NOW_SEC + 3600): string {
-  const webid = `https://id.lightlifeurbangardens.com/${role}/profile/card#me`;
-  const payload = b64url(Buffer.from(JSON.stringify({ webid, exp, sid: `sid-${role}` })));
+export function mintWebIdCookie(webid: string, exp = NOW_SEC + 3600): string {
+  const payload = b64url(Buffer.from(JSON.stringify({ webid, exp, sid: 'sid-custom' })));
   const mac = b64url(crypto.createHmac('sha256', COOKIE_KEY).update(payload).digest());
   return `${SHARE_COOKIE_NAME}=${payload}.${mac}`;
+}
+
+export function mintCookie(role: string, exp = NOW_SEC + 3600): string {
+  return mintWebIdCookie(`https://id.lightlifeurbangardens.com/${role}/profile/card#me`, exp);
 }
 
 export function makeKeypair(seed: number) {
@@ -94,6 +97,7 @@ export async function postSend(
 
 export async function startTestClearing(options?: {
   readOnly?: boolean;
+  bangSeenFile?: string;
   execResult?: (command: string, role: string) => BangExecResult;
 }) {
   const pulse = await startStubPulse();
@@ -113,6 +117,7 @@ export async function startTestClearing(options?: {
     cookieKey: COOKIE_KEY,
     now: () => NOW_MS,
     readOnly: options?.readOnly ?? false,
+    bangSeenFile: options?.bangSeenFile,
     runBangCommand: async (cmd, opts) => {
       executed.push({ command: cmd, role: opts.role });
       if (options?.execResult) return options.execResult(cmd, opts.role);

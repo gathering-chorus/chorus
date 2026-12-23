@@ -1,10 +1,11 @@
-// @test-type: unit — AC2 (#4720): only Jeff's signed-in identity can run ! commands; negative proofs for roles, abby-normal, unsigned, replay, readOnly, relay replay; no live services.
+// @test-type: unit — AC2 (#4720): only Jeff's exact signed-in identity can run ! commands; negative proofs for roles, abby-normal, spoofed /jeff/ WebID, unsigned, replay across restart, readOnly, relay replay; no live services.
 // @domain: messages
 // @card: #4720
 // @owner: abby-normal
-import { authorizeBang } from '../src/bang-command';
-import { MessageRouter } from '../src/router';
-import { makeInboundHandler } from '../src/server';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { authorizeBang, BangReplayGuard, DEFAULT_JEFF_WEBID } from '../src/bang-command';
 import {
   ABBY,
   JEFF,
@@ -12,41 +13,46 @@ import {
   SILAS,
   WREN,
   mintCookie,
+  mintWebIdCookie,
   postSend,
   signEvent,
   startTestClearing,
 } from './helpers/bang-4720-harness';
 
 describe('#4720 AC2: Jeff-only authorization and negative proofs', () => {
-  test('authorizeBang allows only matching jeff session + jeff Nostr sig on a fresh event', () => {
+  test('authorizeBang allows only exact Jeff WebID + verified jeff Nostr sig on a fresh event', () => {
+    const guard = new BangReplayGuard();
     expect(authorizeBang({
-      sessionRole: 'jeff',
+      sessionWebId: DEFAULT_JEFF_WEBID,
       eventRole: 'jeff',
       eventId: 'evt-1',
       createdAt: NOW_SEC,
       nowSec: NOW_SEC,
-      seenIds: new Set(),
+      replayGuard: guard,
     })).toEqual({ ok: true });
   });
 
-  test('NEGATIVE PROOF: authorizeBang refuses non-jeff session, non-jeff event, missing session, replay, and stale event', () => {
-    expect(authorizeBang({ sessionRole: 'wren', eventRole: 'wren', eventId: 'e1', createdAt: NOW_SEC, nowSec: NOW_SEC, seenIds: new Set() }))
+  test('NEGATIVE PROOF: authorizeBang refuses spoofed /jeff/ WebIDs, roles, missing session, replay, and stale event', () => {
+    const guard = new BangReplayGuard();
+    guard.record('dup', NOW_SEC);
+
+    expect(authorizeBang({ sessionWebId: 'https://evil.example/jeff/profile/card#me', eventRole: 'jeff', eventId: 'e0', createdAt: NOW_SEC, nowSec: NOW_SEC, replayGuard: guard }))
       .toEqual(expect.objectContaining({ ok: false, status: 403, error: 'bang-forbidden' }));
-    expect(authorizeBang({ sessionRole: 'abby-normal', eventRole: 'abby-normal', eventId: 'e2', createdAt: NOW_SEC, nowSec: NOW_SEC, seenIds: new Set() }))
+    expect(authorizeBang({ sessionWebId: 'https://id.lightlifeurbangardens.com/attacker/jeff/profile/card#me', eventRole: 'jeff', eventId: 'e0b', createdAt: NOW_SEC, nowSec: NOW_SEC, replayGuard: guard }))
       .toEqual(expect.objectContaining({ ok: false, status: 403, error: 'bang-forbidden' }));
-    expect(authorizeBang({ sessionRole: 'jeff', eventRole: 'abby-normal', eventId: 'e3', createdAt: NOW_SEC, nowSec: NOW_SEC, seenIds: new Set() }))
+    expect(authorizeBang({ sessionWebId: 'https://id.lightlifeurbangardens.com/wren/profile/card#me', eventRole: 'wren', eventId: 'e1', createdAt: NOW_SEC, nowSec: NOW_SEC, replayGuard: guard }))
       .toEqual(expect.objectContaining({ ok: false, status: 403, error: 'bang-forbidden' }));
-    expect(authorizeBang({ sessionRole: 'wren', eventRole: 'jeff', eventId: 'e4', createdAt: NOW_SEC, nowSec: NOW_SEC, seenIds: new Set() }))
+    expect(authorizeBang({ sessionWebId: DEFAULT_JEFF_WEBID, eventRole: 'abby-normal', eventId: 'e3', createdAt: NOW_SEC, nowSec: NOW_SEC, replayGuard: guard }))
       .toEqual(expect.objectContaining({ ok: false, status: 403, error: 'bang-forbidden' }));
-    expect(authorizeBang({ sessionRole: null, eventRole: 'jeff', eventId: 'e5', createdAt: NOW_SEC, nowSec: NOW_SEC, seenIds: new Set() }))
+    expect(authorizeBang({ sessionWebId: null, eventRole: 'jeff', eventId: 'e5', createdAt: NOW_SEC, nowSec: NOW_SEC, replayGuard: guard }))
       .toEqual(expect.objectContaining({ ok: false, status: 401 }));
-    expect(authorizeBang({ sessionRole: 'jeff', eventRole: 'jeff', eventId: 'dup', createdAt: NOW_SEC, nowSec: NOW_SEC, seenIds: new Set(['dup']) }))
+    expect(authorizeBang({ sessionWebId: DEFAULT_JEFF_WEBID, eventRole: 'jeff', eventId: 'dup', createdAt: NOW_SEC, nowSec: NOW_SEC, replayGuard: guard }))
       .toEqual(expect.objectContaining({ ok: false, status: 409, error: 'bang-replay' }));
-    expect(authorizeBang({ sessionRole: 'jeff', eventRole: 'jeff', eventId: 'old', createdAt: NOW_SEC - 600, nowSec: NOW_SEC, seenIds: new Set() }))
+    expect(authorizeBang({ sessionWebId: DEFAULT_JEFF_WEBID, eventRole: 'jeff', eventId: 'old', createdAt: NOW_SEC - 600, nowSec: NOW_SEC, replayGuard: guard }))
       .toEqual(expect.objectContaining({ ok: false, status: 403, error: 'bang-stale' }));
   });
 
-  test('NEGATIVE PROOF: same ! line from wren, silas, abby-normal, mismatched cookie, or unsigned is refused and runs nothing', async () => {
+  test('NEGATIVE PROOF: same ! line from wren, silas, abby-normal, spoofed /jeff/ WebID, mismatched cookie, or unsigned is refused and runs nothing', async () => {
     const h = await startTestClearing();
     try {
       const rWren = await postSend(h.baseUrl, { event: signEvent(WREN, '@wren ! whoami') }, mintCookie('wren'));
@@ -59,6 +65,14 @@ describe('#4720 AC2: Jeff-only authorization and negative proofs', () => {
       const rAbby = await postSend(h.baseUrl, { event: signEvent(ABBY, '@wren ! whoami') }, mintCookie('abby-normal'));
       expect(rAbby.status).toBe(403);
       expect(rAbby.json.error).toBe('bang-forbidden');
+
+      const rSpoofWebId = await postSend(
+        h.baseUrl,
+        { event: signEvent(JEFF, '! whoami') },
+        mintWebIdCookie('https://evil.example/jeff/profile/card#me'),
+      );
+      expect(rSpoofWebId.status).toBe(403);
+      expect(rSpoofWebId.json.error).toBe('bang-forbidden');
 
       const rMismatch1 = await postSend(h.baseUrl, { event: signEvent(ABBY, '! whoami') }, mintCookie('jeff'));
       expect(rMismatch1.status).toBe(403);
@@ -79,46 +93,56 @@ describe('#4720 AC2: Jeff-only authorization and negative proofs', () => {
     }
   });
 
-  test('NEGATIVE PROOF: replaying the same Jeff-signed ! event never runs it twice', async () => {
-    const h = await startTestClearing();
+  test('NEGATIVE PROOF: persistent replay guard refuses the same Jeff-signed ! event even after a server restart', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bang-replay-4720-'));
+    const seenFile = path.join(dir, 'seen.json');
+    const ev = signEvent(JEFF, '! echo once');
     try {
-      const ev = signEvent(JEFF, '! echo once');
-      const first = await postSend(h.baseUrl, { event: ev }, mintCookie('jeff'));
-      expect(first.status).toBe(200);
-      const replay = await postSend(h.baseUrl, { event: ev }, mintCookie('jeff'));
-      expect(replay.status).toBe(409);
-      expect(replay.json.error).toBe('bang-replay');
-      expect(h.executed).toHaveLength(1);
+      const h1 = await startTestClearing({ bangSeenFile: seenFile });
+      try {
+        const first = await postSend(h1.baseUrl, { event: ev }, mintCookie('jeff'));
+        expect(first.status).toBe(200);
+        expect(h1.executed).toHaveLength(1);
+      } finally {
+        await h1.close();
+      }
+
+      // Fresh server instance pointing at the same persisted replay file (simulating restart)
+      const h2 = await startTestClearing({ bangSeenFile: seenFile });
+      try {
+        const replay = await postSend(h2.baseUrl, { event: ev }, mintCookie('jeff'));
+        expect(replay.status).toBe(409);
+        expect(replay.json.error).toBe('bang-replay');
+        expect(h2.executed).toEqual([]);
+      } finally {
+        await h2.close();
+      }
     } finally {
-      await h.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test('NEGATIVE PROOF: readOnly demo mode and Buzz relay replay never execute ! commands', async () => {
-    const h = await startTestClearing({ readOnly: true });
+  test('NEGATIVE PROOF: readOnly demo mode and direct real-app Buzz relay replay never execute ! commands', async () => {
+    const hDemo = await startTestClearing({ readOnly: true });
     try {
-      const res = await postSend(h.baseUrl, { event: signEvent(JEFF, '! echo demo') }, mintCookie('jeff'));
+      const res = await postSend(hDemo.baseUrl, { event: signEvent(JEFF, '! echo demo') }, mintCookie('jeff'));
       expect(res.status).toBe(403);
-      expect(h.executed).toEqual([]);
-
-      const relayEv = signEvent(JEFF, '! echo from-relay');
-      const router = new MessageRouter(100);
-      const seen: unknown[] = [];
-      const onInbound = makeInboundHandler({
-        router,
-        keys: new Map([[JEFF.pk, 'jeff']]),
-        pulseUrl: h.pulse.url,
-        broadcastSSE: (_t, d) => seen.push(d),
-        isRelayConnected: () => true,
-        readOnly: false,
-      });
-      onInbound(relayEv);
-      await new Promise((r) => setTimeout(r, 40));
-      expect(seen).toHaveLength(1);
-      expect(h.executed).toEqual([]);
-      expect(h.pulse.received).toEqual([]);
+      expect(hDemo.executed).toEqual([]);
     } finally {
-      await h.close();
+      await hDemo.close();
+    }
+
+    // Invoke the REAL createApp instance's own inbound handler (wired to h.executed and h.pulse)
+    const hLive = await startTestClearing({ readOnly: false });
+    try {
+      const relayEv = signEvent(JEFF, '! echo from-relay');
+      hLive.appHandle.onInboundEvent(relayEv);
+      await new Promise((r) => setTimeout(r, 40));
+      expect(hLive.appHandle.router.getRecent(10, 'team')).toHaveLength(1);
+      expect(hLive.executed).toEqual([]);
+      expect(hLive.pulse.received).toEqual([]);
+    } finally {
+      await hLive.close();
     }
   });
 });

@@ -8,10 +8,12 @@ import { JEFF, mintCookie, postSend, signEvent, startTestClearing } from './help
 describe('#4720 AC3: non-leading ! lines remain normal messages', () => {
   const roles = ['jeff', 'wren', 'silas', 'kade', 'abby-normal', 'borg-queen'];
 
-  test('NEGATIVE PROOF: mid-line !, bare !, or unknown @role never parses as a command', () => {
+  test('NEGATIVE PROOF: mid-line !, bare !, emphatic !without-space, or unknown @role never parses as a command', () => {
     expect(parseBangCommand('hello ! echo nope', roles)).toBeNull();
     expect(parseBangCommand('@wren please check ! echo nope', roles)).toBeNull();
     expect(parseBangCommand('great! thanks', roles)).toBeNull();
+    expect(parseBangCommand('!!!', roles)).toBeNull();
+    expect(parseBangCommand('!important note', roles)).toBeNull();
     expect(parseBangCommand('!', roles)).toBeNull();
     expect(parseBangCommand('!   ', roles)).toBeNull();
     expect(parseBangCommand('@wren !   ', roles)).toBeNull();

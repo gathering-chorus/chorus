@@ -36,6 +36,9 @@ import {
   formatBangOutput,
   runShellCommand,
   emitSpineViaChorusLog,
+  redactSecrets,
+  BangReplayGuard,
+  DEFAULT_BANG_SEEN_FILE,
   BangRunner,
   BangSpineEmitter,
 } from './bang-command';
@@ -161,13 +164,13 @@ interface RouteContext {
   readOnly: boolean;
   /** #4652 — stores Jeff's posts in Buzz as Jeff via his signing service; absent = the #4608 room copy. */
   jeffPublisher?: JeffPostPublisher;
-  /** #4720 — SSE broadcaster, ! command runner, spine emitter, and replay guard. */
+  /** #4720 — SSE broadcaster, ! command runner, spine emitter, and persistent replay guard. */
   broadcastSSE: (type: string, data: unknown) => void;
   runBangCommand: BangRunner;
   emitBangSpine: BangSpineEmitter;
   bangTimeoutMs?: number;
   bangCwd?: string;
-  seenBangIds: Set<string>;
+  bangReplayGuard: BangReplayGuard;
 }
 
 /** #4652 — anything that can store a post in Buzz signed as Jeff (JeffPublisher in prod). */
@@ -416,35 +419,32 @@ async function handleBangSend(
   identityRole: string,
   bang: { role: string; command: string },
 ): Promise<void> {
-  const principal = sessionPrincipal(req, ctx.cookieKey);
+  const nowSec = Math.floor(ctx.now() / 1000);
   const auth = authorizeBang({
-    sessionRole: principal?.name ?? null,
+    sessionWebId: shareSessionWebId(req, ctx.cookieKey),
     eventRole: identityRole,
     eventId: event.id,
     createdAt: event.created_at,
-    nowSec: Math.floor(ctx.now() / 1000),
-    seenIds: ctx.seenBangIds,
+    nowSec,
+    replayGuard: ctx.bangReplayGuard,
   });
   if (!auth.ok) {
     res.status(auth.status).json({ ok: false, error: auth.error, detail: auth.detail });
     return;
   }
-  ctx.seenBangIds.add(event.id);
-  if (ctx.seenBangIds.size > 1000) {
-    const oldest = ctx.seenBangIds.values().next().value;
-    if (oldest) ctx.seenBangIds.delete(oldest);
-  }
+  ctx.bangReplayGuard.record(event.id, nowSec);
 
   ctx.onInboundEvent(event, whereFrom(req.headers['user-agent']));
   const stored = await storeInBuzz(ctx, event, identityRole);
   if (!stored.ok) console.error(`[clearing-v2] ${identityRole}'s message ${event.id.slice(0, 12)} was not stored in Buzz: ${stored.reason}`);
 
-  const result = await ctx.runBangCommand(bang.command, {
-    role: bang.role,
-    cwd: ctx.bangCwd,
-    timeoutMs: ctx.bangTimeoutMs,
-  });
-  ctx.emitBangSpine({ who: identityRole, role: bang.role, command: bang.command, exitCode: result.exitCode });
+  console.info(`[clearing-v2] bang start who=${identityRole} role=${bang.role} cmd=${redactSecrets(bang.command).slice(0, 160)}`);
+  let result = { stdout: '', stderr: 'command failed before exit', exitCode: 1, timedOut: false };
+  try {
+    result = await ctx.runBangCommand(bang.command, { role: bang.role, cwd: ctx.bangCwd, timeoutMs: ctx.bangTimeoutMs });
+  } finally {
+    ctx.emitBangSpine({ who: identityRole, role: bang.role, command: bang.command, exitCode: result.exitCode });
+  }
 
   const room = roomOf(event);
   const outputText = formatBangOutput(bang.command, result);
@@ -458,7 +458,7 @@ async function handleBangSend(
     visible: true,
     room,
     tick: ctx.relay.isConnected(),
-    signer: 'bridge',
+    signer: 'shell',
   };
   if (ctx.router.ingest(outputMsg)) {
     ctx.broadcastSSE('message', outputMsg);
@@ -469,20 +469,7 @@ async function handleBangSend(
     void ctx.relay.publishConfirmed(outputCopy).catch(() => undefined);
   }
 
-  res.json({
-    ok: true,
-    id: event.id,
-    from: identityRole,
-    stored: stored.ok,
-    ...(stored.ok ? {} : { reason: stored.reason }),
-    bang: {
-      command: bang.command,
-      role: bang.role,
-      exitCode: result.exitCode,
-      output: outputText,
-      timedOut: result.timedOut,
-    },
-  });
+  res.json({ ok: true, id: event.id, from: identityRole, stored: stored.ok, ...(stored.ok ? {} : { reason: stored.reason }) });
 }
 
 function registerWriteRoutes(ctx: RouteContext): void {
@@ -682,6 +669,7 @@ export interface CreateAppOptions {
   emitBangSpine?: BangSpineEmitter;
   bangTimeoutMs?: number;
   bangCwd?: string;
+  bangSeenFile?: string;
 }
 
 interface ResolvedUrls {
@@ -821,6 +809,7 @@ function mountBasePath(app: express.Express): void {
 }
 
 function defaultBangConfig(options?: CreateAppOptions) {
+  const seenFile = options?.bangSeenFile ?? (process.env.JEST_WORKER_ID ? undefined : (process.env.CLEARING_V2_BANG_SEEN_FILE || DEFAULT_BANG_SEEN_FILE));
   return {
     runBangCommand: options?.runBangCommand ?? runShellCommand,
     emitBangSpine: options?.emitBangSpine ?? ((ev: Parameters<BangSpineEmitter>[0]) => {
@@ -828,7 +817,7 @@ function defaultBangConfig(options?: CreateAppOptions) {
     }),
     bangTimeoutMs: options?.bangTimeoutMs,
     bangCwd: options?.bangCwd,
-    seenBangIds: new Set<string>(),
+    bangReplayGuard: new BangReplayGuard(seenFile),
   };
 }
 
@@ -907,7 +896,7 @@ export function createApp(options?: CreateAppOptions) {
     ...defaultBangConfig(options),
   });
 
-  return { app, router, tileService, dataService, relay, keys, keysReady: known.ready, stopKeys: known.stop };
+  return { app, router, tileService, dataService, relay, keys, keysReady: known.ready, stopKeys: known.stop, onInboundEvent };
 }
 
 // Start standalone if executed directly

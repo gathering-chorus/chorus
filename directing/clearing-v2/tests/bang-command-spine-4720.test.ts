@@ -6,13 +6,13 @@ import { buildSpineArgs } from '../src/bang-command';
 import { ABBY, JEFF, mintCookie, postSend, signEvent, startTestClearing } from './helpers/bang-4720-harness';
 
 describe('#4720 AC4: spine audit event per ! command run', () => {
-  test('buildSpineArgs formats clearing.command.ran with who, role, command, and exit_code', () => {
-    expect(buildSpineArgs({ who: 'jeff', role: 'wren', command: 'echo ok', exitCode: 0 })).toEqual([
+  test('buildSpineArgs formats clearing.command.ran with who, role, redacted command, and exit_code', () => {
+    expect(buildSpineArgs({ who: 'jeff', role: 'wren', command: 'echo ok AKIAIOSFODNN7EXAMPLE', exitCode: 0 })).toEqual([
       'clearing.command.ran',
       'jeff',
       'who=jeff',
       'role=wren',
-      'command=echo ok',
+      'command=echo ok [REDACTED_AWS_KEY]',
       'exit_code=0',
     ]);
   });
