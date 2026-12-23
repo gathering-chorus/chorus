@@ -67,7 +67,9 @@ async function startStubPulse() {
         try {
           const j = JSON.parse(body);
           received.push({ to: j.to, content: j.content });
-        } catch {}
+        } catch {
+          // ignore non-JSON test probe bodies
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
         return;

@@ -407,6 +407,84 @@ async function storeInBuzz(ctx: RouteContext, event: NostrEvent, role: string): 
   return copy ? ctx.relay.publishConfirmed(copy) : { ok: false, reason: 'no reader key' };
 }
 
+/** #4720 — execute a verified Jeff `!` command on live POST /api/send and post output to the room. */
+async function handleBangSend(
+  ctx: RouteContext,
+  req: Request,
+  res: Response,
+  event: NostrEvent,
+  identityRole: string,
+  bang: { role: string; command: string },
+): Promise<void> {
+  const principal = sessionPrincipal(req, ctx.cookieKey);
+  const auth = authorizeBang({
+    sessionRole: principal?.name ?? null,
+    eventRole: identityRole,
+    eventId: event.id,
+    createdAt: event.created_at,
+    nowSec: Math.floor(ctx.now() / 1000),
+    seenIds: ctx.seenBangIds,
+  });
+  if (!auth.ok) {
+    res.status(auth.status).json({ ok: false, error: auth.error, detail: auth.detail });
+    return;
+  }
+  ctx.seenBangIds.add(event.id);
+  if (ctx.seenBangIds.size > 1000) {
+    const oldest = ctx.seenBangIds.values().next().value;
+    if (oldest) ctx.seenBangIds.delete(oldest);
+  }
+
+  ctx.onInboundEvent(event, whereFrom(req.headers['user-agent']));
+  const stored = await storeInBuzz(ctx, event, identityRole);
+  if (!stored.ok) console.error(`[clearing-v2] ${identityRole}'s message ${event.id.slice(0, 12)} was not stored in Buzz: ${stored.reason}`);
+
+  const result = await ctx.runBangCommand(bang.command, {
+    role: bang.role,
+    cwd: ctx.bangCwd,
+    timeoutMs: ctx.bangTimeoutMs,
+  });
+  ctx.emitBangSpine({ who: identityRole, role: bang.role, command: bang.command, exitCode: result.exitCode });
+
+  const room = roomOf(event);
+  const outputText = formatBangOutput(bang.command, result);
+  const outputTsMs = Math.max(ctx.now(), event.created_at * 1000) + 1;
+  const outputMsg = {
+    id: `bang-${event.id}`,
+    from: 'shell',
+    text: outputText,
+    ts: new Date(outputTsMs).toISOString(),
+    type: 'system' as const,
+    visible: true,
+    room,
+    tick: ctx.relay.isConnected(),
+    signer: 'bridge',
+  };
+  if (ctx.router.ingest(outputMsg)) {
+    ctx.broadcastSSE('message', outputMsg);
+  }
+  const outputTags = [['h', ctx.relay.getClearingChannel()], ['t', room], ['room', room], ['author', 'shell'], ['signed', outputMsg.id], ['surface', 'clearing'], ['kind', 'bang']];
+  const outputCopy = ctx.relay.signAsReader(outputText, outputTags, Math.floor(outputTsMs / 1000));
+  if (outputCopy) {
+    void ctx.relay.publishConfirmed(outputCopy).catch(() => undefined);
+  }
+
+  res.json({
+    ok: true,
+    id: event.id,
+    from: identityRole,
+    stored: stored.ok,
+    ...(stored.ok ? {} : { reason: stored.reason }),
+    bang: {
+      command: bang.command,
+      role: bang.role,
+      exitCode: result.exitCode,
+      output: outputText,
+      timedOut: result.timedOut,
+    },
+  });
+}
+
 function registerWriteRoutes(ctx: RouteContext): void {
   const { app, onInboundEvent, keys, cookieKey } = ctx;
 
@@ -427,78 +505,10 @@ function registerWriteRoutes(ctx: RouteContext): void {
       return;
     }
 
-    // #4720 — leading `! <command>` or `@<role> ! <command>`: runs in Clearing v2 as Jeff's
-    // account ONLY when BOTH the verified session cookie AND Nostr Schnorr signature identify
-    // Jeff on a live, fresh, non-replayed /api/send request. Never runs from relay replay.
+    // #4720 — leading `! <command>` or `@<role> ! <command>`: runs in Clearing v2 as Jeff's account.
     const bang = parseBangCommand(event!.content, ctx.router.getKnownRoles());
     if (bang) {
-      const principal = sessionPrincipal(req, cookieKey);
-      const auth = authorizeBang({
-        sessionRole: principal?.name ?? null,
-        eventRole: identity.role,
-        eventId: event!.id,
-        createdAt: event!.created_at,
-        nowSec: Math.floor(ctx.now() / 1000),
-        seenIds: ctx.seenBangIds,
-      });
-      if (!auth.ok) {
-        res.status(auth.status).json({ ok: false, error: auth.error, detail: auth.detail });
-        return;
-      }
-      ctx.seenBangIds.add(event!.id);
-      if (ctx.seenBangIds.size > 1000) {
-        const oldest = ctx.seenBangIds.values().next().value;
-        if (oldest) ctx.seenBangIds.delete(oldest);
-      }
-
-      onInboundEvent(event!, whereFrom(req.headers['user-agent']));
-      const stored = await storeInBuzz(ctx, event!, identity.role);
-      if (!stored.ok) console.error(`[clearing-v2] ${identity.role}'s message ${event!.id.slice(0, 12)} was not stored in Buzz: ${stored.reason}`);
-
-      const result = await ctx.runBangCommand(bang.command, {
-        role: bang.role,
-        cwd: ctx.bangCwd,
-        timeoutMs: ctx.bangTimeoutMs,
-      });
-      ctx.emitBangSpine({ who: identity.role, role: bang.role, command: bang.command, exitCode: result.exitCode });
-
-      const room = roomOf(event!);
-      const outputText = formatBangOutput(bang.command, result);
-      const outputTsMs = Math.max(ctx.now(), event!.created_at * 1000) + 1;
-      const outputMsg = {
-        id: `bang-${event!.id}`,
-        from: 'shell',
-        text: outputText,
-        ts: new Date(outputTsMs).toISOString(),
-        type: 'system' as const,
-        visible: true,
-        room,
-        tick: ctx.relay.isConnected(),
-        signer: 'bridge',
-      };
-      if (ctx.router.ingest(outputMsg)) {
-        ctx.broadcastSSE('message', outputMsg);
-      }
-      const outputTags = [['h', ctx.relay.getClearingChannel()], ['t', room], ['room', room], ['author', 'shell'], ['signed', outputMsg.id], ['surface', 'clearing'], ['kind', 'bang']];
-      const outputCopy = ctx.relay.signAsReader(outputText, outputTags, Math.floor(outputTsMs / 1000));
-      if (outputCopy) {
-        void ctx.relay.publishConfirmed(outputCopy).catch(() => undefined);
-      }
-
-      res.json({
-        ok: true,
-        id: event!.id,
-        from: identity.role,
-        stored: stored.ok,
-        ...(stored.ok ? {} : { reason: stored.reason }),
-        bang: {
-          command: bang.command,
-          role: bang.role,
-          exitCode: result.exitCode,
-          output: outputText,
-          timedOut: result.timedOut,
-        },
-      });
+      await handleBangSend(ctx, req, res, event!, identity.role, bang);
       return;
     }
 
@@ -744,6 +754,14 @@ export function whereFrom(userAgent: unknown): string {
   return /iPhone|iPad|Android|Mobile/i.test(ua) ? 'phone/clearing-v2' : 'desktop/clearing-v2';
 }
 
+function shouldForwardJeffInput(event: NostrEvent, msg: ReturnType<typeof toClearingMessage>, signerRole: string, deps: InboundDeps): boolean {
+  if (signerRole !== 'jeff' || deps.readOnly) return false;
+  if (Array.isArray(event.tags) && event.tags.some((t) => t[0] === 'surface' && t[1] === 'clearing')) return false;
+  if (parseBangCommand(msg.text, deps.router.getKnownRoles())) return false;
+  if (deps.handoffs && !deps.handoffs.claim(event.id, event.created_at)) return false;
+  return true;
+}
+
 /** Handles an incoming verified event from the Buzz relay: ingest, broadcast, forward nudges to Pulse. */
 export function makeInboundHandler(deps: InboundDeps): (event: NostrEvent, where?: string) => void {
   return (event: NostrEvent, where?: string) => {
@@ -762,15 +780,8 @@ export function makeInboundHandler(deps: InboundDeps): (event: NostrEvent, where
     const msg = toClearingMessage(event, role, deps.isRelayConnected(), signerRole);
     if (!deps.router.ingest(msg)) return;
     deps.broadcastSSE('message', msg);
-    // #4571/#4591 — only direct cryptographic sends from Jeff are Jeff input;
-    // bridge-signed notes are transcript/room mirrors, never a second pulse injection.
-    if (signerRole !== 'jeff' || deps.readOnly) return;
-    // #4652 — a post Jeff typed in Clearing was handed off at /api/send; its copy in
-    // Buzz, signed as Jeff, comes back here and must not reach the roles twice.
-    if (Array.isArray(event.tags) && event.tags.some((t) => t[0] === 'surface' && t[1] === 'clearing')) return;
-    // #4720 — leading `!` commands execute only on live /api/send, never on relay replay or as Pulse prompts.
-    if (parseBangCommand(msg.text, deps.router.getKnownRoles())) return;
-    if (deps.handoffs && !deps.handoffs.claim(event.id, event.created_at)) return;
+    // #4571/#4591/#4652/#4720 — only direct cryptographic sends from Jeff (not clearing echo, not `!` commands) reach Pulse.
+    if (!shouldForwardJeffInput(event, msg, signerRole, deps)) return;
     for (const nudge of deps.router.extractNudges(msg)) {
       // #4672 — one trace per role copy, so pulse's shadow can join his #clearing note to each row
       void deliverJeffInput(deps.pulseUrl, nudge.to, nudge.content, undefined, `jeff-${event.id}-${nudge.to}`, where).then((r) => {
@@ -807,6 +818,18 @@ function mountBasePath(app: express.Express): void {
     res.send = ((body?: unknown) => send(typeof body === 'string' && /^\s*</.test(body) ? injectBase(withBase(body, base), base) : body)) as typeof res.send;
     next();
   });
+}
+
+function defaultBangConfig(options?: CreateAppOptions) {
+  return {
+    runBangCommand: options?.runBangCommand ?? runShellCommand,
+    emitBangSpine: options?.emitBangSpine ?? ((ev: Parameters<BangSpineEmitter>[0]) => {
+      if (!process.env.JEST_WORKER_ID) emitSpineViaChorusLog(ev);
+    }),
+    bangTimeoutMs: options?.bangTimeoutMs,
+    bangCwd: options?.bangCwd,
+    seenBangIds: new Set<string>(),
+  };
 }
 
 export function createApp(options?: CreateAppOptions) {
@@ -881,13 +904,7 @@ export function createApp(options?: CreateAppOptions) {
     readOnly,
     jeffPublisher: jeffPublisherFor(options, urls.relayUrl),
     broadcastSSE,
-    runBangCommand: options?.runBangCommand ?? runShellCommand,
-    emitBangSpine: options?.emitBangSpine ?? ((ev) => {
-      if (!process.env.JEST_WORKER_ID) emitSpineViaChorusLog(ev);
-    }),
-    bangTimeoutMs: options?.bangTimeoutMs,
-    bangCwd: options?.bangCwd,
-    seenBangIds: new Set<string>(),
+    ...defaultBangConfig(options),
   });
 
   return { app, router, tileService, dataService, relay, keys, keysReady: known.ready, stopKeys: known.stop };

@@ -169,15 +169,15 @@ export function runShellCommand(
       if (chunk.length > remaining) truncated = true;
     };
 
-    child.stdout?.on('data', (chunk: Buffer) => append(chunk, 'stdout'));
-    child.stderr?.on('data', (chunk: Buffer) => append(chunk, 'stderr'));
+    child.stdout.on('data', (chunk: Buffer) => append(chunk, 'stdout'));
+    child.stderr.on('data', (chunk: Buffer) => append(chunk, 'stderr'));
 
     const killTree = (sig: NodeJS.Signals) => {
       if (!child.pid) return;
       try {
         process.kill(-child.pid, sig);
       } catch {
-        try { child.kill(sig); } catch {}
+        try { child.kill(sig); } catch { /* process already exited */ }
       }
     };
 
