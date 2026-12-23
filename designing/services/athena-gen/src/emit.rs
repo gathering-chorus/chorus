@@ -16,6 +16,7 @@ const SETTINGS: &str = include_str!("../templates/settings.rs");
 const AUTH: &str = include_str!("../templates/auth.rs");
 const BYTES: &str = include_str!("../templates/bytes.rs");
 const BACKUP: &str = include_str!("../templates/backup.rs");
+const DROPS: &str = include_str!("../templates/drops.rs");
 const REDEEM: &str = include_str!("../templates/redeem.rs");
 const STATIC_FILES: &str = include_str!("../templates/static_files.rs");
 const REQLOG: &str = include_str!("../templates/reqlog.rs");
@@ -423,6 +424,7 @@ pub fn crate_files_ops(p: &Product, model_version: &str, settings: &[(String, St
     out.insert("Cargo.toml".into(), cargo_toml(p, oidc));
     out.insert("src/auth.rs".into(), retag(AUTH, domain));
     out.insert("src/backup.rs".into(), retag(BACKUP, UNPLACED));
+    out.insert("src/drops.rs".into(), retag(DROPS, UNPLACED));
     out.insert("src/bytes.rs".into(), retag(BYTES, bytes_domain(p)));
     out.insert("src/redeem.rs".into(), retag(REDEEM, UNPLACED));
     out.insert("src/static_files.rs".into(), retag(STATIC_FILES, UNPLACED));

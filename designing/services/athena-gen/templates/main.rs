@@ -6,6 +6,7 @@
 mod auth;
 mod backup;
 mod bytes;
+mod drops;
 mod redeem;
 mod checks;
 mod model;
@@ -643,6 +644,13 @@ fn main() {
         if let Err(m) = r { reqlog::log("error", "api.command", &format!("{PRODUCT}-api {cmd}: {m}")); std::process::exit(1); }
         reqlog::log("info", "api.command", &format!("{PRODUCT}-api {cmd} {file}: ok"));
         return;
+    }
+    // #5155 AC2 — waiting data drops (the product installer's, data-drops/) load into a side copy of
+    // the store, swapped in whole, before anything opens it for serving (see drops.rs)
+    if let Some(dd) = drops::dir() {
+        for line in drops::load_at_start(&s.store_kind, &s.store_path, &dd) {
+            reqlog::log("info", "api.data.drops", &format!("{PRODUCT}-api: {line}"));
+        }
     }
     //@@people-load@@
     // #4524 — one engine for rows and for sign-in: an embedded product never reaches

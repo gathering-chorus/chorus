@@ -132,7 +132,8 @@ pub fn stage_release_with_page(root: &str, id: &str, src_binary: &str, page_tar:
     }
     for e in fs::read_dir(&inbox).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if let Some(old) = name.strip_suffix(".tsv").or_else(|| name.strip_suffix(".bin")).or_else(|| name.strip_suffix(".page.tar")) {
+        if let Some(old) = name.strip_suffix(".tsv").or_else(|| name.strip_suffix(".bin")).or_else(|| name.strip_suffix(".page.tar"))
+            .or_else(|| name.strip_suffix(".data.trig")) {
             if has_receipt(root, old) { let _ = fs::remove_file(e.path()); }
         }
     }
@@ -681,12 +682,107 @@ pub fn open_logs(root: &str) -> Vec<String> {
     out
 }
 
+// ---- #5155 AC1 — a DATA drop through the same inbox (Jeff 12-22 16:50 "so im the permanent copy
+// paste monkey for data loads?"; design with Silas 16:53-16:57, 19:02). Chorus drops `<id>.data.trig`
+// then `<id>.tsv` naming `kind data` and the file's sha256. The installer, AS the product account,
+// checks the digest and MOVES the file into `<root>/data-drops/`, then restarts the API with its
+// existing restart command (no new privilege). The diary loads data-drops/ at start, into a side copy
+// swapped in whole (the Wine Diary half). A drop whose digest does not match never reaches data-drops/.
+
+/// Where verified data drops wait for the diary's next start (product-owned, read at start).
+pub const DATA_DROPS: &str = "data-drops";
+
+/// A data drop's manifest: `kind\tdata`, `data\t<sha256>`, `card\t<n>`. Pure.
+pub fn data_tsv(sha256: &str, card: u64) -> String {
+    format!("kind\tdata\ndata\t{sha256}\ncard\t{card}\n")
+}
+
+/// The sha256 a manifest names when it is a data drop; None for a release. Pure.
+pub fn data_drop_digest(manifest: &str) -> Option<String> {
+    (receipt_field(manifest, "kind") == Some("data")).then(|| receipt_field(manifest, "data").unwrap_or("").to_string())
+}
+
+/// Chorus's side — drop a data file: the file first, then the manifest that marks it whole.
+pub fn stage_data(root: &str, id: &str, src: &str, card: u64) -> R<String> {
+    let inbox = dir(root, INBOX);
+    if !inbox.is_dir() {
+        return Err(format!("{} does not exist: the product's account is not set up (its one root step)", inbox.display()));
+    }
+    let sha = crate::file_sha256(src).ok_or_else(|| format!("could not read or hash {src}"))?;
+    let bytes = fs::read(src).map_err(|e| format!("read {src}: {e}"))?;
+    write_whole(&inbox_file(root, id, "data.trig"), &bytes, 0o644)?;
+    write_whole(&inbox_file(root, id, "tsv"), data_tsv(&sha, card).as_bytes(), 0o644)?;
+    Ok(sha)
+}
+
+/// The installer's side of a data drop; Ok(installed receipt) or Err(why refused). Nothing reaches
+/// data-drops/ unless its digest matches the manifest.
+fn install_data(inst: &Installer, id: &str, want: &str) -> R<String> {
+    let root = inst.root.as_str();
+    if want.len() != 64 || !want.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("the data drop names no sha256 (got '{want}')"));
+    }
+    let src = inbox_file(root, id, "data.trig");
+    let got = crate::file_sha256(&src.to_string_lossy()).ok_or_else(|| format!("the data drop names {want} but {} is missing", src.display()))?;
+    if got != want {
+        return Err(format!("data digest mismatch: the drop names {want}, its file is {got}"));
+    }
+    let drops = dir(root, DATA_DROPS);
+    fs::create_dir_all(&drops).map_err(|e| format!("mkdir {}: {e}", drops.display()))?;
+    let bytes = fs::read(&src).map_err(|e| format!("read {}: {e}", src.display()))?;
+    write_whole(&drops.join(format!("{id}.trig")), &bytes, 0o640)?;
+    if run_ok(&inst.restart) && healthy(inst) {
+        return Ok(format!("kind\tdata\ndata\t{want}\n"));
+    }
+    Err(format!("the data drop is in {} but the API did not come back healthy within {:?} after the restart", drops.display(), inst.health_timeout))
+}
+
+/// Chorus's side — wait for the installer's answer to a data drop: green only on an `installed`
+/// receipt naming the same digest, owned by the product account.
+pub fn wait_data_receipt(root: &str, id: &str, want: &str, account_uid: u32, timeout: Duration) -> R<String> {
+    let t = Instant::now();
+    loop {
+        if let Ok(why) = fs::read_to_string(receipt_path(root, id, "refused")) {
+            return Err(format!("the product installer refused data drop {id}: {}", why.trim()));
+        }
+        let ok = receipt_path(root, id, "installed");
+        if let (Ok(text), Ok(meta)) = (fs::read_to_string(&ok), fs::metadata(&ok)) {
+            if meta.uid() != account_uid {
+                return Err(format!("the receipt for data drop {id} is owned by uid {}, not the product account", meta.uid()));
+            }
+            return match receipt_field(&text, "data") {
+                Some(got) if got == want => Ok(text),
+                got => Err(format!("the installer answered data {} for a drop of {want}", got.unwrap_or("none"))),
+            };
+        }
+        if t.elapsed() >= timeout {
+            return Err(format!("no answer from the product installer for data drop {id} within {timeout:?}: is its installer new enough (#5155)?"));
+        }
+        sleep(Duration::from_millis(200));
+    }
+}
+
+/// The whole of Chorus's side for a data drop: the account check, the drop, the verified receipt.
+pub fn ship_data(root: &str, product: &str, src: &str, card: u64, timeout: Duration) -> R<(String, String)> {
+    let account_uid = check_account(root, product)?;
+    let id = release_id(&format!("data{card}"));
+    let sha = stage_data(root, &id, src, card)?;
+    let receipt = wait_data_receipt(root, &id, &sha, account_uid, timeout)?;
+    Ok((id, receipt))
+}
+
 /// One run of the installer: every pending release in order, each answered with a receipt.
 /// Returns one line per release acted on.
 pub fn install_pending(inst: &Installer) -> Vec<String> {
     let mut out = open_logs(&inst.root);
     for id in pending(&inst.root) {
-        let (kind, text) = match install_one(inst, &id) {
+        // #5155 AC1 — a data drop is answered by install_data; a release by install_one
+        let manifest = fs::read_to_string(inbox_file(&inst.root, &id, "tsv")).unwrap_or_default();
+        let acted = match data_drop_digest(&manifest) {
+            Some(want) => install_data(inst, &id, &want),
+            None => install_one(inst, &id),
+        };
+        let (kind, text) = match acted {
             Ok(t) => ("installed", t),
             Err(why) => ("refused", format!("{why}\n")),
         };
