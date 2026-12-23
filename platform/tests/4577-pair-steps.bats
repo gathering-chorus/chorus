@@ -261,7 +261,20 @@ handoff_world() { # PATHS... — the card's diff
   touch "$HW/platform/pipelines/cicd.yaml" "$HW/platform/pipelines/athena.yaml"
   export DAGU="$BATS_TEST_TMPDIR/hdagu"
   printf '#!/bin/sh\necho "$@" >> "%s/enq"\n' "$L" > "$DAGU"; chmod +x "$DAGU"
-  printf '#!/bin/sh\nprintf "%%s\\n" %s\n' "$*" > "$BATS_TEST_TMPDIR/hbin/git"; chmod +x "$BATS_TEST_TMPDIR/hbin/git"
+  # the stub git answers the card's diff for the model-routing under test, and a fixed HEAD for the #5132
+  # build-entry receipt gate (reached only on the cicd hand-off; the athena hand-off skips it).
+  cat > "$BATS_TEST_TMPDIR/hbin/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  *" rev-parse "*) echo deadbeefcafe ;;
+  *) printf '%s\n' $* ;;
+esac
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/hbin/git"
+  # #5132 — by hand-off time the pair's green has already emitted the card.check.passed receipt (pair check
+  # green → werk-check-receipt). Mirror that so the cicd hand-off's build-entry gate passes; the gate itself
+  # is proven in 4522/4579/5057, not here.
+  echo deadbeefcafe > "$HW/.werk-check-passed"
   export PATH="$BATS_TEST_TMPDIR/hbin:$PATH"; export DAG_NAME=pair DAG_RUN_ID=run1
   # dagu's run list, read by the real handoff-live: run1 is a live pair run for #4852
   HF="$BATS_TEST_TMPDIR/hdagu-api"; mkdir -p "$HF/api/v1"; export CWS_DAGU="file://$HF"

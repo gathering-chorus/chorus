@@ -155,6 +155,11 @@ roles/*/CLAUDE.md
 .werk-mcp/
 # per-werk API runtime markers — never tracked (#3092; same shape as .werk-mcp)
 .werk-api/
+# #5132 — per-werk card-check receipt. werk-check-receipt writes <werk>/.werk-check-passed holding the
+# checked HEAD, which the cicd build-entry gate reads. Runtime state, not source: untracked it shows as
+# `?? .werk-check-passed` and trips the #5056 uncommitted-werk guard at the next step (same reason
+# .chorus-demo/ below is ignored — it must not trip the refuse-if-dirty check).
+.werk-check-passed
 
 # runtime cursors (pulse-gather/loom-gemba) — state, not source (#3319)
 ops/

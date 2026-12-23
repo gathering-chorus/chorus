@@ -33,14 +33,16 @@ werk_with() { # a card's werk off a main, with the named file changed
 @test "pull: werk-pull runs as the card's role, and the role is told the done command for this run" {
   run "$WC" pull 4654 kade
   [ "$status" -eq 0 ]
-  grep -q "runner ROLE=kade call werk-pull card=4654 atomic=true" "$T/calls"
+  # #5132 — werk-card pull calls the INTERNAL raw entry (werk-pull-internal, no atomic=true); the public
+  # werk-pull now ROUTES to the card pipeline, so calling it here would re-enqueue card.yaml in a loop.
+  grep -q "runner ROLE=kade call werk-pull-internal card=4654" "$T/calls"
   grep -q "nudge kade .*human-task complete card --run-id run-1 --step skill_werk_code --input by=kade --input decision=done" "$T/calls"
 }
 
 @test "negative proof: a refused werk-pull fails the step and tells nobody to code" {
   STUB_RUNNER_FAIL=1 run "$WC" pull 4654 kade
   [ "$status" -eq 1 ]
-  [[ "$output" == *"werk-pull refused"* ]] || return 1
+  [[ "$output" == *"werk-pull-internal refused"* ]] || return 1
   ! grep -q "^nudge" "$T/calls" || return 1
 }
 

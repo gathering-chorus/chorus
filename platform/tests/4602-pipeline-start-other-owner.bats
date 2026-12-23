@@ -26,25 +26,35 @@ setup() {
   cat > "$BATS_TEST_TMPDIR/bin/git" <<EOF
 #!/bin/sh
 if [ "\${GIT_CONFIG_KEY_0:-}" = safe.directory ] && [ "\${GIT_CONFIG_VALUE_0:-}" = "$W" ]; then
-  echo platform/clearing/v2/app.js; exit 0
+  # #5132 — the build-entry receipt gate reads HEAD; answer rev-parse with a fixed sha, the diff otherwise
+  case " \$* " in
+    *" rev-parse "*) echo deadbeefcafe ;;
+    *) echo platform/clearing/v2/app.js ;;
+  esac
+  exit 0
 fi
 echo "fatal: detected dubious ownership in repository at '$W'" >&2
 echo "warning: Not a git repository. Use --no-index to compare two paths outside a working tree" >&2
 exit 129
 EOF
   chmod +x "$BATS_TEST_TMPDIR/bin/git"
+  # #5132 — the card's pull (werk-card → werk-check-receipt) leaves a receipt for HEAD in the werk; seed it
+  # so the build-entry gate passes and the git-trust of the other user's werk is what the enqueue turns on.
+  echo deadbeefcafe > "$W/.werk-check-passed"
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
 }
 
 @test "a werk another user owns is enqueued from Jeff's shell" {
-  run "$ROOT/platform/scripts/werk-v2" 4591 abby-normal
+  # #5132 — werk-v2's direct path now routes to the card pipeline (card-routing is proven by the AC1 e2e),
+  # so this suite drives pipeline-start cicd directly, where the git-trust of the other user's werk lives.
+  run "$ROOT/platform/scripts/pipeline-start" cicd 4591 abby-normal
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$(cat "$BATS_TEST_TMPDIR/args")" == *" enqueue $W/platform/pipelines/cicd.yaml -- CARD=4591 ROLE=abby-normal" ]] || return 1
 }
 
 @test "negative proof: a git that still refuses is named, and nothing is enqueued" {
   printf '#!/bin/sh\necho "fatal: detected dubious ownership" >&2\nexit 129\n' > "$BATS_TEST_TMPDIR/bin/git"
-  run "$ROOT/platform/scripts/werk-v2" 4591 abby-normal
+  run "$ROOT/platform/scripts/pipeline-start" cicd 4591 abby-normal
   [ "$status" -ne 0 ]
   [[ "$output" == *"git could not read #4591's diff in $W: fatal: detected dubious ownership; nothing was enqueued"* ]] || { echo "$output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/args" ]

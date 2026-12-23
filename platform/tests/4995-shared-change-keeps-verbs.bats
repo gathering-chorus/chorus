@@ -28,7 +28,17 @@ setup() {
   export DAGU="$BATS_TEST_TMPDIR/dagu" ATHENA_DEPLOY="$BATS_TEST_TMPDIR/athena-deploy"
   printf '#!/bin/sh\necho "$@" > "%s/args"\n' "$BATS_TEST_TMPDIR" > "$DAGU"
   printf '#!/bin/sh\nexit 0\n' > "$ATHENA_DEPLOY"
-  printf '#!/bin/sh\necho platform/services/shared/crate_dirs.rs\n' > "$BATS_TEST_TMPDIR/bin/git"
+  # the stub git answers the card's diff for the slot logic under test, and a fixed HEAD for the #5132
+  # build-entry receipt gate (pipeline-start:257). The receipt below is seeded only so the run reaches the
+  # slot logic this suite proves — the gate itself is proven in 4522/4579/5057, not here.
+  cat > "$BATS_TEST_TMPDIR/bin/git" <<'EOF'
+#!/bin/sh
+case " $* " in
+  *" rev-parse "*) echo deadbeefcafe ;;
+  *) echo platform/services/shared/crate_dirs.rs ;;
+esac
+EOF
+  echo deadbeefcafe > "$W/.werk-check-passed"
   chmod +x "$DAGU" "$ATHENA_DEPLOY" "$BATS_TEST_TMPDIR/bin/git"
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
 }

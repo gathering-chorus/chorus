@@ -17,6 +17,17 @@ pub fn should_seed_target(werk_target_exists: bool, canonical_target_exists: boo
     !werk_target_exists && canonical_target_exists
 }
 
+/// #5132 — should the ACCOUNT build cache be seeded from `canonical` into `werk`? Only when
+/// `canonical` is an EXPLICIT checkout (CHORUS_HOME set, non-empty) that is not the werk itself.
+/// A hermetic fixture runs with CHORUS_HOME unset; the account seed must NOT fall back to the real
+/// prod checkout (Silas 2026-12-07 — no silent fallback), or every cargo-unit fixture clones prod's
+/// multi-GB target/ into a throwaway temp dir (#5132: 220-433s/case). This is the account-seed match
+/// of seed_suite_once's "empty CHORUS_HOME → skip". Pure.
+#[allow(dead_code)] // target_seed.rs is include!'d into werk-build/werk-deploy too; only werk-test seeds accounts
+pub fn should_seed_account(canonical: &str, werk: &str) -> bool {
+    !canonical.is_empty() && std::path::Path::new(canonical) != std::path::Path::new(werk)
+}
+
 /// APFS-clone `src` to `dst` via a side name, then rename: a half-cloned
 /// target/ never looks complete.
 fn clone_target(src: &str, dst: &str, crate_rel: &str) -> String {
@@ -111,4 +122,35 @@ pub fn seed_account_target(dst: &str, canonical: &str, account: &str, label: &st
         let _ = std::fs::create_dir_all(parent);
     }
     clone_target(&src, dst, label)
+}
+
+#[cfg(test)]
+mod seed_guard_5132 {
+    use super::should_seed_account;
+
+    // A real card run sets CHORUS_HOME to the checkout; its werk is a separate worktree, so the account
+    // build cache IS seeded (the #4494 warm start is kept, not lost by #5132's fix).
+    #[test]
+    fn a_real_run_with_chorus_home_seeds_its_cache() {
+        assert!(should_seed_account(
+            "/Users/j/CascadeProjects/chorus",
+            "/Users/j/CascadeProjects/chorus-werk/kade-5132"));
+    }
+
+    // NEGATIVE PROOF (#5132, Silas 2026-12-07): an empty canonical — a hermetic fixture runs with
+    // CHORUS_HOME unset — NEVER seeds, so nothing silently falls back to the real prod checkout. Flip
+    // should_seed_account to seed on an empty canonical and this case goes red: the guard is load-bearing,
+    // and it is exactly what kept the fixture cloning prod's multi-GB target/ per cargo case (220-433s).
+    #[test]
+    fn an_empty_canonical_never_seeds_and_never_falls_back_to_the_real_repo() {
+        assert!(!should_seed_account("", "/tmp/werk-test-4536-r4-123/fix-91004"));
+    }
+
+    // A checkout building itself (werk == canonical) does not re-seed from itself.
+    #[test]
+    fn a_checkout_building_itself_does_not_seed() {
+        assert!(!should_seed_account(
+            "/Users/j/CascadeProjects/chorus",
+            "/Users/j/CascadeProjects/chorus"));
+    }
 }

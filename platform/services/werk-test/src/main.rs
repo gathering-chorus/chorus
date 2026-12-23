@@ -3031,15 +3031,18 @@ fn run_cargo_sel(werk: &str, name: &str, quarantined: &[&str], exclude_bins: &[&
         // #4537 — was a silent green
         return (werk_test::lane_unmeasured(format!("no Cargo.toml in {}", crate_dir(werk, name))), Vec::new(), String::new());
     }
-    // #4494 — start from prod's build cache when this werk has none
-    let canonical = std::env::var("CHORUS_HOME")
-        .unwrap_or_else(|_| format!("{}/CascadeProjects/chorus", std::env::var("HOME").unwrap_or_default()));
     // #4772 — this account's own build folder: the role's local cargo writes the
     // crate's target/, and a file another account owns cannot be rewritten (EPERM)
     let account = werk_test::current_account();
     // #4555 — one workspace: the checkout's folder for this account, shared by every crate
     let target_dir = werk_test::account_target_dir(werk, &account);
-    if Path::new(werk) != Path::new(&canonical) {
+    // #4494 — start from prod's build cache when this werk has none. #5132 — but ONLY from an EXPLICIT
+    // CHORUS_HOME (should_seed_account). A hermetic fixture runs with CHORUS_HOME unset; the old fallback
+    // to ~/CascadeProjects/chorus made every cargo-unit fixture clone prod's multi-GB target/ into a
+    // throwaway temp dir (220-433s/case, paid even by cases that never build). Real runs always set
+    // CHORUS_HOME, so they seed as before; seed_suite_once already skips on an empty one (Silas 2026-12-07).
+    let canonical = std::env::var("CHORUS_HOME").unwrap_or_default();
+    if werk_test::should_seed_account(&canonical, werk) {
         // #4555 — every lane shares this one folder, so seed it once per run: parallel
         // lanes cloning into the one <dst>.seeding side folder would race
         static SEEDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();

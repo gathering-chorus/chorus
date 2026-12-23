@@ -20,19 +20,25 @@ setup() {
 @test "a v2 run is handed to the scheduler, never run from this shell" {
   # #4579 — cicd reads the card's diff (model changes start as athena), so the werk is a repo
   git -C "$CHORUS_WERK_BASE/kade-4474" init -q && git -C "$CHORUS_WERK_BASE/kade-4474" config user.email t@t && git -C "$CHORUS_WERK_BASE/kade-4474" config user.name t && git -C "$CHORUS_WERK_BASE/kade-4474" add -A && git -C "$CHORUS_WERK_BASE/kade-4474" commit -qm base && git -C "$CHORUS_WERK_BASE/kade-4474" update-ref refs/remotes/origin/main HEAD
-  run "$ROOT/platform/scripts/werk-v2" 4474 kade
-  [ "$status" -eq 0 ]
+  # #5132 — werk-v2's direct path now routes to the card pipeline (proven by the AC1 e2e); the enqueue-not-
+  # inline property this suite guards lives in pipeline-start, so drive it directly. Seed the card.check
+  # receipt (the card pull emits it) so the build-entry gate passes and the enqueue is reached.
+  git -C "$CHORUS_WERK_BASE/kade-4474" rev-parse HEAD > "$CHORUS_WERK_BASE/kade-4474/.werk-check-passed"
+  run "$ROOT/platform/scripts/pipeline-start" cicd 4474 kade
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   args="$(cat "$BATS_TEST_TMPDIR/args")"
   [[ "$args" == *" enqueue $CHORUS_WERK_BASE/kade-4474/platform/pipelines/cicd.yaml -- CARD=4474 ROLE=kade" ]] || return 1
   [[ "$args" != *" start "* ]] || return 1
 }
 
 @test "negative proof: no card, a bad role or no workflow is refused before dagu" {
-  run "$ROOT/platform/scripts/werk-v2" "" kade
+  # #5132 — these refusals (bad card/role, no workflow) live in pipeline-start, which werk-v2 execs; drive
+  # it directly now that the direct werk-v2 path routes to the card pipeline (proven by the AC1 e2e).
+  run "$ROOT/platform/scripts/pipeline-start" cicd "" kade
   [ "$status" -ne 0 ]
-  run "$ROOT/platform/scripts/werk-v2" 4474 'Kade;rm'
+  run "$ROOT/platform/scripts/pipeline-start" cicd 4474 'Kade;rm'
   [ "$status" -ne 0 ]
-  run "$ROOT/platform/scripts/werk-v2" 9999 kade
+  run "$ROOT/platform/scripts/pipeline-start" cicd 9999 kade
   [ "$status" -ne 0 ]
   [[ "$output" == *"no workflow"* ]] || return 1
   [ ! -f "$BATS_TEST_TMPDIR/args" ]
@@ -56,16 +62,20 @@ slot_fixture() {
 
 @test "a stale slot verb the card does not change is refreshed before enqueue" {
   slot_fixture
-  run "$ROOT/platform/scripts/werk-v2" 4474 kade
-  [ "$status" -eq 0 ]
+  # #5132 — slot refresh lives in the cicd path (werk-v2's direct path now routes to the card pipeline,
+  # which skips it; card-routing is proven by the AC1 e2e). Drive pipeline-start cicd and seed the receipt.
+  git -C "$W" rev-parse HEAD > "$W/.werk-check-passed"
+  run "$ROOT/platform/scripts/pipeline-start" cicd 4474 kade
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ "$(cat "$CHORUS_WERK_BASE/kade-bin/werk-build")" = "NEW-build" ] || return 1
   [[ "$output" == *"refreshed kade-bin/werk-build"* ]] || return 1
 }
 
 @test "negative proof: a verb the card changes keeps the card's own build" {
   slot_fixture
-  run "$ROOT/platform/scripts/werk-v2" 4474 kade
-  [ "$status" -eq 0 ]
+  git -C "$W" rev-parse HEAD > "$W/.werk-check-passed"
+  run "$ROOT/platform/scripts/pipeline-start" cicd 4474 kade
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ "$(cat "$CHORUS_WERK_BASE/kade-bin/werk-test")" = "CARD-test" ] || return 1
   [[ "$output" != *"refreshed kade-bin/werk-test"* ]] || return 1
 }

@@ -123,7 +123,7 @@ pub fn run_werk_test_with(tag: &str, card: &str, suite: &str, labelled: bool, re
     std::fs::write(t.join("cards"), format!("#!/bin/sh\necho '{{\"domains\": [\"domain:chorus\"{label}]}}'\n")).unwrap();
     let (mut server, door) = registry(&t.join("registry"), registered);
     // a stub werk-demo first on PATH: the run records its verdict for the demo badge, and
-    // a fixture card must never reach the live one (as fixture_4536 does)
+    // a fixture card must never reach the live one (as the scoring suite does)
     let stub = t.join("stub-bin");
     std::fs::create_dir_all(&stub).unwrap();
     std::fs::write(stub.join("werk-demo"), "#!/bin/sh\nexit 0\n").unwrap();

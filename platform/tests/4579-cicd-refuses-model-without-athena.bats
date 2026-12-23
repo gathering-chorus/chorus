@@ -24,13 +24,29 @@ setup() {
   unset DAG_NAME
 }
 
-diff_is() { # the stand-in git answers the card's diff with these paths
-  printf '#!/bin/sh\nprintf "%%s\\n" %s\n' "$*" > "$BATS_TEST_TMPDIR/bin/git"; chmod +x "$BATS_TEST_TMPDIR/bin/git"
+diff_is() { # the stand-in git answers the card's diff with these paths, and a fixed HEAD for rev-parse
+  # #5132 — pipeline-start now also reads HEAD (rev-parse) for the AC3 build-entry receipt gate. The old
+  # stub answered every git call with the diff paths; give rev-parse its own fixed sha so the gate has a
+  # HEAD to compare, and seed_receipt below writes a matching receipt.
+  cat > "$BATS_TEST_TMPDIR/bin/git" <<EOF
+#!/bin/sh
+case " \$* " in
+  *" rev-parse "*) echo deadbeefcafe ;;
+  *) printf '%s\n' $* ;;
+esac
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/git"
 }
+# #5132 — werk-v2's direct path now routes to the CARD pipeline (pull→code→check→handoff), where the
+# model-routing lives (werk-card handoff) and the card-routing itself is proven by the AC1 e2e
+# (pull_routes_through_card_pipeline). This suite's charter is the cicd BUILD-entry refusal, so it drives
+# `pipeline-start cicd` directly — exactly where the model block AND the AC3 receipt gate fire.
+start_cicd() { run "$ROOT/platform/scripts/pipeline-start" cicd 4579 kade; }
+seed_receipt() { echo deadbeefcafe > "$W/.werk-check-passed"; }  # a receipt for the stub's rev-parse HEAD
 
 @test "negative proof: a .ttl change started as cicd is refused, nothing enqueued" {
   diff_is roles/kade/ontology/werk-domains.ttl platform/api/src/server.ts
-  run "$ROOT/platform/scripts/werk-v2" 4579 kade
+  start_cicd
   [ "$status" -ne 0 ]
   [[ "$output" == *"changes the model (roles/kade/ontology/werk-domains.ttl)"*"chorus-athena"* ]] || { echo "$output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/args" ]
@@ -38,7 +54,7 @@ diff_is() { # the stand-in git answers the card's diff with these paths
 
 @test "negative proof: a retirement line alone is a model change too" {
   diff_is designing/schemas/model-retirements.jsonl
-  run "$ROOT/platform/scripts/werk-v2" 4579 kade
+  start_cicd
   [ "$status" -ne 0 ]
   [[ "$output" == *"designing/schemas/model-retirements.jsonl"* ]] || { echo "$output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/args" ]
@@ -53,9 +69,22 @@ diff_is() { # the stand-in git answers the card's diff with these paths
 
 @test "a card with no model change starts as cicd" {
   diff_is platform/services/athena-deploy/src/lib.rs
-  run "$ROOT/platform/scripts/werk-v2" 4579 kade
+  seed_receipt
+  start_cicd
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ -f "$BATS_TEST_TMPDIR/args" ]
+}
+
+# #5132 NEGATIVE PROOF (companion to seed_receipt): the same no-model card, but with no card.check.passed
+# receipt, is refused at the cicd build-entry gate — nothing enqueued. Remove seed_receipt above and that
+# case goes red here, so the receipt is load-bearing, not green-paint (#3734).
+@test "#5132 NEGATIVE: a no-model card with no check receipt is refused at the build-entry gate" {
+  diff_is platform/services/athena-deploy/src/lib.rs
+  # deliberately NO seed_receipt
+  start_cicd
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"no card.check.passed receipt"* ]] || { echo "$output"; return 1; }
+  [ ! -f "$BATS_TEST_TMPDIR/args" ]
 }
 
 @test "#4718: a Fuseki server config or a test fixture is not a model change, so it starts as cicd" {

@@ -76,6 +76,10 @@ case "$1" in */silas-1) echo chorus ;; */silas-2) echo "target wine-diary" ;; *)
   # a model file changes on the card: in chorus that routes to athena; here it must not
   mkdir -p "$W/designing/ontology" && echo "# rule" > "$W/designing/ontology/tastings.ttl"
   git -C "$W" add -A && git -C "$W" commit -qm card
+  # #5132 — a target-repo card carries its OWN card.check.passed receipt: its pull routes through
+  # werk-card → werk-check-receipt (Silas 12-23), so the cicd build-entry gate finds a receipt for HEAD.
+  # The gate is NOT exempt for target repos — wine-diary is the main case #5132 protects — so seed it.
+  git -C "$W" rev-parse HEAD > "$W/.werk-check-passed"
   export MOB_OPEN_BIN=/usr/bin/true CICD_SUPERSEDE_BIN=/usr/bin/true PAIR_RERUN_BIN=/nonexistent CHORUS_LOG_BIN=/usr/bin/true
   export ATHENA_DEPLOY="$BATS_TEST_TMPDIR/bin/athena-deploy"
   printf '#!/bin/sh\necho "athena-deploy was asked" >&2\necho "model|designing/ontology/tastings.ttl"\n' > "$ATHENA_DEPLOY"; chmod +x "$ATHENA_DEPLOY"
@@ -93,6 +97,24 @@ case "$1" in */silas-1) echo chorus ;; */silas-2) echo "target wine-diary" ;; *)
   ATHENA_PASS_DIR="$BATS_TEST_TMPDIR/none" run "$ROOT/platform/scripts/pipeline-start" cicd 2 silas
   [ "$status" -ne 0 ]
   [[ "$output" == *"changes the model"* ]] || return 1
+  [ ! -f "$BATS_TEST_TMPDIR/args" ]
+}
+
+# #5132 NEGATIVE PROOF (companion to the receipt seed above): a target-repo card with NO card.check.passed
+# receipt is refused at the cicd build-entry gate — the gate is not exempt for target repos. Remove the
+# seed in the positive case and it goes red here, so the receipt is load-bearing, not green-paint (#3734).
+@test "#5132 NEGATIVE: a target-repo card with no check receipt is refused at the build-entry gate" {
+  W="$CHORUS_WERK_BASE/silas-2"
+  echo "name: cicd" > "$CHORUS_HOME/platform/pipelines/cicd.yaml"
+  git -C "$W" init -q && git -C "$W" config user.email t@t && git -C "$W" config user.name t
+  git -C "$W" add -A && git -C "$W" commit -qm base && git -C "$W" update-ref refs/remotes/origin/main HEAD
+  export MOB_OPEN_BIN=/usr/bin/true CICD_SUPERSEDE_BIN=/usr/bin/true PAIR_RERUN_BIN=/nonexistent CHORUS_LOG_BIN=/usr/bin/true
+  export DAGU="$BATS_TEST_TMPDIR/bin/dagu-enq"
+  printf '#!/bin/sh\necho "$@" > "%s/args"\n' "$BATS_TEST_TMPDIR" > "$DAGU"; chmod +x "$DAGU"
+  # deliberately NO .werk-check-passed written for this HEAD
+  run "$ROOT/platform/scripts/pipeline-start" cicd 2 silas
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"no card.check.passed receipt"* ]] || { echo "$output"; return 1; }
   [ ! -f "$BATS_TEST_TMPDIR/args" ]
 }
 

@@ -26,6 +26,10 @@ setup() {
   W="$CHORUS_WERK_BASE/wren-5056"
   mkdir -p "$CHORUS_HOME" "$W/platform/pipelines" "$W/roles/wren/ontology" "$CHORUS_STATE_DIR"
   for p in cicd athena; do touch "$W/platform/pipelines/$p.yaml"; done
+  # #5132 — a real werk carries canonical's .gitignore, which ignores the .werk-check-passed receipt (a
+  # per-werk runtime marker). Without it the untracked receipt dirties the werk and trips the clean-werk
+  # guard (pipeline-start:159) before the model/ancestor checks here can speak — mirror it in the fixture.
+  echo '.werk-check-passed' > "$W/.gitignore"
   git -C "$W" init -q && git -C "$W" config user.email t@t && git -C "$W" config user.name t
   git -C "$W" add -A && git -C "$W" commit -qm base
   # a real origin: pipeline-start fetches main to see what the rebase would bring (Wren 07:15).
@@ -68,6 +72,10 @@ athena_passes() {
 }
 
 test_commit() { echo "$1" > "$W/$2"; git -C "$W" add -A && git -C "$W" commit -qm "$1"; }
+# #5132 — a new HEAD (the fix commit) is re-checked by its path, which re-emits the receipt. Mirror that
+# here so the cicd build-entry gate (AC3) finds a receipt for the CURRENT HEAD. The companion negative
+# proof at the end shows that WITHOUT this fresh receipt the gate refuses — the seed is load-bearing (#3734).
+receipt_now() { git -C "$W" rev-parse HEAD > "$W/.werk-check-passed"; }
 
 @test "AC1: athena's success records the run and the commit it passed" {
   athena_passes
@@ -96,6 +104,7 @@ test_commit() { echo "$1" > "$W/$2"; git -C "$W" add -A && git -C "$W" commit -q
   athena_passes
   rm -f "$T/args"
   test_commit fix platform/tests-fix.txt
+  receipt_now
   run "$ROOT/platform/scripts/pipeline-start" cicd 5056 wren
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$(cat "$T/args")" == *" enqueue $W/platform/pipelines/cicd.yaml -- CARD=5056 ROLE=wren" ]] || { cat "$T/args"; return 1; }
@@ -133,6 +142,7 @@ test_commit() { echo "$1" > "$W/$2"; git -C "$W" add -A && git -C "$W" commit -q
   git clone -q -b main "$T/origin.git" "$T/other" && git -C "$T/other" config user.email t@t && git -C "$T/other" config user.name t
   echo code > "$T/other/theirs.txt"; git -C "$T/other" add -A && git -C "$T/other" commit -qm theirs && git -C "$T/other" push -q origin HEAD:main
   test_commit fix platform/tests-fix.txt
+  receipt_now
   run "$ROOT/platform/scripts/pipeline-start" cicd 5056 wren
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ -f "$T/args" ] || return 1
@@ -205,6 +215,22 @@ test_commit() { echo "$1" > "$W/$2"; git -C "$W" add -A && git -C "$W" commit -q
   athena_passes
   rm -f "$T/args"
   test_commit fix platform/tests-fix.txt
+  receipt_now
   DAGU_STATUS="succeeded - 2026-12-01T02:18:01-05:00" run "$ROOT/platform/scripts/pipeline-start" cicd 5056 wren
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+# #5132 NEGATIVE PROOF (the companion to receipt_now): the model passed and nothing changed since, so the
+# model-pass checks all clear — but the fix commit was never re-checked, so there is no card.check.passed
+# receipt for THIS HEAD. The cicd build-entry gate (AC3) must refuse; otherwise an unchecked fix rides a
+# stale model pass into cicd. This is the state that makes the receipt seed above load-bearing, not paint.
+@test "#5132 NEGATIVE: a fix commit after the pass with no fresh check receipt is refused at the build-entry gate" {
+  athena_passes
+  rm -f "$T/args"
+  test_commit fix platform/tests-fix.txt
+  # deliberately NO receipt_now — HEAD moved past the receipt athena wrote, so it is stale for this HEAD
+  run "$ROOT/platform/scripts/pipeline-start" cicd 5056 wren
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  echo "$output" | grep -q 'must be re-checked before cicd' || { echo "$output"; return 1; }
+  [ ! -f "$T/args" ]
 }
