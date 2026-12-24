@@ -244,15 +244,23 @@ pub fn holds_of(lines: &[String]) -> Vec<Quarantined> {
     crate::parse_quarantine_rows(&lines.join("\n"))
 }
 
-/// #5160 — the quarantine reader's endpoint. The tests domain holds >10000 rows
-/// (15,393 on 2026-12-24); the quarantine set is tiny, so the door FILTERS
-/// server-side (`?quarantined=true`) instead of pulling the first `?limit=10000`
-/// page and filtering client-side, which silently dropped any quarantined row
-/// past the 10000th — proven live: `?limit=10000` → 0 quarantined, while the four
-/// principles 5034 specs sat past the cap. `OWL_API_TESTS` still overrides.
+/// #5160 — the quarantine reader's endpoint, read from `OWL_API_TESTS`.
 pub fn quarantine_tests_endpoint() -> String {
-    std::env::var("OWL_API_TESTS")
-        .unwrap_or_else(|_| "http://localhost:3360/tests?quarantined=true".to_string())
+    quarantine_tests_endpoint_from(std::env::var("OWL_API_TESTS").ok())
+}
+
+/// #5160 — the pure core, so the default is testable without touching the
+/// process-global `OWL_API_TESTS` (the gate's unserialized-env-mutation finding).
+/// The tests domain holds >10000 rows (15,393 on 2026-12-24); the quarantine set
+/// is tiny, so the door FILTERS server-side (`?quarantined=true`). The `&limit=10000`
+/// stops the door's DEFAULT 100-row page from truncating that set — without a limit,
+/// `?quarantined=true` returns only the first 100 (proven live: bare `/tests` = 100
+/// rows), which would move the drop-bug from row-10000-of-all to row-100-of-quarantined.
+/// The caller (`quarantined_cases`) also pages via `fetch_all_rows`, so even a set
+/// beyond this limit is not dropped. An empty or absent override → the default.
+pub fn quarantine_tests_endpoint_from(override_url: Option<String>) -> String {
+    override_url.filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://localhost:3360/tests?quarantined=true&limit=10000".to_string())
 }
 
 /// What one `run --type <t>` step measured, written whole as `ran-<type>`.
@@ -405,21 +413,21 @@ mod tests {
         }
     }
 
-    /// #5160 — the quarantine reader must ask the door to FILTER server-side
-    /// (`?quarantined=true`), never pull the capped 10000-row page: a quarantined
-    /// row past the 10000th is dropped there (proven live 2026-12-24 — `?limit=10000`
-    /// → 0 quarantined, while the four principles 5034 specs sat past the cap).
-    /// #3734 negative proof: if the endpoint reverted to the capped page (the live
-    /// bug), the second assert goes RED. The `OWL_API_TESTS` override still wins.
+    /// #5160 — the quarantine reader's endpoint must FILTER server-side
+    /// (`quarantined=true`) AND ask for the whole quarantined set (`limit=10000`, so
+    /// the door's default 100-row page can't truncate it). #3734 negative proof: the
+    /// capped ALL-tests page (`/tests?limit=10000` with no filter — the live bug that
+    /// dropped quarantined rows past the cap) must NOT be the endpoint. Pure: touches
+    /// no process-global env, so it cannot flake under parallel tests.
     #[test]
-    fn quarantine_endpoint_is_the_filter_not_the_capped_page_5160() {
-        std::env::remove_var("OWL_API_TESTS");
-        let ep = quarantine_tests_endpoint();
-        assert!(ep.contains("quarantined=true"), "must filter server-side: {ep}");
-        assert!(!ep.contains("limit=10000"), "must NOT pull the capped 10000-row page: {ep}");
-        std::env::set_var("OWL_API_TESTS", "http://fixture.example/tests?quarantined=true");
-        assert_eq!(quarantine_tests_endpoint(), "http://fixture.example/tests?quarantined=true");
-        std::env::remove_var("OWL_API_TESTS");
+    fn quarantine_endpoint_filters_and_is_not_the_capped_all_tests_page_5160() {
+        let d = quarantine_tests_endpoint_from(None);
+        assert!(d.contains("quarantined=true"), "must filter server-side: {d}");
+        assert!(d.contains("limit=10000"), "must ask for the whole quarantined set, not the door's default 100-row page: {d}");
+        assert_ne!(d, "http://localhost:3360/tests?limit=10000", "must not be the capped all-tests page (the live bug)");
+        // the override wins, and an empty one falls back — no env mutation.
+        assert_eq!(quarantine_tests_endpoint_from(Some("http://fix/tests?quarantined=true".into())), "http://fix/tests?quarantined=true");
+        assert_eq!(quarantine_tests_endpoint_from(Some(String::new())), d, "empty override → default");
     }
 }
 

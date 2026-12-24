@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Command;
 use werk_test::{
     affected_units, check_plan, gap_report, gate_outcome, is_self_modifying,
-    model_units, parse_case_tsv, parse_quarantine_rows,
+    model_units, parse_case_tsv,
     jest_plan, parse_rows_and_names, plan_source_label, plan_units_from_rows,
     JestPlan,
     rel_path, scope_rows, scoped_requires_model, spine_args,
@@ -3206,13 +3206,6 @@ fn output_with_progress(cmd: &mut Command, unit: &str) -> std::io::Result<std::p
     Ok(std::process::Output { status, stdout, stderr: err_buf })
 }
 
-/// Fetch the quarantined test cases from the tests domain (athena-make `/tests`), via a
-/// curl|jq subprocess so the verb stays zero-dep/std-only (ADR-032 §6, same pattern
-/// as `emit_spine`). Best-effort: any failure (endpoint down, jq absent) yields an
-/// EMPTY set — quarantine never blocks the gate from running, it only relaxes it.
-/// Each row is `testName\treason\tuntil\tfilePath` (#4539 added the file). #5160 —
-/// the endpoint now filters server-side (`?quarantined=true`, run_dir::quarantine_tests_endpoint),
-/// so a quarantined row past the first 10000-row page is no longer dropped.
 /// #4539 — today's date in Boston, `YYYY-MM-DD`, the form quarantineUntil uses.
 /// Empty when `date` fails; then every hold reads expired and runs (loud, never
 /// a silent skip).
@@ -3240,23 +3233,42 @@ fn note_holds(held: &[&Quarantined]) {
     }
 }
 
+/// #5160 — the quarantine holds, read from the tests domain. The endpoint
+/// (`run_dir::quarantine_tests_endpoint`) filters server-side (`?quarantined=true`);
+/// `OWL_API_TESTS` overrides it (the fixtures point it at a local door).
 fn quarantined_cases() -> Vec<Quarantined> {
-    // #5160 — the quarantine set is tiny; ask the door to FILTER server-side
-    // (?quarantined=true) instead of pulling the first ?limit=10000 page and
-    // filtering client-side, which dropped any quarantined row past the 10000th
-    // (15,393 Test rows on 2026-12-24). OWL_API_TESTS still overrides.
-    let endpoint = werk_test::run_dir::quarantine_tests_endpoint();
-    // #3766 — athena-make serves quarantined as the STRING "true" (SHACL string field),
-    // so a boolean-only compare NEVER matched: the quarantine gate was vacuous from
-    // the day it shipped ("quarantined: none" = type mismatch, not an empty set).
-    // Found live 2026-08-06 by writing a quarantine row and running this exact jq.
-    let jq = r#".data[] | select(.quarantined==true or .quarantined=="true") | [.testName,.quarantineReason,.quarantineUntil,.filePath] | @tsv"#;
-    let pipe = format!("curl -s '{}' | jq -r '{}'", endpoint, jq);
-    let out = match Command::new("bash").args(["-c", &pipe]).output() {
-        Ok(o) if o.status.success() => o.stdout,
-        _ => return Vec::new(),
-    };
-    parse_quarantine_rows(&String::from_utf8_lossy(&out))
+    quarantined_from_endpoint(&werk_test::run_dir::quarantine_tests_endpoint())
+}
+
+/// #5160 — read every quarantined row from `endpoint`, paging via `fetch_all_rows`
+/// (it follows `links.next` with argv-exec'd curl/jq and carries the `?quarantined=true`
+/// filter), so a quarantined row past the door's DEFAULT 100-row page is never dropped —
+/// the exact bug this card fixes. The old read did one `curl | jq` of a single page and
+/// capped at 10000 of ALL 15,393 Test rows, so quarantined rows past the cap were lost.
+/// #3766 — athena-make serves `quarantined` as the STRING `"true"`, so the string compare
+/// is what matches (a boolean-only compare was vacuous from the day it shipped); it also
+/// keeps the check honest if `OWL_API_TESTS` points at an unfiltered door. Best-effort:
+/// a fetch failure (door down, filter rejected) yields an EMPTY set, so quarantine relaxes
+/// the gate rather than blocking it. Pure over `endpoint`, so a fixture can prove it reads
+/// past page 1 without touching process-global env.
+fn quarantined_from_endpoint(endpoint: &str) -> Vec<Quarantined> {
+    let Some(rows) = fetch_all_rows(endpoint) else { return Vec::new() };
+    let field = werk_test::run_record::json_str_field;
+    rows.iter()
+        .filter(|r| field(r, "\"quarantined\"").as_deref() == Some("true"))
+        .filter_map(|r| {
+            let case = field(r, "\"testName\"").unwrap_or_default();
+            if case.trim().is_empty() {
+                return None;
+            }
+            Some(Quarantined {
+                case,
+                reason: field(r, "\"quarantineReason\"").unwrap_or_default(),
+                until: field(r, "\"quarantineUntil\"").unwrap_or_default(),
+                file: field(r, "\"filePath\"").unwrap_or_default(),
+            })
+        })
+        .collect()
 }
 
 /// `tsc --noEmit` per TS package. Shares the dep-availability guard with jest:
@@ -5361,4 +5373,63 @@ mod suite_target_isolation_5091 {
     // (werk-test's own nextest reasserts the account dir after apply_suite_world — see
     // run_cargo_sel; a mirror test here could not go red if that reassert were dropped,
     // so the comment there carries the intent, per Kade's #5091 slice-1 review.)
+}
+
+/// #5160 — the real-wiring proof: `quarantined_cases()` reads its endpoint, pages the
+/// door, and keeps only the quarantined rows. The quarantined row sits on PAGE 2 of a
+/// fixture door, so a reader that reverts to the capped single-page read (the live bug),
+/// or stops honoring `OWL_API_TESTS`, returns nothing and the test goes RED — the
+/// surviving mutant the demo's gate-code/quality named on run 2.
+#[cfg(test)]
+mod quarantine_reader_5160 {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    // The one test here mutates process-global OWL_API_TESTS; this lock serializes it so
+    // it cannot race another test that reads the var (the gate's unserialized-env finding),
+    // and the test restores the prior value. nextest also isolates each test in its own
+    // process, so both the lane and a plain `cargo test` are covered.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    // page 1: a NON-quarantined row with a links.next; page 2: the quarantined row. A
+    // single-page reader, or one that ignores the endpoint, never reaches page 2.
+    fn start_two_page_door() -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            for _ in 0..6 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+                let body = if line.contains("page=2") {
+                    r##"{"data":[{"testName":"athena-domain-folds-5034.spec.cjs","quarantineReason":"#5102 release matching broken","quarantineUntil":"2027-01-10","filePath":"proving/flows/athena-domain-folds-5034.spec.cjs","quarantined":"true"}],"links":{}}"##.to_string()
+                } else {
+                    r#"{"data":[{"testName":"not-quarantined","quarantineReason":"","quarantineUntil":"","filePath":"x","quarantined":"false"}],"links":{"next":"/tests?quarantined=true&page=2"}}"#.to_string()
+                };
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        (base, h)
+    }
+
+    #[test]
+    fn quarantined_cases_reads_a_quarantined_row_past_page_one_5160() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, _h) = start_two_page_door();
+        let prev = std::env::var("OWL_API_TESTS").ok();
+        std::env::set_var("OWL_API_TESTS", format!("{base}/tests?quarantined=true&limit=10000"));
+        let got = quarantined_cases();
+        match prev {
+            Some(v) => std::env::set_var("OWL_API_TESTS", v),
+            None => std::env::remove_var("OWL_API_TESTS"),
+        }
+        // exactly the page-2 quarantined row; the page-1 filler (quarantined=false) is dropped.
+        assert_eq!(got.len(), 1, "the quarantined row on page 2 must be read, filler dropped: {got:?}");
+        assert_eq!(got[0].case, "athena-domain-folds-5034.spec.cjs");
+        assert_eq!(got[0].until, "2027-01-10");
+    }
 }
