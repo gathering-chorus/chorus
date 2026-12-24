@@ -87,16 +87,25 @@ seed_receipt() { echo deadbeefcafe > "$W/.werk-check-passed"; }  # a receipt for
   [ ! -f "$BATS_TEST_TMPDIR/args" ]
 }
 
+# #5132 — these two #4718 cases prove the model-change CLASSIFIER (shared model_scope: a Fuseki
+# config / test fixture is not a model change; an ontology .ttl is). #5132 moved werk-v2's direct
+# path onto the CARD pipeline (pipeline-start card), where the classifier now fires inside the dagu
+# werk-card handoff step — not synchronously, so a unit test driving bare werk-v2 dies first at the
+# card.yaml canonical-workflow check and never reaches the classifier (case 7's refusal couldn't
+# fire). The classifier also runs synchronously at the cicd BUILD-entry (pipeline-start cicd), where
+# cases 1-2 already prove it refuses a .ttl by name. So drive these through start_cicd, this suite's
+# charter entry, exactly like cases 1-2 (negative) and case 4 (positive, with the receipt).
 @test "#4718: a Fuseki server config or a test fixture is not a model change, so it starts as cicd" {
   diff_is platform/scripts/launchagents-canonical/fuseki-config-server.ttl platform/tests/fixtures/x-good.ttl platform/scripts/fuseki-ctl
-  run "$ROOT/platform/scripts/werk-v2" 4579 kade
+  seed_receipt
+  start_cicd
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ -e "$BATS_TEST_TMPDIR/args" ] || return 1
 }
 
 @test "#4718 negative proof: an ontology .ttl beside a Fuseki config is still refused" {
   diff_is platform/scripts/launchagents-canonical/fuseki-config-server.ttl roles/kade/ontology/werk-domains.ttl
-  run "$ROOT/platform/scripts/werk-v2" 4579 kade
+  start_cicd
   [ "$status" -ne 0 ] || return 1
   [[ "$output" == *"roles/kade/ontology/werk-domains.ttl"* ]] || return 1
   [[ "$output" != *"fuseki-config-server.ttl"* ]] || return 1
