@@ -244,6 +244,17 @@ pub fn holds_of(lines: &[String]) -> Vec<Quarantined> {
     crate::parse_quarantine_rows(&lines.join("\n"))
 }
 
+/// #5160 — the quarantine reader's endpoint. The tests domain holds >10000 rows
+/// (15,393 on 2026-12-24); the quarantine set is tiny, so the door FILTERS
+/// server-side (`?quarantined=true`) instead of pulling the first `?limit=10000`
+/// page and filtering client-side, which silently dropped any quarantined row
+/// past the 10000th — proven live: `?limit=10000` → 0 quarantined, while the four
+/// principles 5034 specs sat past the cap. `OWL_API_TESTS` still overrides.
+pub fn quarantine_tests_endpoint() -> String {
+    std::env::var("OWL_API_TESTS")
+        .unwrap_or_else(|_| "http://localhost:3360/tests?quarantined=true".to_string())
+}
+
 /// What one `run --type <t>` step measured, written whole as `ran-<type>`.
 #[derive(Debug, Default, PartialEq)]
 pub struct TypeResult {

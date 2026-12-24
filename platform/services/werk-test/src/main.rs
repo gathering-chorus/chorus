@@ -3210,8 +3210,9 @@ fn output_with_progress(cmd: &mut Command, unit: &str) -> std::io::Result<std::p
 /// curl|jq subprocess so the verb stays zero-dep/std-only (ADR-032 §6, same pattern
 /// as `emit_spine`). Best-effort: any failure (endpoint down, jq absent) yields an
 /// EMPTY set — quarantine never blocks the gate from running, it only relaxes it.
-/// Each row is `testName\treason\tuntil\tfilePath` (#4539 added the file). (Server-side `?quarantined=true` filtering
-/// is a follow-on; today we pull and filter client-side.)
+/// Each row is `testName\treason\tuntil\tfilePath` (#4539 added the file). #5160 —
+/// the endpoint now filters server-side (`?quarantined=true`, run_dir::quarantine_tests_endpoint),
+/// so a quarantined row past the first 10000-row page is no longer dropped.
 /// #4539 — today's date in Boston, `YYYY-MM-DD`, the form quarantineUntil uses.
 /// Empty when `date` fails; then every hold reads expired and runs (loud, never
 /// a silent skip).
@@ -3240,8 +3241,11 @@ fn note_holds(held: &[&Quarantined]) {
 }
 
 fn quarantined_cases() -> Vec<Quarantined> {
-    let endpoint = std::env::var("OWL_API_TESTS")
-        .unwrap_or_else(|_| "http://localhost:3360/tests?limit=10000".to_string());
+    // #5160 — the quarantine set is tiny; ask the door to FILTER server-side
+    // (?quarantined=true) instead of pulling the first ?limit=10000 page and
+    // filtering client-side, which dropped any quarantined row past the 10000th
+    // (15,393 Test rows on 2026-12-24). OWL_API_TESTS still overrides.
+    let endpoint = werk_test::run_dir::quarantine_tests_endpoint();
     // #3766 — athena-make serves quarantined as the STRING "true" (SHACL string field),
     // so a boolean-only compare NEVER matched: the quarantine gate was vacuous from
     // the day it shipped ("quarantined: none" = type mismatch, not an empty set).
