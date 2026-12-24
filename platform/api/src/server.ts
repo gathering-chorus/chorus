@@ -2489,10 +2489,25 @@ app.get('/api/athena/validate', async (_req: Request, res: Response) => {
   res.status(r.status).json(r.body);
 });
 
+// #5132 — a readiness flag, flipped ONLY when the boot warm below actually resolves (never a
+// timer: a ready-while-cold gate would re-expose the cold ~49s lint it exists to hide).
+// /api/chorus/health stays PURE 200 liveness — deep-health, perf-baseline and test-api-health all
+// assert 200, and a monitor must never see a warming window here. The new /api/chorus/ready
+// (below) is what env_up smokes, and it carries the readiness state.
+let policyCountsWarmReady = false;
 app.get('/api/chorus/health', (_req: Request, res: Response) => {
   // Liveness + uptime — no expensive queries (#1978)
   const uptime = Math.floor((Date.now() - startTime) / 1000);
   res.json({ status: 'healthy', uptime, timestamp: bostonNow() });
+});
+
+// #5132 — readiness, gated on the boot warm. env_up smokes THIS route for chorus-api (demo_env.rs
+// smoke_path), never /health: 503 "warming" until policyCountsWarmReady, then 200 "ready". It only
+// READS the flag — no compute, never the 49s lint. If the warm overruns env_up's smoke window this
+// stays 503 and the env reds honestly, rather than reporting a false-ready cold server.
+app.get('/api/chorus/ready', (_req: Request, res: Response) => {
+  const r = readinessReply(policyCountsWarmReady, Math.floor((Date.now() - startTime) / 1000), bostonNow());
+  res.status(r.status).json(r.body);
 });
 
 // Health cache exposed via /api/chorus/health/detail for deep-health (#1978)
@@ -2787,7 +2802,8 @@ import { fetchAthenaValidate } from './handlers/athena-validate';
 import { fetchAthenaOwners } from './handlers/athena-owners';
 import { fetchAthenaMachines } from './handlers/athena-machines';
 import { fetchLoomPolicies } from './handlers/loom-policies';
-import { fetchPolicyCounts, fetchDomainConformance, type PolicyRow, type PolicyCountsDeps } from './handlers/policy-counts';
+import { fetchPolicyCounts, fetchDomainConformance, warmPolicyCounts, type PolicyRow, type PolicyCountsDeps } from './handlers/policy-counts';
+import { readinessReply } from './readiness';
 import { fetchAthenaCardDetail } from './handlers/athena-card-detail';
 app.get('/api/athena/health', async (_req: Request, res: Response) => {
   const r = await fetchAthenaHealth({
@@ -3753,6 +3769,35 @@ if (require.main === module) {
     // Embed sync moved to standalone worker (chorus-embed-worker.sh) — #1978
     // The in-process timer was blocking the API with 100+ sequential Ollama calls per cycle.
     // POST /api/chorus/embed still works for on-demand batches.
+
+    // #5132 — warm the policy-counts caches so the first ops-view / policy-link after a boot or
+    // restart is hot. Runs HERE, after listen, because each counter re-enters this server's own
+    // API (CHORUS_API=self) — the port must be open. /api/chorus/ready answers 503 until this flips
+    // policyCountsWarmReady, so env_up's smoke blocks on it. NO timer: readiness flips only when the
+    // warm actually ran (a ready-while-cold gate would re-expose the ~49s lint). If the warm
+    // overruns env_up's smoke window, /ready stays 503 and the env reds honestly.
+    void (async () => {
+      const deps = policyCountsDeps();
+      let gates: string[] = [];
+      let domains: string[] = [];
+      try {
+        const pols = await deps.fetchPolicies();
+        gates = [...new Set(pols.map((p) => p.gate).filter((g): g is string => !!g))];
+      } catch (e) { console.error(`[chorus-api] warm: policies door unread (${errMsg(e)})`); }
+      try {
+        const resp = await fetch(`${doorBase()}/v1/domains/domains?limit=500`, { signal: AbortSignal.timeout(10_000) });
+        if (resp.ok) domains = (((await resp.json()) as { data?: Array<{ name?: string }> }).data ?? []).map((d) => d.name ?? '').filter(Boolean);
+      } catch (e) { console.error(`[chorus-api] warm: domains door unread (${errMsg(e)})`); }
+      await warmPolicyCounts(deps, gates, domains, (m) => console.error(`[chorus-api] ${m}`));
+      // ready ONLY when something was actually warmed; doors unreadable (nothing gathered) leaves
+      // readiness false so env_up reds honestly rather than serving a cold server as ready.
+      if (gates.length + domains.length > 0) {
+        policyCountsWarmReady = true;
+        console.log(`[chorus-api] policy-counts warm: ${gates.length} gates, ${domains.length} domains — ready`);
+      } else {
+        console.error('[chorus-api] policy-counts warm gathered no gates/domains (doors unread); NOT ready');
+      }
+    })().catch((e) => console.error(`[chorus-api] policy-counts warm failed, serving cold: ${errMsg(e)}`));
   });
 }
 

@@ -44,7 +44,7 @@ function releasesDeps(owl: ChorusDomainReleasesDeps['owl']): ChorusDomainRelease
 
 type ReleasesBody = {
   _meta: { query_name: string; count: number; units: number };
-  data: { domain: string; releases: Array<{ cardId: string; commit: string; deployedUnit: string; deployedAt: string }> };
+  data: { domain: string; releases: Array<{ cardId: string; commit: string; deployedUnit: string; timestamp: string }> };
 };
 
 describe('fetchChorusDomainReleases (#5102 — Deployment rows via unitdomain)', () => {
@@ -60,6 +60,9 @@ describe('fetchChorusDomainReleases (#5102 — Deployment rows via unitdomain)',
     expect(body.data.releases.map((r) => r.cardId)).toEqual(['20', '10']); // newest first
     expect(body.data.releases[0].commit).toBe('bbbbbbbb'); // short commit
     expect(body.data.releases[0].deployedUnit).toBe('photos-api');
+    // #5132: the OUTPUT field is `timestamp`, sourced from the Deployment's `deployedAt`. The page
+    // and the readable-5034 spec read `timestamp`; emitting `deployedAt` draws an empty release time.
+    expect(body.data.releases[0].timestamp).toBe('2026-12-10T00:00:00Z');
   });
 
   test('hasDomain as a single string also maps', async () => {

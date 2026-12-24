@@ -50,7 +50,7 @@ export interface ReleaseEntry {
   cardId: string;
   commit: string;
   deployedUnit: string;
-  deployedAt: string;
+  timestamp: string;
 }
 
 /** Read the `data` array from a model-door envelope; [] when the shape is anything else. */
@@ -115,11 +115,11 @@ export async function fetchChorusDomainReleases(
           cardId: String(d.cardId ?? ''),
           commit: String(d.deployedCommit ?? '').slice(0, 8),
           deployedUnit: unit,
-          deployedAt: d.deployedAt ?? '',
+          timestamp: d.deployedAt ?? '',
         });
       }
     }
-    releases.sort((a, b) => (a.deployedAt < b.deployedAt ? 1 : a.deployedAt > b.deployedAt ? -1 : 0));
+    releases.sort((a, b) => (a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : 0));
 
     return {
       status: 200,

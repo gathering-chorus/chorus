@@ -254,3 +254,31 @@ export function clearPolicyCountsCache(): void {
   inflight.clear();
   lastFailure.clear();
 }
+
+/**
+ * #5132 — warm the gate + domain conformance caches so the first request after a boot or restart
+ * is hot, never a cold ~49s compute. Prod stays warm via the hourly sensor; a fresh demo env (and
+ * a prod restart) starts cold, which blew the 30s wait the ops-view / policy-link checks give.
+ * Runs once at startup AFTER the server is listening — the counters re-enter the server's own API
+ * (CHORUS_API=self), so the port must be open. Best-effort and concurrent: a gate or domain that
+ * throws is logged and skipped (its first live request then computes cold, as before).
+ */
+export async function warmPolicyCounts(
+  deps: PolicyCountsDeps,
+  gates: string[],
+  domains: string[],
+  log: (msg: string) => void = () => {},
+): Promise<void> {
+  const jobs: Promise<unknown>[] = [
+    ...gates.map((gate) =>
+      fetchPolicyCounts(gate, deps).catch((e: unknown) => log(`warm gate ${gate}: ${(e as Error).message}`)),
+    ),
+    ...domains.map((domain) =>
+      // fetchDomainConformance returns at once and kicks the check; wait for that check to settle
+      Promise.resolve(fetchDomainConformance(domain, deps))
+        .then(() => domainCheckSettled(domain))
+        .catch((e: unknown) => log(`warm domain ${domain}: ${(e as Error).message}`)),
+    ),
+  ];
+  await Promise.all(jobs);
+}

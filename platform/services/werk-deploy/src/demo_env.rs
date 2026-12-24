@@ -221,7 +221,10 @@ pub fn env_services() -> Vec<EnvService> {
                 entry: "dist/server.js".to_string(),
             },
             port_env: "CHORUS_API_PORT".to_string(),
-            smoke_path: "/api/chorus/health".to_string(),
+            // #5132 — readiness, not liveness: env_up smokes /api/chorus/ready, which is 503
+            // "warming" until the policy-counts caches are warm at boot, so the env blocks until
+            // the ops-view / policy-link lint is hot. /api/chorus/health stays pure 200 liveness.
+            smoke_path: "/api/chorus/ready".to_string(),
             smoke_kind: SmokeKind::HttpGet,
         },
         // #4022 — the werk's own athena-make, so the api variant's /owl proxy
@@ -1623,6 +1626,21 @@ mod tests {
         // #4515 — the old TS MCP server is retired; no demo copy of it.
         assert!(!names.contains(&"chorus-mcp"), "chorus-mcp is retired (#4515) but still in env services");
         assert!(names.contains(&"athena-make"), "expected athena-make in env services (#4022)");
+    }
+
+    /// #5132 — env_up smokes chorus-api at /api/chorus/ready (readiness, gated on the boot warm),
+    /// never /api/chorus/health (liveness). A smoke on /health passes the instant the process is
+    /// up — before the policy-counts caches are warm — which re-exposes the cold ~49s lint to the
+    /// ops-view / policy-link checks.
+    #[test]
+    fn chorus_api_is_smoked_at_ready_not_health_5132() {
+        let api = env_services().into_iter().find(|s| s.name == "chorus-api").unwrap();
+        assert_eq!(api.smoke_path, "/api/chorus/ready");
+        assert_eq!(api.smoke_kind, SmokeKind::HttpGet);
+        // NEGATIVE PROOF (#3734): were the seam /health (or /api/chorus/health), the smoke would
+        // be green while the server is still warming, so the env would serve tests a cold lint.
+        assert_ne!(api.smoke_path, "/api/chorus/health");
+        assert_ne!(api.smoke_path, "/health");
     }
 
     /// #4022 — the api variant's /owl proxy points at the SAME role's athena
