@@ -340,16 +340,25 @@ test.describe('#5041 NEGATIVE: the phone checks are red on the page Jeff walked'
     try {
       const truth = await phoneTruth(request);
       const { page, context } = await signedInPage(browser, door, { ...PHONE, timezoneId: READER_ZONE });
+      // #5161 — the old page's Releases fold reads {timestamp, cardId, title, role}; #5132 (2ee2fdcc)
+      // reshaped the live /releases payload (title and role gone, commit/deployedUnit in), which emptied
+      // two columns, widened the timestamp cell, and silently stopped the raw ISO from wrapping — so this
+      // proof's "a stored time broken over lines" quietly stopped reproducing Jeff's walk against the
+      // frozen page. Pin the fold's data to the walked shape so the proof is deterministic, not at the
+      // mercy of live payload drift (#3734): a stored UTC time, drawn raw and broken over lines.
+      const releasesAsWalked = truth.releases.map((r) => ({ ...r, title: `release of card ${r.cardId} on ${r.deployedUnit || 'principles-api'}`, role: 'principal-kade' }));
+      await page.route((url) => /\/api\/chorus\/domain\/[^/]+\/releases$/.test(url.pathname), (route) => route.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify({ data: { domain: DOMAIN, releases: releasesAsWalked } }) }));
       // the policies answer is written here (one green, one red): this proof is about how the old
       // page DREW a verdict, and run live the lint can outlast the 30 s the door gives its upstream
       await page.route((url) => url.pathname === `${door.mount}/api/chorus/policies/counts`, (route) => route.fulfill({ status: 200, contentType: 'application/json',
         body: JSON.stringify({ measuredAt: '2026-11-25T16:00:00.000Z', policies: [['arch-domain-directory-layout', 'pass'], ['domain-folds-filled', 'fail']].map(([name, verdict]) => ({ name, label: name, verdict, count: 0, baseline: 0, scope: 'global' })) }) }));
       await openOldDomainPage(page, door.origin + door.mount);
-      const f = phoneFaults(await drawnAll(page), truth);
+      const f = phoneFaults(await drawnAll(page), { ...truth, releases: releasesAsWalked });
       await context.close();
       expect(f.cardId.join('\n'), 'a card id one character a line').toMatch(/^"#\d+" is drawn on [2-9] lines$/m);
       expect(f.owner.join('\n'), 'the raw row id').toMatch(/^the owner tile reads "principal-\w+"/);
-      expect(f.releaseTime.join('\n'), 'a stored time broken over lines').toMatch(/^"\d{4}-\d\d-\d\dT[\d:+-]+" is drawn on [2-9] lines$/m);
+      expect(f.releaseTime.join('\n'), 'a stored time broken over lines').toMatch(/^"\d{4}-\d\d-\d\dT[\dZ:+-]+" is drawn on [2-9] lines$/m);
       expect(f.releaseTime.join('\n'), 'and not in the reader\'s zone').toMatch(/is not the reader's own time/);
       expect(f.path.join('\n'), 'a path broken mid-word').toMatch(/^\w[\w &]*: \S+ is broken over [2-9] lines$/m);
       // the two the old page already passed. Named, so this proof says what it does not show.
