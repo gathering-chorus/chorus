@@ -404,6 +404,23 @@ mod tests {
             assert!(TEST_TYPES.contains(&check_type(k)), "{:?}", k);
         }
     }
+
+    /// #5160 — the quarantine reader must ask the door to FILTER server-side
+    /// (`?quarantined=true`), never pull the capped 10000-row page: a quarantined
+    /// row past the 10000th is dropped there (proven live 2026-12-24 — `?limit=10000`
+    /// → 0 quarantined, while the four principles 5034 specs sat past the cap).
+    /// #3734 negative proof: if the endpoint reverted to the capped page (the live
+    /// bug), the second assert goes RED. The `OWL_API_TESTS` override still wins.
+    #[test]
+    fn quarantine_endpoint_is_the_filter_not_the_capped_page_5160() {
+        std::env::remove_var("OWL_API_TESTS");
+        let ep = quarantine_tests_endpoint();
+        assert!(ep.contains("quarantined=true"), "must filter server-side: {ep}");
+        assert!(!ep.contains("limit=10000"), "must NOT pull the capped 10000-row page: {ep}");
+        std::env::set_var("OWL_API_TESTS", "http://fixture.example/tests?quarantined=true");
+        assert_eq!(quarantine_tests_endpoint(), "http://fixture.example/tests?quarantined=true");
+        std::env::remove_var("OWL_API_TESTS");
+    }
 }
 
 #[cfg(test)]
