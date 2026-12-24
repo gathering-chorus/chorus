@@ -1388,7 +1388,7 @@ pub fn env_up(role: &str, werk_root: &str, canonical_root: &str, card: u64, trac
             _ => format!("http://localhost:{}{}", port, svc.smoke_path),
         };
         let port_s = port.to_string();
-        if let Err(e) = wait_for_smoke(&url, &svc.smoke_kind, smoke_timeout()) {
+        if let Err(e) = wait_for_smoke(&url, &svc.smoke_kind, smoke_timeout_for(&svc.name)) {
             // #3215: a smoke fail is the per-service truth Borg needs — emit
             // result=fail on the spine BEFORE the terminal Err so the trace
             // shows which variant didn't come up, not a silent env.up.failed.
@@ -1894,6 +1894,25 @@ pub fn smoke_timeout() -> Duration {
     )
 }
 
+/// #5132 — the smoke window for ONE service. chorus-api self-warms its policy-counts caches at
+/// boot (5 gates + 64 domains, each re-entering the server) and /api/chorus/ready stays 503 until
+/// that finishes; measured ~119s cold, which lost the 120s default by a hair (run 13). It gets
+/// 300s — the wait ENDS the instant /ready flips, so the extra margin costs nothing when the warm
+/// is fast and only pays out under real load. Every other service keeps the #4173 default, so this
+/// does not widen the ceiling for a genuinely stuck service. `CHORUS_API_SMOKE_TIMEOUT_S` overrides.
+pub fn smoke_timeout_for(svc_name: &str) -> Duration {
+    if svc_name == "chorus-api" {
+        return Duration::from_secs(
+            std::env::var("CHORUS_API_SMOKE_TIMEOUT_S")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(300),
+        );
+    }
+    smoke_timeout()
+}
+
 #[cfg(test)]
 mod smoke_timeout_4173 {
     use super::smoke_timeout;
@@ -1917,6 +1936,27 @@ mod smoke_timeout_4173 {
             assert_eq!(smoke_timeout().as_secs(), 120, "junk {junk:?} must fall back, never disable");
         }
         std::env::remove_var("CHORUS_ENV_SMOKE_TIMEOUT_S");
+    }
+
+    /// #5132 — chorus-api gets a longer smoke window (300s) for its boot warm (~119s cold, which
+    /// lost the 120s default on run 13); NO other service does. The wait ends when /api/chorus/ready
+    /// flips, so the margin is free when the warm is fast.
+    #[test]
+    fn only_chorus_api_gets_the_longer_smoke_window_5132() {
+        std::env::remove_var("CHORUS_API_SMOKE_TIMEOUT_S");
+        std::env::remove_var("CHORUS_ENV_SMOKE_TIMEOUT_S");
+        assert_eq!(super::smoke_timeout_for("chorus-api").as_secs(), 300);
+        // NEGATIVE PROOF (#3734): every other env service stays at the #4173 ceiling (120), never
+        // 300 — a genuinely stuck athena-make / clearing / runner still fails fast, not in 5 minutes.
+        for svc in ["athena-make", "clearing", "chorus-hooks", "pulse", "clearing-v2", "chorus-runner"] {
+            assert_eq!(super::smoke_timeout_for(svc).as_secs(), 120, "{svc} must keep the #4173 ceiling, not the chorus-api window");
+        }
+        // overridable, and still a ceiling (junk falls back to 300, never disables)
+        std::env::set_var("CHORUS_API_SMOKE_TIMEOUT_S", "240");
+        assert_eq!(super::smoke_timeout_for("chorus-api").as_secs(), 240);
+        std::env::set_var("CHORUS_API_SMOKE_TIMEOUT_S", "0");
+        assert_eq!(super::smoke_timeout_for("chorus-api").as_secs(), 300, "junk must fall back to 300, never disable");
+        std::env::remove_var("CHORUS_API_SMOKE_TIMEOUT_S");
     }
 }
 
