@@ -221,10 +221,11 @@ pub fn env_services() -> Vec<EnvService> {
                 entry: "dist/server.js".to_string(),
             },
             port_env: "CHORUS_API_PORT".to_string(),
-            // #5132 — readiness, not liveness: env_up smokes /api/chorus/ready, which is 503
-            // "warming" until the policy-counts caches are warm at boot, so the env blocks until
-            // the ops-view / policy-link lint is hot. /api/chorus/health stays pure 200 liveness.
-            smoke_path: "/api/chorus/ready".to_string(),
+            // #5160 — reverted #5132's /ready smoke: env_up smokes /api/chorus/health (pure 200
+            // liveness) again, because the boot warm (5 gates + 64 domains, serial self-re-entrant)
+            // runs >300s under env_up load and timed out the smoke for EVERY card. The warm still
+            // runs in the background; env_up no longer gates on it. Speeding the warm is the real fix.
+            smoke_path: "/api/chorus/health".to_string(),
             smoke_kind: SmokeKind::HttpGet,
         },
         // #4022 — the werk's own athena-make, so the api variant's /owl proxy
@@ -1628,19 +1629,18 @@ mod tests {
         assert!(names.contains(&"athena-make"), "expected athena-make in env services (#4022)");
     }
 
-    /// #5132 — env_up smokes chorus-api at /api/chorus/ready (readiness, gated on the boot warm),
-    /// never /api/chorus/health (liveness). A smoke on /health passes the instant the process is
-    /// up — before the policy-counts caches are warm — which re-exposes the cold ~49s lint to the
-    /// ops-view / policy-link checks.
+    /// #5160 — reverted #5132: env_up smokes chorus-api at /api/chorus/health (pure 200 liveness),
+    /// NOT /api/chorus/ready. The /ready readiness gate waited on a boot warm that runs >300s under
+    /// env_up load and timed out the smoke for every card; the warm still runs, env_up just no
+    /// longer blocks on it.
     #[test]
-    fn chorus_api_is_smoked_at_ready_not_health_5132() {
+    fn chorus_api_is_smoked_at_health_not_ready_5160() {
         let api = env_services().into_iter().find(|s| s.name == "chorus-api").unwrap();
-        assert_eq!(api.smoke_path, "/api/chorus/ready");
+        assert_eq!(api.smoke_path, "/api/chorus/health");
         assert_eq!(api.smoke_kind, SmokeKind::HttpGet);
-        // NEGATIVE PROOF (#3734): were the seam /health (or /api/chorus/health), the smoke would
-        // be green while the server is still warming, so the env would serve tests a cold lint.
-        assert_ne!(api.smoke_path, "/api/chorus/health");
-        assert_ne!(api.smoke_path, "/health");
+        // NEGATIVE PROOF (#3734): were the seam put back to /api/chorus/ready, this goes RED — that
+        // is the readiness gate whose >300s warm timed out env_up for every card (#5160).
+        assert_ne!(api.smoke_path, "/api/chorus/ready");
     }
 
     /// #4022 — the api variant's /owl proxy points at the SAME role's athena
