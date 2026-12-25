@@ -4,7 +4,7 @@
 //!   athena-make generate [--class Domain]            → prints routes.json (the artifact)
 //!   athena-make serve [--class Domain] [--port 3360] → generates, then serves
 
-use athena_make::{all_vocab_classes, dal_skeleton_ts, dashboards_json, generate, generate_product_index, generate_verb, mcp_binding, openapi_json, page_html, routes_json, serve, tests_manifest};
+use athena_make::{dal_skeleton_ts, dashboards_json, generate, generate_product_index, generate_verb, mcp_binding, openapi_json, page_html, routes_json, serve_boot, tests_manifest};
 use std::process::ExitCode;
 
 // #4446 — the serve daemon logs its own start, stop and failure.
@@ -192,25 +192,14 @@ fn run(args: Vec<String>) -> u8 {
             // and generate() refuses it (no silent instance-graph fallback). Adding
             // a domain+vocabulary edge to the model adds its API with zero code
             // change; nothing serves by accident.
-            let mut tables = Vec::new();
-            match all_vocab_classes() {
-                Ok(vocab) => {
-                    for c in vocab {
-                        match generate(&c) {
-                            Ok(t) => {
-                                eprintln!("athena-make: + {} API (model-declared)", c);
-                                tables.push(t);
-                            }
-                            Err(e) => eprintln!("athena-make: refuse {} ({})", c, e),
-                        }
-                    }
-                }
-                Err(e) => eprintln!("athena-make: vocabulary read failed ({})", e),
-            }
-            if tables.is_empty() {
-                return serve_failed("no classes generated — nothing to serve");
-            }
-            match serve(port, &tables) {
+            // #5128 — bind + answer liveness FIRST, then generate the model
+            // APIs + warm on a BACKGROUND thread (the #5160 pattern). The old
+            // path generated the 110 APIs HERE, before the port was bound, and
+            // warmed before the accept loop — so env_up's 120s /health smoke
+            // overran under load (runs 2 & 4 red at deploy-env-up). serve_boot
+            // owns generation now; /health answers at once, real routes 503
+            // until ready. Empty generation still fails loud (Err → exit 1).
+            match serve_boot(port) {
                 Ok(()) => 0,
                 Err(e) => serve_failed(&e),
             }
@@ -399,8 +388,13 @@ mod cli_tests {
         ] {
             assert_eq!(run(vec![sub.to_string()]), 1, "{} errs on dead Fuseki", sub);
         }
-        // serve: vocabulary read fails → zero tables → refuse to serve
-        assert_eq!(run(vec!["serve".into()]), 1);
+        // #5128 — serve_boot binds a FRESH free port, then the background
+        // generate finds nothing (dead Fuseki) and the boot fails loud (Err →
+        // 1). A fresh port, never :3360 — serve_boot binds before generation.
+        {
+            let free = { let l = TcpListener::bind("127.0.0.1:0").unwrap(); let p = l.local_addr().unwrap().port(); drop(l); p };
+            assert_eq!(run(vec!["serve".into(), "--port".into(), free.to_string()]), 1);
+        }
 
         // ---- Ok arms: the in-test stub answers the shape queries ----
         let port = start_stub();
@@ -424,13 +418,12 @@ mod cli_tests {
         }
         assert_eq!(run(vec!["generate-verb".into(), "--verb".into(), "athena-deploy".into()]), 0);
         assert_eq!(run(vec!["generate-product".into(), "--product".into(), "athena".into()]), 0);
-        // serve: tables generate (Domain ok, Nope refused → the refuse arm), then
-        // the privileged port 1 refuses to bind as non-root → serve() Err arm.
-        // #4140 — serve answers /health while a slow page is in flight. The
-        // loop was single-threaded: a 20s ledger page blocked every caller and
-        // the nightly's stack probe read the busy service as DOWN (08:20
-        // 2026-09-11, 1,484 needs-stack tests skipped). One serve on a free
-        // port against the stub; the stub's collection page sleeps 3s.
+        // #5128 — serve_boot binds and answers /health AT ONCE (liveness-first),
+        // generates the tables (Domain ok, Nope refused) + warms on a background
+        // thread, then serves the real routes on the same multi-threaded loop.
+        // Two properties proven here: /health answers DURING the warm (the fix —
+        // the smoke no longer waits behind generation), and once ready a slow
+        // page still never blocks /health (#4140, the stub's page sleeps 3s).
         {
             let free = {
                 let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -455,7 +448,18 @@ mod cli_tests {
                 if std::net::TcpStream::connect(("127.0.0.1", free)).is_ok() { up = true; break; }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            assert!(up, "serve did not come up on :{}", free);
+            assert!(up, "serve_boot did not bind :{}", free);
+            // #5128 — the port is up before generation (Phase A); /health answers
+            // 200 immediately, which is exactly why env_up's smoke stops timing out.
+            assert_eq!(get("/health").0, 200, "/health answers during the warm window");
+            // /readyz flips to 200 only once the background warm completes.
+            let mut ready = false;
+            for _ in 0..300 {
+                if get("/readyz").0 == 200 { ready = true; break; }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            assert!(ready, "serve_boot never became ready on :{}", free);
+            // Phase B — a slow page must not block /health (the #4140 property).
             let slow = std::thread::spawn(move || get("/domains?limit=1"));
             std::thread::sleep(std::time::Duration::from_millis(500));
             let (hc, hd) = get("/health");
@@ -467,9 +471,10 @@ mod cli_tests {
             // stub's 3s, so a serial loop would have held /health ≥ 2.5s.
             assert!(sd >= std::time::Duration::from_millis(2500), "page took {:?}: the slow path did not engage, the proof proves nothing", sd);
         }
+        // the privileged port 1 refuses to bind as non-root → serve_boot Err arm (bind is first now).
         assert_eq!(run(vec!["serve".into(), "--port".into(), "1".into()]), 1);
-        // bad --port falls back to 3360 via unwrap_or; prove the parse-fallback
-        // WITHOUT binding 3360 by making generation fail first (dead Fuseki again).
+        // bad --port falls back to 3360 via unwrap_or; with dead Fuseki the
+        // background generate finds nothing and the boot fails (Err → 1).
         std::env::set_var("CHORUS_FUSEKI", format!("http://127.0.0.1:{}", dead));
         assert_eq!(run(vec!["serve".into(), "--port".into(), "notaport".into()]), 1);
     }

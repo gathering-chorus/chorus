@@ -75,14 +75,19 @@ fn live_serve_loop_contract() {
     // the 30s budget. The wait now tells a dead server from a slow one: a
     // server that exits fails at once with its exit status; one still alive
     // gets up to 120s and then says it was alive but not ready.
+    // #5128 — serve_boot answers /health 200 the instant it binds, BEFORE the
+    // background generate + warm finishes, so /health can no longer mean "ready"
+    // (that is the whole point — the smoke stops waiting behind generation). The
+    // honest ready signal is /readyz: 503 while warming, 200 once the real
+    // routes are up. Poll THAT, or the discovery root below races the warm.
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_secs(120) {
         std::thread::sleep(Duration::from_millis(200));
         if let Ok(Some(status)) = killer.0.try_wait() {
             panic!("athena-make serve exited before it was ready: {}", status);
         }
-        let (_, b) = curl(&format!("{}/health", base), &[]);
-        if b.contains("\"ok\": true") {
+        let (h, _) = curl(&format!("{}/readyz", base), &[]);
+        if status_of(&h) == 200 {
             ready = true;
             break;
         }
