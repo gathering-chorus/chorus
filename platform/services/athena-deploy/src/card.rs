@@ -185,6 +185,34 @@ fn get_answers(url: &str) -> bool {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().starts_with('2')).unwrap_or(false)
 }
 
+/// #5128 — the HTTP status code of a GET, as a string ("200", "503", …); empty on error.
+fn get_code(url: &str) -> String {
+    Command::new("curl").args(["-s", "-o", "/dev/null", "-w", "%{http_code}", "-m", "10", url]).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
+/// #5128 — athena-make answers /health (liveness) the instant it binds, then
+/// generates the APIs + warms in the background (serve_boot); /readyz is 503 until
+/// that completes, 200 after. The served check reads `/` (a real route), which is
+/// warming/empty until ready — so the deploy waits on /readyz first, or routes_lost
+/// reports "every route gone" against a door that is only warming. Pure: is it ready?
+pub fn readyz_ready(code: &str) -> bool { code.trim() == "200" }
+
+/// Poll `readyz` until it reports ready; Ok once it does, Err (naming the last code)
+/// when it never did — a warming door is WAITED on, never read as routes gone. Pure
+/// over the poll closure, so the wait decision is tested without a live door.
+pub fn wait_ready(mut readyz: impl FnMut() -> String, tries: usize) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..tries.max(1) {
+        last = readyz();
+        if readyz_ready(&last) { return Ok(()); }
+    }
+    Err(format!(
+        "athena-make answered /health but /readyz is still {:?} after {} checks — it is warming (generating APIs), not serving routes yet; waited, not read as routes gone (#5128)",
+        last.trim(), tries.max(1)
+    ))
+}
+
 /// The served check against a live athena-make at `api`.
 pub fn served_check_live(api: &str, classes: &[String]) -> Result<Vec<String>, Vec<String>> {
     let api = api.trim_end_matches('/');
@@ -572,6 +600,17 @@ pub fn run(card_id: &str, mode: Mode, target: Option<&str>) -> Result<String, Ca
             String::from_utf8_lossy(&s.stderr).trim()
         )));
     }
+    // #5128 — athena-make now answers /health (liveness) before it has generated
+    // its routes; wait for /readyz (200 once warm, serve_boot) before reading `/`,
+    // or the routes-lost check below sees the warming door's empty discovery and
+    // reports every route gone against a door that is merely warming.
+    let readyz = format!("{}/readyz", api.trim_end_matches('/'));
+    if let Err(e) = wait_ready(
+        || { let c = get_code(&readyz); if !readyz_ready(&c) { std::thread::sleep(std::time::Duration::from_secs(1)); } c },
+        120,
+    ) {
+        return Err(CardError::Failed(format!("served: {e}")));
+    }
     let after = get_body(&format!("{}/", api.trim_end_matches('/')));
     let lost = routes_lost(&before, &after, &retired);
     if !lost.is_empty() {
@@ -943,5 +982,31 @@ mod routes_lost_4590 {
         assert!(routes_lost(&before, &disco(&["Session"]), &route_exemptions(ledger, "")).is_empty());
         // NEGATIVE PROOF: a class no ledger line retires is still a loss
         assert_eq!(routes_lost(&before, &disco(&["TestResult"]), &route_exemptions(ledger, "")), vec!["Session"]);
+    }
+}
+
+/// #5128 — serve_boot answers /health before the routes exist; the deploy waits on
+/// /readyz before reading `/`, or a warming door reads as "every route gone".
+#[cfg(test)]
+mod readyz_wait_5128 {
+    use super::{readyz_ready, wait_ready};
+    use std::cell::Cell;
+
+    #[test]
+    fn a_warming_door_is_waited_on_not_read_as_routes_gone() {
+        // /readyz tells ready (200) from warming (503) from unreachable ("")
+        assert!(readyz_ready("200") && !readyz_ready("503") && !readyz_ready(""));
+        // warms (503, 503) then readies (200): wait_ready polls PAST the 503s and succeeds,
+        // so `/` is read only once the door is ready.
+        let seq = ["503", "503", "200"];
+        let i = Cell::new(0);
+        let r = wait_ready(|| { let c = seq[i.get().min(seq.len() - 1)]; i.set(i.get() + 1); c.to_string() }, 10);
+        assert!(r.is_ok(), "a door that warms then readies must be waited on, not bailed on: {r:?}");
+        assert!(i.get() >= 3, "it must poll past the warming 503s, not conclude on the first");
+        // NEGATIVE PROOF: a door that never readies times out as WARMING (the deploy
+        // then reports warming), never as routes gone. Dropping the wait would read the
+        // warming door's empty `/` and report every route gone instead.
+        let e = wait_ready(|| "503".to_string(), 4).unwrap_err();
+        assert!(e.contains("warming") && e.contains("routes gone"), "{e}");
     }
 }

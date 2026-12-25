@@ -10154,4 +10154,34 @@ mod warm_boot_5128 {
         assert_eq!(rc, 503, "a real route is refused during the warm, never served stale: {rb}");
         assert_eq!(ask("/readyz").0, 503, "readyz is 503 until the warm completes");
     }
+
+    /// #5128 (demo review) — serve_warming_conn forces the per-connection socket
+    /// BLOCKING, because macOS hands an accept()ed socket the listener's non-blocking
+    /// flag (and Phase A runs the listener non-blocking). NEGATIVE PROOF for that one
+    /// line: a non-blocking socket whose request arrives AFTER serve_warming_conn starts
+    /// its read must still answer /health 200. Remove the `set_nonblocking(false)` and
+    /// the read returns WouldBlock on the not-yet-arrived bytes → empty path → 503 →
+    /// this reddens. (warm_boot_5128 above uses a blocking listener, so it cannot catch
+    /// the removal; this test can.)
+    #[test]
+    fn serve_warming_conn_sets_the_socket_blocking_so_health_answers_5128() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            // simulate the macOS inheritance Phase A hits: the accepted socket is
+            // non-blocking. serve_warming_conn must set it blocking or /health 503s.
+            s.set_nonblocking(true).unwrap();
+            serve_warming_conn(&mut s);
+        });
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        // send only AFTER a delay, so a non-blocking read (the bug) has nothing yet.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let _ = c.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        let mut buf = String::new();
+        let _ = c.read_to_string(&mut buf);
+        let _ = srv.join();
+        let code: u16 = buf.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        assert_eq!(code, 200, "a non-blocking accept must still answer /health 200 (set_nonblocking(false)): {buf}");
+    }
 }

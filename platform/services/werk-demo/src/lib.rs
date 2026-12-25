@@ -179,7 +179,6 @@ fn case_in_file(content: &str, case: &str) -> bool {
 /// header, so the case, not the header, is what ties it to the AC), while a bare-file check keeps
 /// #4889's header rule. Findings are keyed `<file>:1 — item 1`, /gate-code's item. Pure: `read_file`
 /// reads the file's contents (the WHOLE file, so a case anywhere in it is found).
-
 pub fn unrelated_checks(card_view: &str, card: u64, read_file: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let tag = format!("#{card}");
     let names_card = |h: &str| h.match_indices(&tag).any(|(i, _)| !h[i + tag.len()..].starts_with(|c: char| c.is_ascii_digit()));
