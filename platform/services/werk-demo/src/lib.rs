@@ -148,6 +148,29 @@ pub fn ac_check_problems(card_view: &str) -> Vec<String> {
     problems
 }
 
+/// #5128 (code review) — a named case is "in the file" only when it appears as a WHOLE
+/// token (bounded by a non-identifier char on each side), never as a substring of a larger
+/// identifier or a fragment of another case's name. It matches a whole-token mention ANYWHERE
+/// in the file, COMMENTS INCLUDED: the scan is not comment-aware, so a case named only inside a
+/// comment still counts (an accepted over-match — making it comment-aware would mean parsing
+/// every language's comment syntax). A raw `contains` was worse: it let a substring of a larger
+/// identifier count as proof, a hollow match (#3734). Pure.
+/// (Known limit: a framework whose recorded case name is assembled and never appears
+/// verbatim in the source — e.g. jest describe+it joined — is not matched by source text.)
+fn case_in_file(content: &str, case: &str) -> bool {
+    if case.is_empty() { return false; }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    // #5128 (UTF-8 fix, lib.rs:174) — scan with match_indices so every offset is a char
+    // boundary. The old `from = i + 1` byte-advance past a match could land inside a multi-byte
+    // UTF-8 character, and the next `content[from..]` slice then PANICKED at runtime.
+    content.match_indices(case).any(|(start, m)| {
+        let end = start + m.len();
+        let before_word = content[..start].chars().next_back().is_some_and(is_word);
+        let after_word = content[end..].chars().next().is_some_and(is_word);
+        !before_word && !after_word
+    })
+}
+
 /// #4889 AC8 / #5128 AC2 — an AC whose `test` check is an unrelated test, one finding each: the
 /// file is missing; or — when the check names a CASE (`check: test <file> <case>`) — that case is
 /// not defined in the file; or — when it names only a file — the file never names `#<card>`. A
@@ -156,25 +179,6 @@ pub fn ac_check_problems(card_view: &str) -> Vec<String> {
 /// header, so the case, not the header, is what ties it to the AC), while a bare-file check keeps
 /// #4889's header rule. Findings are keyed `<file>:1 — item 1`, /gate-code's item. Pure: `read_file`
 /// reads the file's contents (the WHOLE file, so a case anywhere in it is found).
-/// #5128 (code review) — a named case is "in the file" only when it appears as a WHOLE
-/// token (bounded by a non-identifier char on each side), never as a substring of a larger
-/// identifier, a fragment of another case's name, or a word inside a comment. A raw
-/// `contains` let any of those count as proof — a hollow match (#3734). Pure.
-/// (Known limit: a framework whose recorded case name is assembled and never appears
-/// verbatim in the source — e.g. jest describe+it joined — is not matched by source text.)
-fn case_in_file(content: &str, case: &str) -> bool {
-    if case.is_empty() { return false; }
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut from = 0;
-    while let Some(off) = content[from..].find(case) {
-        let i = from + off;
-        let before_word = content[..i].chars().next_back().is_some_and(is_word);
-        let after_word = content[i + case.len()..].chars().next().is_some_and(is_word);
-        if !before_word && !after_word { return true; }
-        from = i + 1;
-    }
-    false
-}
 
 pub fn unrelated_checks(card_view: &str, card: u64, read_file: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let tag = format!("#{card}");
@@ -4144,6 +4148,29 @@ mod tests {
     #[test]
     fn test_result_recorded_ignores_other_cards() {
         assert_eq!(test_result_recorded(&test_result_line(31, "pass"), 3), None);
+    }
+
+    // #5128 (UTF-8 panic fix, lib.rs:174) — the whole-token scan must slice only at char
+    // boundaries. A token that also occurs inside a larger identifier forces the old scan down
+    // its `from = i + 1` byte-advance branch; when the token starts with a multi-byte char
+    // (here 'é', 2 bytes) that advance lands mid-character and `content[from..]` panics at
+    // runtime. match_indices yields only char-boundary offsets, so the scan is safe. This test
+    // reddens (panics) against any non-boundary-safe re-implementation.
+    #[test]
+    fn case_in_file_is_utf8_boundary_safe_and_whole_token_5128() {
+        // "évar" occurs first inside the identifier "xévar" (not a whole token — the naive scan
+        // then does from = i + 1, landing inside 'é'), then standalone beside an em dash and café.
+        let content = "let xévar = 1; then évar stands alone — café ok";
+        assert!(
+            case_in_file(content, "évar"),
+            "a whole-token match is found beside multi-byte chars, and the scan never panics"
+        );
+        // Whole-token semantics preserved: a token present only as a substring of a longer
+        // identifier is not a match.
+        assert!(
+            !case_in_file("fn évar_extra() {}", "évar"),
+            "a substring of a longer identifier is not a whole-token match"
+        );
     }
 
 }

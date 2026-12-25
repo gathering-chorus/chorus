@@ -449,14 +449,15 @@ mod cli_tests {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             assert!(up, "serve_boot did not bind :{}", free);
-            // #5128 — the port is up before generation (Phase A); /health answers
-            // 200 immediately, which is exactly why env_up's smoke stops timing out.
-            assert_eq!(get("/health").0, 200, "/health answers during the warm window");
-            // /readyz flips to 200 only once the background warm completes.
+            // #5128 — wait until /readyz is 200 (the background warm completed).
+            // The DURING-warm behavior (/health 200 while real routes 503) is
+            // proven DETERMINISTICALLY in lib test warm_boot_5128, over a real
+            // socket; racing the warm window here would be flaky, so this test
+            // only gates readiness and then proves the Phase B concurrency below.
             let mut ready = false;
-            for _ in 0..300 {
+            for _ in 0..600 {
                 if get("/readyz").0 == 200 { ready = true; break; }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
             assert!(ready, "serve_boot never became ready on :{}", free);
             // Phase B — a slow page must not block /health (the #4140 property).
@@ -471,11 +472,11 @@ mod cli_tests {
             // stub's 3s, so a serial loop would have held /health ≥ 2.5s.
             assert!(sd >= std::time::Duration::from_millis(2500), "page took {:?}: the slow path did not engage, the proof proves nothing", sd);
         }
-        // the privileged port 1 refuses to bind as non-root → serve_boot Err arm (bind is first now).
+        // the privileged port 1 refuses to bind as non-root → serve_boot Err arm
+        // (bind is first now, so this fails at the bind, before generation).
+        // #5128 — the old "--port notaport → 3360 fallback" case is dropped: with
+        // serve_boot binding before generation it would really bind the live
+        // :3360, which a unit test must not do. The bind-Err path is covered here.
         assert_eq!(run(vec!["serve".into(), "--port".into(), "1".into()]), 1);
-        // bad --port falls back to 3360 via unwrap_or; with dead Fuseki the
-        // background generate finds nothing and the boot fails (Err → 1).
-        std::env::set_var("CHORUS_FUSEKI", format!("http://127.0.0.1:{}", dead));
-        assert_eq!(run(vec!["serve".into(), "--port".into(), "notaport".into()]), 1);
     }
 }

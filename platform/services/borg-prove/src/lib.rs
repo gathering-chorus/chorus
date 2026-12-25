@@ -235,7 +235,12 @@ pub fn intake(checks: &[Check]) -> Result<(), Vec<String>> {
         };
         if key.1.trim().is_empty() { continue; }
         match seen.iter().find(|(k, _)| *k == key) {
-            Some((_, first)) => errs.push(format!("{}: shares its check `{} {}` with {}", c.ac, key.0, key.1, first)),
+            // #5128 — name the WHOLE check (kind, target AND expect): expect is in the
+            // key now, so a collision message that omits it hides what actually clashed.
+            Some((_, first)) => {
+                let check = format!("{} {} {}", key.0, key.1, key.2);
+                errs.push(format!("{}: shares its check `{}` with {}", c.ac, check.trim_end(), first));
+            }
             None => seen.push((key, c.ac.clone())),
         }
     }

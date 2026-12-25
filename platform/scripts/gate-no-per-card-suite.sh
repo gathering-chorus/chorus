@@ -13,10 +13,12 @@
 #   gate-no-per-card-suite.sh staged      # test files ADDED in the index
 #   gate-no-per-card-suite.sh <file>...   # explicit files
 #
-# Only ADDED files are checked — the card-numbered suites already in the tree are
-# grandfathered (this is going-forward hygiene, not a mass rename). Exit 0 = no new
-# per-card suite; 1 = one was added. A file that must carry a card prefix for a real
-# reason declares it in-file: `per-card-suite: exempt — <reason>`.
+# Checked: files ADDED in the index, AND files RENAMED into a card-numbered name
+# (a rename that introduces the name is an addition of it, so it is caught too —
+# #5128 code review). A card-numbered suite already tracked under that same name is
+# grandfathered: going-forward hygiene, not a mass rename. Exit 0 = no new per-card
+# suite; 1 = one was added. A file that must carry a card prefix for a real reason
+# declares it in-file: `per-card-suite: exempt — <reason>`.
 set -u
 REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$REPO" || exit 0
@@ -40,11 +42,12 @@ read_content() {
   fi
 }
 
-# A per-card test file: basename begins with a CARD-NUMBER prefix (>=3 digits then
-# '-') AND is a test file (.bats, or *.test.{sh,ts}). A 1-2 digit ordinal or date
-# prefix (01-setup, 12-foo) is not a card. Rust integration tests use the suffix
-# form `<name>_<card>.rs`, which IS the repo's domain-suite convention — not a
-# per-card prefix — so it is deliberately not matched here.
+# A per-card test file: basename begins with a CARD-NUMBER prefix (3 TO 5 digits
+# then '-') AND is a test file (.bats, or *.test.{sh,ts}). The 3..5-digit bound is
+# deliberate: a 1-2 digit ordinal (01-setup, 12-foo) and an 8-digit date
+# (20261225-foo) are NOT cards, and both are excluded by it. Rust integration tests
+# use the suffix form `<name>_<card>.rs`, which IS the repo's domain-suite
+# convention — not a per-card prefix — so it is deliberately not matched here.
 offenders=()
 while IFS= read -r f; do
   [ -n "$f" ] || continue
@@ -53,10 +56,12 @@ while IFS= read -r f; do
     [0-9]*-*.bats|[0-9]*-*.test.sh|[0-9]*-*.test.ts) ;;
     *) continue ;;
   esac
-  printf '%s' "$base" | grep -Eq '^[0-9]{3,}-' || continue
-  # in-file exemption escape hatch — must declare a REASON after the marker, not the
-  # bare word (an unexplained `exempt` is not an exemption).
-  if read_content "$f" | grep -Eq 'per-card-suite: exempt[^[:alnum:]]+[^[:space:]]'; then
+  # 3..5 digits: excludes a 1-2 digit ordinal AND an 8-digit date (see above).
+  printf '%s' "$base" | grep -Eq '^[0-9]{3,5}-' || continue
+  # in-file exemption escape hatch — must declare a REASON after the marker: a
+  # separator THEN at least one alphanumeric character. A bare `exempt`, or a marker
+  # followed only by punctuation, is not an exemption.
+  if read_content "$f" | grep -Eq 'per-card-suite: exempt[^[:alnum:]]+[[:alnum:]]'; then
     continue
   fi
   offenders+=("$f")

@@ -5228,12 +5228,6 @@ pub fn status_line(code: u16) -> &'static str {
         422 => "422 Unprocessable Entity",
         500 => "500 Internal Server Error",
         501 => "501 Not Implemented",
-        // #5128 — 503 had no arm, so every status_line(503) rendered "502 Bad
-        // Gateway" on the wire: the door-busy refusal (#4916), the write
-        // taxonomy's "unavailable" (#4277) and now the warming refusal all said
-        // 502 when they meant 503. A retryable "not ready / too busy" is Service
-        // Unavailable, not a bad upstream.
-        503 => "503 Service Unavailable",
         _ => "502 Bad Gateway",
     }
 }
@@ -6782,11 +6776,13 @@ pub struct ServeState {
     dim_cache: std::collections::HashMap<String, (String, String, String)>,
 }
 
-/// #5128 — generate every model-declared API. Lifted out of main.rs's serve
-/// arm so serve_boot can run it on a background thread AFTER the port is bound
-/// and liveness answers. The 110 model queries this makes were the cold-boot
-/// cost that, run before bind, overran env_up's 120s /health smoke under load.
-pub fn generate_all_tables() -> Vec<RouteTable> {
+/// #5128 — generate every model-declared API. PRIVATE on purpose: only
+/// serve_boot composes it, on a background thread AFTER the port is bound and
+/// liveness answers. The 110 model queries this makes were the cold-boot cost
+/// that, run before bind, overran env_up's 120s /health smoke under load — so
+/// there must be no PUBLIC generate-then-bind path a caller could reconstruct
+/// (the demo arch review's item 1). serve_boot is the one production entry.
+fn generate_all_tables() -> Vec<RouteTable> {
     let mut tables = Vec::new();
     match all_vocab_classes() {
         Ok(vocab) => {
@@ -6825,6 +6821,13 @@ pub fn warm_route(path: &str) -> WarmRoute {
 /// #5128 — answer ONE connection while the state is still warming: liveness
 /// gets 200, everything else (real routes AND /readyz) gets an honest 503.
 pub fn serve_warming_conn(stream: &mut std::net::TcpStream) {
+    // #5128 — the accept loop runs the listener NON-blocking (to poll the
+    // readiness state between accepts), and an accepted socket can inherit that.
+    // A non-blocking read before the request bytes arrive returns WouldBlock,
+    // which read_http_request takes as end-of-request → an empty path → a WRONG
+    // 503 for /health, defeating the whole point. Force this per-connection
+    // socket blocking so the read timeout governs instead.
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let req = read_http_request(stream, MAX_WRITE_BYTES);
     let path = request_target(&req)
@@ -6836,8 +6839,10 @@ pub fn serve_warming_conn(stream: &mut std::net::TcpStream) {
             "{ \"ok\": true, \"service\": \"athena-make\", \"warming\": true }",
             "application/json",
         ),
+        // the literal 503 line (status_line has no 503 arm; keeping the broad
+        // 503-vs-502 fix out of this card's scope — see the demo review).
         WarmRoute::Warming => http_response_ct(
-            status_line(503),
+            "503 Service Unavailable",
             "{ \"error\": \"warming\", \"message\": \"athena-make: generating APIs; retry shortly\" }",
             "application/json",
         ),
@@ -6850,6 +6855,14 @@ pub fn serve_warming_conn(stream: &mut std::net::TcpStream) {
 /// a background thread; real routes 503 until ready. The #5160 pattern applied
 /// to athena-make (chorus-api got it; athena-make never did). Nothing calls
 /// athena-make's real routes before Jeff's go, so the brief 503 window is safe.
+///
+/// `/health` is now LIVENESS, not readiness: it answers 200 the instant the
+/// port binds, before generation. A caller that must wait for the real routes
+/// gates on `/readyz` (503 until ready, 200 after) — never on `/health`. An
+/// Athena page opened mid-boot sees 503/empty briefly. A boot that will fail
+/// (empty generation) answers /health 200 for at most the generation attempt,
+/// then publishes an Err and exits (launchd restarts); env_up brings Fuseki up
+/// so generation succeeds there, and the smoke's /health is honest.
 pub fn serve_boot(port: u16) -> R<()> {
     let host = bind_host();
     let listener = TcpListener::bind((host.as_str(), port))
@@ -6861,27 +6874,42 @@ pub fn serve_boot(port: u16) -> R<()> {
     std::thread::scope(|sc| -> R<()> {
         let state_ref = &state;
         sc.spawn(move || {
-            let tables = generate_all_tables();
-            if tables.is_empty() {
-                let _ = state_ref.set(Err("no classes generated — nothing to serve".to_string()));
-                return;
-            }
-            let n = tables.len();
-            let built = build_state(tables);
-            let _ = state_ref.set(Ok(built));
-            eprintln!("athena-make: ready — {} API(s) + warm complete on :{} (#5128)", n, port);
+            // Generate + warm off the accept path. A panic here would otherwise
+            // leave the state unset and Phase A warming forever; catch it and
+            // publish an Err so the boot exits (launchd restarts) instead of
+            // hanging as a healthy-looking door that never serves.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let tables = generate_all_tables();
+                if tables.is_empty() {
+                    return Err("no classes generated — nothing to serve".to_string());
+                }
+                let n = tables.len();
+                let classes = tables.iter().map(|t| t.class.rsplit('#').next().unwrap_or("")).collect::<Vec<_>>().join(", ");
+                let built = build_state(tables);
+                eprintln!("athena-make: ready — {} API(s) on :{} [{}] (warm complete, #5128)", n, port, classes);
+                Ok(built)
+            }))
+            .unwrap_or_else(|_| Err("generation/warm panicked; the boot exits rather than serve forever-warming".to_string()));
+            let _ = state_ref.set(outcome);
         });
-        // Phase A — liveness only, until the background warm publishes state.
+        // Phase A — answer liveness while the background warm runs. Each
+        // connection is its OWN scoped thread, so a slow or idle client never
+        // blocks liveness (the #4140 class, kept out of the warm window too).
+        // Every accept outcome that is NOT a connection — WouldBlock or any
+        // persistent error (EMFILE, …) — consults readiness and then sleeps, so
+        // nothing busy-spins and the published state is always re-checked.
         let _ = listener.set_nonblocking(true);
         loop {
             match listener.accept() {
-                Ok((mut stream, _)) => serve_warming_conn(&mut stream),
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => match state_ref.get() {
+                Ok((stream, _)) => {
+                    let mut stream = stream;
+                    sc.spawn(move || serve_warming_conn(&mut stream));
+                }
+                Err(_) => match state_ref.get() {
                     Some(Ok(_)) => break,
                     Some(Err(msg)) => return Err(msg.clone()),
                     None => std::thread::sleep(std::time::Duration::from_millis(50)),
                 },
-                Err(_) => continue,
             }
         }
         let _ = listener.set_nonblocking(false);
@@ -6893,6 +6921,11 @@ pub fn serve_boot(port: u16) -> R<()> {
     })
 }
 
+/// #5128 — the TABLE-INJECTION entry: serve a caller-supplied route set
+/// synchronously (build_state, then the loop). This is for the hermetic
+/// integration tests that mount their own tables; it does NOT generate from the
+/// model, so it cannot reproduce the env_up cold-boot. Production boots through
+/// serve_boot (which generates in the background); the two share run_server.
 pub fn serve(port: u16, tables: &[RouteTable]) -> R<()> {
     let host = bind_host();
     let listener = TcpListener::bind((host.as_str(), port)).map_err(|e| format!("bind {}:{}: {}", host, port, e))?;
