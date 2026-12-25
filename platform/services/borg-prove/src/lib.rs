@@ -115,7 +115,8 @@ fn short(s: &str) -> String {
 /// card order; its check rides at the end of the line:
 ///   `check: http <path> [status|text]`  (expect defaults to 200)
 ///   `check: sparql <ASK query> <true|false>`
-///   `check: test <test file or name>`   (expects the test's latest result, pass)
+///   `check: test <file> [case]`   (the test FILE, then optionally a CASE inside it;
+///                                   expects that case's latest result to be pass — #5128 AC2)
 /// A line with no `check:` is kind none: unmeasured, and refused at intake.
 pub fn checks_from_card(card: u32, desc: &str) -> Vec<Check> {
     ac_lines(card, desc).into_iter().map(|(_, c)| c).collect()
@@ -204,17 +205,45 @@ pub fn rerun_action(o: &Outcome) -> Rerun {
     }
 }
 
-/// Intake (Proving step 1): a card is Rejected when it has no AC, or an AC
-/// has no runnable check. Every gap is named.
+/// Intake (Proving step 1): a card is Rejected when it has no AC, an AC
+/// has no runnable check, or two AC share one check. Every gap is named.
 pub fn intake(checks: &[Check]) -> Result<(), Vec<String>> {
     if checks.is_empty() {
         return Err(vec!["the card has no AC lines under ## AC: every AC needs a check that can fail".into()]);
     }
-    let errs: Vec<String> = checks
+    let mut errs: Vec<String> = checks
         .iter()
         .filter(|c| matches!(c.kind.as_str(), "none" | "") || c.target.trim().is_empty() || c.expect.trim().is_empty())
         .map(|c| format!("{}: no runnable check ({:?})", c.ac, c.statement))
         .collect();
+    // #5128 AC2 — uniqueness at pull: each AC's check proves THAT AC alone, so no two may
+    // name the same check. The check UNIT is kind+target — for a `test` check the target is
+    // `<file> <case>`, so two AC naming DIFFERENT cases in one suite file are distinct (the
+    // whole point: extend an existing suite, one case per AC), while the SAME file+case is a
+    // collision. An `after` check shares identity with the inner check it defers, told apart
+    // by that inner target, never by the word "after" (mirrors werk-demo's ac_check_problems).
+    let mut seen: Vec<((String, String, String), String)> = Vec::new();
+    for c in checks {
+        if matches!(c.kind.as_str(), "none" | "") || c.target.trim().is_empty() { continue; }
+        // #5128 (code review) — the key includes EXPECT, to agree with werk-demo's
+        // ac_check_problems (which keys on the whole check string): two AC with the same
+        // kind+target but different expectations (e.g. `http /x 200` vs `http /x 404`) are
+        // distinct checks, not a collision — so the two gates no longer disagree at pull.
+        let key = match inner_check(c) {
+            Some(i) => (i.kind, i.target, i.expect),
+            None => (c.kind.clone(), c.target.clone(), c.expect.clone()),
+        };
+        if key.1.trim().is_empty() { continue; }
+        match seen.iter().find(|(k, _)| *k == key) {
+            // #5128 — name the WHOLE check (kind, target AND expect): expect is in the
+            // key now, so a collision message that omits it hides what actually clashed.
+            Some((_, first)) => {
+                let check = format!("{} {} {}", key.0, key.1, key.2);
+                errs.push(format!("{}: shares its check `{}` with {}", c.ac, check.trim_end(), first));
+            }
+            None => seen.push((key, c.ac.clone())),
+        }
+    }
     if errs.is_empty() { Ok(()) } else { Err(errs) }
 }
 
@@ -315,19 +344,53 @@ pub fn tsv_value(tsv: &str) -> Option<String> {
     (!v.is_empty()).then(|| term(v))
 }
 
-/// #4536 — a `test` check's query: the test's case events, named by file or
-/// by case, from runs of THE CARD BEING PROVED only (Silas 08:11: the latest of
+/// #5128 AC2 — a `test` check's target is `<file> [case]`: the first whitespace token is the
+/// test FILE, the rest (trimmed, if any) the CASE name within it. The check UNIT is file+case;
+/// the query must match the named case in the named file and NEVER truncate to the file. Pure.
+pub fn test_target_parts(target: &str) -> (String, Option<String>) {
+    match target.trim().split_once(char::is_whitespace) {
+        Some((file, case)) if !case.trim().is_empty() => (file.to_string(), Some(case.trim().to_string())),
+        _ => (target.trim().to_string(), None),
+    }
+}
+
+/// The LogQL label filter + extra line filters for a `test` target's file (+ optional case):
+/// with a case, the file is matched AND `case="<case>"` is required (never file-OR-case); with
+/// no case the single token is matched as a file OR a case, as before #5128. Pure.
+fn test_match_clauses(target: &str) -> (String, String) {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let (file, case) = test_target_parts(target);
+    let f = esc(&file);
+    match case {
+        // #5128 AC2 — file AND case: two label stages so they AND, and the case tightens the
+        // cheap line prefilter too. A named case with no matching event yields no answer →
+        // Unmeasured (never a silent pass).
+        Some(c) => {
+            let cc = esc(&c);
+            // #5128 (code review) — the case is matched by the `case=` LABEL after `| json`
+            // (JSON-decoded, authoritative). It is NOT used as a raw line prefilter: a case name
+            // holding a quote or backslash is JSON-encoded in the log line, so `|= "<case>"` would
+            // never match its own event. Keep only the file as the cheap line prefilter.
+            (format!(" |= \"{f}\""), format!(" | file=~\".*{f}\" or file=\"{f}\" | case=\"{cc}\""))
+        }
+        // file-only (or a bare case name): the single token, matched as file OR case, unchanged.
+        None => (format!(" |= \"{f}\""), format!(" | file=~\".*{f}\" or file=\"{f}\" or case=\"{f}\"")),
+    }
+}
+
+/// #4536 — a `test` check's query: the test's case events, named by file and (since #5128)
+/// an optional case, from runs of THE CARD BEING PROVED only (Silas 08:11: the latest of
 /// any run read Abby's #4530 branch as 3706's result while main had it red).
-/// Matched on the exact event after cheap line filters; the target is escaped
-/// so it stays one string inside the LogQL.
+/// Matched on the exact event after cheap line filters; file/case are escaped so each stays
+/// one string inside the LogQL.
 pub fn test_logql(target: &str, card: u32) -> String {
-    let t = target.replace('\\', "\\\\").replace('"', "\\\"");
+    let (line, label) = test_match_clauses(target);
     format!(
-        // cheap line filters (card, target) before `| json`: a json stage over
+        // cheap line filters (card, file, case) before `| json`: a json stage over
         // every case line in the window does not answer (test-diff, 10-15).
         // card_id is a JSON number on card runs ("card_id":4530); the exact
         // match is the label filter after json, so 45301 never answers for 4530.
-        "{{job=\"platform-chorus\", appName=\"chorus-events\"}} |= \"\\\"card_id\\\":{card}\" |= \"{t}\" |~ \"test.case.(passed|failed|skipped)\" | json | event=~\"test.case.(passed|failed|skipped)\" | card_id=\"{card}\" | file=~\".*{t}\" or file=\"{t}\" or case=\"{t}\""
+        "{{job=\"platform-chorus\", appName=\"chorus-events\"}} |= \"\\\"card_id\\\":{card}\"{line} |~ \"test.case.(passed|failed|skipped)\" | json | event=~\"test.case.(passed|failed|skipped)\" | card_id=\"{card}\"{label}"
     )
 }
 
@@ -447,9 +510,10 @@ fn json_field(line: &str, key: &str) -> Option<String> {
 /// does not (4535 on #4805) had no answer at all. Never another card's branch:
 /// only the nightly runs main.
 pub fn test_logql_main(target: &str) -> String {
-    let t = target.replace('\\', "\\\\").replace('"', "\\\"");
+    // #5128 AC2 — same file+case match as the card query, without the card_id (main's nightly).
+    let (line, label) = test_match_clauses(target);
     format!(
-        "{{job=\"platform-chorus\", appName=\"chorus-events\", role=\"nightly\"}} |= \"{t}\" |~ \"test.case.(passed|failed|skipped)\" | json | event=~\"test.case.(passed|failed|skipped)\" | file=~\".*{t}\" or file=\"{t}\" or case=\"{t}\""
+        "{{job=\"platform-chorus\", appName=\"chorus-events\", role=\"nightly\"}}{line} |~ \"test.case.(passed|failed|skipped)\" | json | event=~\"test.case.(passed|failed|skipped)\"{label}"
     )
 }
 

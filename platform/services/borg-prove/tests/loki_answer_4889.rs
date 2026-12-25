@@ -5,7 +5,7 @@
 //! yet" for all 19 now-checks, twice, and asked 30 days per check. Now the window starts at
 //! the card's creation and an answer that is not 200 is an error.
 //! Exercises borg-prove src/lib.rs loki_seen, test_seen, card_created, judge.
-use borg_prove::{card_created, checks_from_card, judge, loki_seen, test_seen, Outcome};
+use borg_prove::{card_created, checks_from_card, judge, loki_seen, test_seen, test_logql, test_logql_main, test_target_parts, Outcome};
 
 const ANSWER: &str = r#"{"data":{"result":[{"values":[["1793922046412681000","{\"event\":\"test.case.passed\",\"trace\":\"t1\"}"]]}]}}"#;
 
@@ -30,6 +30,56 @@ fn negative_proof_a_429_is_an_error_never_no_result() {
         Outcome::Unmeasured(why) => assert!(why.contains("no result yet"), "{why}"),
         o => panic!("{o:?}"),
     }
+}
+
+// #5128 AC2 — a `test` target is `<file> [case]`. The query must match the NAMED CASE in the
+// NAMED FILE and never truncate to (or collapse) the whole string into one token.
+#[test]
+fn test_target_parts_splits_file_and_case() {
+    assert_eq!(test_target_parts("t/x.bats case_a"), ("t/x.bats".into(), Some("case_a".into())));
+    assert_eq!(test_target_parts("t/x.bats"), ("t/x.bats".into(), None));
+    assert_eq!(test_target_parts("  t/x.bats  "), ("t/x.bats".into(), None));
+}
+
+#[test]
+fn a_file_and_case_target_queries_both_file_and_case() {
+    let q = test_logql("platform/tests/4419-domain-tag-gate.bats new_per_card_suite_rejected", 5128);
+    // the file is matched AND the case is required as its own label stage
+    assert!(q.contains("file=~\".*platform/tests/4419-domain-tag-gate.bats\""), "{q}");
+    assert!(q.contains("| case=\"new_per_card_suite_rejected\""), "{q}");
+    assert!(q.contains("| card_id=\"5128\""), "{q}");
+    // NEGATIVE PROOF: the case is NOT swallowed into the file match, and the whole "file case"
+    // string is never one token (the pre-#5128 truncation bug would make it so).
+    assert!(!q.contains("file=~\".*platform/tests/4419-domain-tag-gate.bats new_per_card_suite_rejected\""), "{q}");
+    assert!(!q.contains("case=\"platform/tests/4419-domain-tag-gate.bats new_per_card_suite_rejected\""), "{q}");
+}
+
+#[test]
+fn a_file_only_target_keeps_the_pre_5128_file_or_case_match() {
+    let q = test_logql("platform/tests/x.bats", 4889);
+    // file-only (or a bare case name): the single token matched as file OR case, as before
+    assert!(q.contains("file=~\".*platform/tests/x.bats\" or file=\"platform/tests/x.bats\" or case=\"platform/tests/x.bats\""), "{q}");
+    // and main's nightly query carries the same clauses, without card_id
+    let m = test_logql_main("platform/tests/x.bats");
+    assert!(m.contains("role=\"nightly\"") && m.contains("or case=\"platform/tests/x.bats\""), "{m}");
+    assert!(!m.contains("card_id"), "{m}");
+}
+
+// #5128 AC2 NEGATIVE PROOF — a named case that does not exist yields no events → Unmeasured
+// (refused), never a silent pass. (With the query fixed, "no events" is loki_seen Ok(None),
+// which judge turns into "no result yet"; the broken pre-#5128 query matched nothing for the
+// same reason, but then NO file+case check could ever be met — this proves the met path works
+// below while the absent case stays unmeasured.)
+#[test]
+fn a_named_case_with_no_events_is_unmeasured_not_a_pass() {
+    let c = checks_from_card(5128, "## AC\n- [x] a check: test platform/tests/x.bats missing_case\n").remove(0);
+    assert_eq!(c.target, "platform/tests/x.bats missing_case");
+    match judge(&c, &test_seen(Ok(None), Ok(None))) {
+        Outcome::Unmeasured(why) => assert!(why.contains("no result yet"), "{why}"),
+        o => panic!("a missing case must be unmeasured, got {o:?}"),
+    }
+    // the same check MET when its case's latest event is a pass (the met path is reachable)
+    assert_eq!(judge(&c, &Some("pass".into())).word(), "met");
 }
 
 #[test]

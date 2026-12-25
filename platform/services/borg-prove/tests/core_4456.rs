@@ -69,6 +69,32 @@ fn the_failed_step_is_read_from_the_runs_status() {
     assert_eq!(failed_in_status("├─skill-a (1s) [success]\n"), "", "no failed step names none");
 }
 
+/// #5128 (demo arch item 9 / quality item 7) — the intake dedup UNIT is
+/// kind+target+EXPECT. Two AC that name the same kind+target but DIFFERENT
+/// expectations (`http /x 200` vs `http /x 404`) are DISTINCT checks, so intake
+/// passes. NEGATIVE PROOF (#3734): the same kind+target+SAME expect IS a
+/// collision and is refused, naming both AC and the whole shared check. If
+/// `expect` were dropped from the key, the first assertion would fail (the two
+/// different-expect ACs would falsely collide) — so the two states the key must
+/// separate are both pinned, and the mutant that drops expect reddens this.
+#[test]
+fn intake_keys_the_dedup_on_kind_target_and_expect_5128() {
+    let ac = |n: &str, kind: &str, target: &str, expect: &str| Check {
+        ac: n.into(), statement: "s".into(), kind: kind.into(), target: target.into(), expect: expect.into(),
+    };
+    // same kind+target, DIFFERENT expect → distinct checks, intake passes.
+    assert!(
+        intake(&[ac("ac-1-1", "http", "/x", "200"), ac("ac-1-2", "http", "/x", "404")]).is_ok(),
+        "two AC differing only by expected value are distinct checks, not a collision",
+    );
+    // NEGATIVE PROOF: same kind+target+SAME expect IS a collision, refused,
+    // naming both AC and the whole check (kind target expect).
+    let errs = intake(&[ac("ac-1-1", "http", "/x", "200"), ac("ac-1-2", "http", "/x", "200")]).unwrap_err();
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].contains("ac-1-2") && errs[0].contains("ac-1-1"), "the collision names both AC: {errs:?}");
+    assert!(errs[0].contains("http /x 200"), "and the whole shared check, expect included: {errs:?}");
+}
+
 #[test]
 fn a_status_expect_is_the_whole_answer_and_a_test_with_no_result_is_unmeasured() {
     assert_eq!(judge(&c("http", "/health", "200"), &Some("200".into())).word(), "met");

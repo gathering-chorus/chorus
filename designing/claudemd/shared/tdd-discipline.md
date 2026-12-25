@@ -26,6 +26,7 @@ Tests describe Jeff's experience, not implementation details. Every code card fo
 - Testing internal functions instead of user-visible behavior
 - Skipping tests because "it's a small change"
 - Using Jeff as the test suite (the #1665 pattern: 5+ fix cycles with Jeff as live tester)
+- **Per-card test suites.** Do not create a new `<card>-*.bats` (or `<card>-*.test.{sh,ts,rs}`) that exists only for one card's AC. A card's behavior is covered by a test *case* — extend an existing domain or test-type suite instead of creating a per-card test file (#5128). An AC's check names that case: `check: test <file> <case>`, where `<file>` is the existing suite and `<case>` is the one case that proves the AC. The pre-commit `gate-no-per-card-suite.sh` refuses a newly added per-card file; name a genuinely new suite by its domain, not its card.
 
 ## No gate without a negative proof (#3734)
 

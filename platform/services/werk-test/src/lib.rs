@@ -15,6 +15,10 @@
 //!
 //! The pure decision core (`affected_units` / `is_self_modifying` / `gate_outcome`)
 //! is unit-tested with no subprocess; the git-diff + runners wire on top.
+//!
+//! #5128 — a card's tests extend an existing domain or test-type suite instead of creating a per-card test file.
+//! An AC's `check: test <file> <case>` names a case inside such a suite, which this gate records per case
+//! (`test.case.*`, carrying `file` and `case` apart — never the file alone) for borg-prove to match.
 
 pub mod run_record;
 pub mod why;

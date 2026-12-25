@@ -428,11 +428,14 @@ pub fn audit(base: &str, prod: &str, staging: &str, manifest_path: &str, prod_ap
         .spawn().map_err(|e| format!("{make_bin}: {e}"))?;
     let api = format!("http://localhost:{AUDIT_PORT}");
     let mut up = false;
+    // #5128 — athena-make answers /health (liveness) before it has generated its
+    // routes (serve_boot); wait for /readyz (503 while warming, 200 once ready) so
+    // read_served_from below reads a ready door, not a warming one with no routes yet.
     for _ in 0..120 {
-        if let Ok((_, c)) = curl(&[&format!("{api}/health")]) { if c == "200" { up = true; break; } }
+        if let Ok((_, c)) = curl(&[&format!("{api}/readyz")]) { if c == "200" { up = true; break; } }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    let after = if up { crate::read_served_from(&api, &format!("{base}/{staging}/query")) } else { Err(format!("staging athena-make never answered {api}/health in 120 s — unmeasured")) };
+    let after = if up { crate::read_served_from(&api, &format!("{base}/{staging}/query")) } else { Err(format!("staging athena-make never became ready at {api}/readyz in 120 s — unmeasured")) };
     let _ = child.kill();
     let _ = child.wait();
     let verdict = audit_verdict(&before, &after?, &std::env::var("ATHENA_ALLOW_DROPS").unwrap_or_default())?;

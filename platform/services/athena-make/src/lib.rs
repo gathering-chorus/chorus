@@ -6765,12 +6765,184 @@ pub fn bind_host() -> String {
         .unwrap_or_else(|| "127.0.0.1".to_string())
 }
 
+/// #5128 — the serving state every non-liveness handler reads: the generated
+/// route tables, the ES256 verifier, the composed domain surfaces, and the
+/// per-class telemetry dims. Built ONCE — in serve() synchronously, in
+/// serve_boot() on a background thread while liveness already answers.
+pub struct ServeState {
+    pub tables: Vec<RouteTable>,
+    oidc_verifier: oidc::OidcVerifier,
+    surfaces: Vec<DomainSurface>,
+    dim_cache: std::collections::HashMap<String, (String, String, String)>,
+}
+
+/// #5128 — generate every model-declared API. PRIVATE on purpose: only
+/// serve_boot composes it, on a background thread AFTER the port is bound and
+/// liveness answers. The 110 model queries this makes were the cold-boot cost
+/// that, run before bind, overran env_up's 120s /health smoke under load — so
+/// there must be no PUBLIC generate-then-bind path a caller could reconstruct
+/// (the demo arch review's item 1). serve_boot is the one production entry.
+fn generate_all_tables() -> Vec<RouteTable> {
+    let mut tables = Vec::new();
+    match all_vocab_classes() {
+        Ok(vocab) => {
+            for c in vocab {
+                match generate(&c) {
+                    Ok(t) => {
+                        eprintln!("athena-make: + {} API (model-declared)", c);
+                        tables.push(t);
+                    }
+                    Err(e) => eprintln!("athena-make: refuse {} ({})", c, e),
+                }
+            }
+        }
+        Err(e) => eprintln!("athena-make: vocabulary read failed ({})", e),
+    }
+    tables
+}
+
+/// #5128/#3734 — the liveness decision during the warm window. Pure, so it
+/// carries its own negative proof: a real route MUST be refused (Warming →
+/// 503) while the state is still being built, not served. Only the two pure
+/// liveness probes answer; /readyz is honestly NOT ready yet, so it warms too.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WarmRoute {
+    Live,
+    Warming,
+}
+
+pub fn warm_route(path: &str) -> WarmRoute {
+    match path {
+        "/health" | "/livez" => WarmRoute::Live,
+        _ => WarmRoute::Warming,
+    }
+}
+
+/// #5128 — answer ONE connection while the state is still warming: liveness
+/// gets 200, everything else (real routes AND /readyz) gets an honest 503.
+pub fn serve_warming_conn(stream: &mut std::net::TcpStream) {
+    // #5128 — the accept loop runs the listener NON-blocking (to poll the
+    // readiness state between accepts), and an accepted socket can inherit that.
+    // A non-blocking read before the request bytes arrive returns WouldBlock,
+    // which read_http_request takes as end-of-request → an empty path → a WRONG
+    // 503 for /health, defeating the whole point. Force this per-connection
+    // socket blocking so the read timeout governs instead.
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let req = read_http_request(stream, MAX_WRITE_BYTES);
+    let path = request_target(&req)
+        .map(|p| p.split('?').next().unwrap_or("").to_string())
+        .unwrap_or_default();
+    let resp = match warm_route(&path) {
+        WarmRoute::Live => http_response_ct(
+            status_line(200),
+            "{ \"ok\": true, \"service\": \"athena-make\", \"warming\": true }",
+            "application/json",
+        ),
+        // the literal 503 line (status_line has no 503 arm; keeping the broad
+        // 503-vs-502 fix out of this card's scope — see the demo review).
+        WarmRoute::Warming => http_response_ct(
+            "503 Service Unavailable",
+            "{ \"error\": \"warming\", \"message\": \"athena-make: generating APIs; retry shortly\" }",
+            "application/json",
+        ),
+    };
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+/// #5128 — bind, answer liveness immediately, then generate the APIs + warm on
+/// a background thread; real routes 503 until ready. The #5160 pattern applied
+/// to athena-make (chorus-api got it; athena-make never did). Nothing calls
+/// athena-make's real routes before Jeff's go, so the brief 503 window is safe.
+///
+/// `/health` is now LIVENESS, not readiness: it answers 200 the instant the
+/// port binds, before generation. A caller that must wait for the real routes
+/// gates on `/readyz` (503 until ready, 200 after) — never on `/health`. An
+/// Athena page opened mid-boot sees 503/empty briefly. A boot that will fail
+/// (empty generation) answers /health 200 for at most the generation attempt,
+/// then publishes an Err and exits (launchd restarts); env_up brings Fuseki up
+/// so generation succeeds there, and the smoke's /health is honest.
+pub fn serve_boot(port: u16) -> R<()> {
+    let host = bind_host();
+    let listener = TcpListener::bind((host.as_str(), port))
+        .map_err(|e| format!("bind {}:{}: {}", host, port, e))?;
+    eprintln!("athena-make: :{} bound — liveness answering; generating APIs + warming in background (#5128)", port);
+    // Ok = ready, Err = generation produced nothing (fail-loud, as the old
+    // synchronous path did via serve_failed, not a daemon that warms forever).
+    let state: std::sync::OnceLock<R<ServeState>> = std::sync::OnceLock::new();
+    std::thread::scope(|sc| -> R<()> {
+        let state_ref = &state;
+        sc.spawn(move || {
+            // Generate + warm off the accept path. A panic here would otherwise
+            // leave the state unset and Phase A warming forever; catch it and
+            // publish an Err so the boot exits (launchd restarts) instead of
+            // hanging as a healthy-looking door that never serves.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let tables = generate_all_tables();
+                if tables.is_empty() {
+                    return Err("no classes generated — nothing to serve".to_string());
+                }
+                let n = tables.len();
+                let classes = tables.iter().map(|t| t.class.rsplit('#').next().unwrap_or("")).collect::<Vec<_>>().join(", ");
+                let built = build_state(tables);
+                eprintln!("athena-make: ready — {} API(s) on :{} [{}] (warm complete, #5128)", n, port, classes);
+                Ok(built)
+            }))
+            .unwrap_or_else(|_| Err("generation/warm panicked; the boot exits rather than serve forever-warming".to_string()));
+            let _ = state_ref.set(outcome);
+        });
+        // Phase A — answer liveness while the background warm runs. Each
+        // connection is its OWN scoped thread, so a slow or idle client never
+        // blocks liveness (the #4140 class, kept out of the warm window too).
+        // Every accept outcome that is NOT a connection — WouldBlock or any
+        // persistent error (EMFILE, …) — consults readiness and then sleeps, so
+        // nothing busy-spins and the published state is always re-checked.
+        let _ = listener.set_nonblocking(true);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let mut stream = stream;
+                    sc.spawn(move || serve_warming_conn(&mut stream));
+                }
+                Err(_) => match state_ref.get() {
+                    Some(Ok(_)) => break,
+                    Some(Err(msg)) => return Err(msg.clone()),
+                    None => std::thread::sleep(std::time::Duration::from_millis(50)),
+                },
+            }
+        }
+        let _ = listener.set_nonblocking(false);
+        // Phase B — the full server on the ready state (the existing loop).
+        match state_ref.get() {
+            Some(Ok(st)) => run_server(&listener, st),
+            _ => Ok(()),
+        }
+    })
+}
+
+/// #5128 — the TABLE-INJECTION entry: serve a caller-supplied route set
+/// synchronously (build_state, then the loop). This is for the hermetic
+/// integration tests that mount their own tables; it does NOT generate from the
+/// model, so it cannot reproduce the env_up cold-boot. Production boots through
+/// serve_boot (which generates in the background); the two share run_server.
 pub fn serve(port: u16, tables: &[RouteTable]) -> R<()> {
     let host = bind_host();
     let listener = TcpListener::bind((host.as_str(), port)).map_err(|e| format!("bind {}:{}: {}", host, port, e))?;
     let classes: Vec<&str> = tables.iter().map(|t| t.class.rsplit('#').next().unwrap_or("")).collect();
     eprintln!("athena-make: serving {} generated API(s) on :{} [{}] (read-only; writes go through athena-model)", tables.len(), port, classes.join(", "));
-    let req_counter = std::sync::atomic::AtomicU64::new(0);
+    let state = build_state(tables.to_vec());
+    run_server(&listener, &state)
+}
+
+/// #5128 — build the serving state from already-generated tables: the ES256
+/// verifier (+ warm), the composed domain surfaces, the per-class dim cache.
+/// This is the heavy model work (JWKS fetch + ~37-surface crawl + per-class
+/// dims) that, in the old serve(), ran AFTER bind but BEFORE the accept loop,
+/// so /health connected yet hung until it finished — #5160's class, unfixed
+/// for athena-make until #5128. serve_boot runs it on a background thread;
+/// serve() runs it synchronously for tests and direct callers.
+pub fn build_state(tables: Vec<RouteTable>) -> ServeState {
     // #3402→#3719 — the HS256 KeyRegistry/shared-secret seam config that loaded
     // here was DELETED with the machinery: the ES256/CSS verifier below is the
     // ONE verify path (identity from the token, scope from the model).
@@ -6873,6 +7045,19 @@ pub fn serve(port: u16, tables: &[RouteTable]) -> R<()> {
             (local, (product, shape_version, commit))
         })
         .collect();
+    ServeState { tables, oidc_verifier, surfaces, dim_cache }
+}
+
+/// #5128 — the HTTP accept loop + per-connection handler, over a ready
+/// ServeState. serve() (synchronous) and serve_boot() (after the background
+/// warm) both run it; the state's four members rebind to the names the handler
+/// has always used, so the handler body below is unchanged.
+fn run_server(listener: &TcpListener, state: &ServeState) -> R<()> {
+    let tables: &[RouteTable] = &state.tables;
+    let oidc_verifier = &state.oidc_verifier;
+    let surfaces = &state.surfaces;
+    let dim_cache = &state.dim_cache;
+    let req_counter = std::sync::atomic::AtomicU64::new(0);
     // #4140 — one connection per thread. The loop was single-threaded: a 20s
     // ledger page (the census reads 26 of them) blocked /health and every
     // other caller, and the nightly's stack probe read "busy" as DOWN
@@ -6882,9 +7067,6 @@ pub fn serve(port: u16, tables: &[RouteTable]) -> R<()> {
     // (a named state) instead of a queue nobody can see.
     let max_conn: usize = std::env::var("ATHENA_MAKE_MAX_CONN").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
     let active = std::sync::atomic::AtomicUsize::new(0);
-    let dim_cache = &dim_cache;
-    let oidc_verifier = &oidc_verifier;
-    let surfaces = &surfaces;
     let req_counter = &req_counter;
     let active_ref = &active;
     let overload_last: &std::sync::Mutex<Option<std::time::Instant>> = &std::sync::Mutex::new(None);
@@ -9918,5 +10100,88 @@ mod patch_set_multi_5102 {
         // a value containing ';' (the real foldNotes do) survives, quoted
         let semi = text_field_patch_line("foldNote", &["A: x; #123 owns it".into(), "B: y".into()]);
         assert!(semi.contains("A: x; #123 owns it"), "a ';' value is carried whole: {semi}");
+    }
+}
+
+// #5128 — serve_boot answers liveness DURING the warm and refuses real routes
+// until the background generate + warm completes (the #5160 pattern applied to
+// athena-make). The readiness gate is warm_route (pure) + serve_warming_conn
+// (over a real socket); both carry the NEGATIVE PROOF (#3734): a real route
+// MUST be refused (Warming → 503), not served, while the state is still being
+// built — the two states the gate exists to separate.
+#[cfg(test)]
+mod warm_boot_5128 {
+    use super::{serve_warming_conn, warm_route, WarmRoute};
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    fn ask(path: &str) -> (u16, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                serve_warming_conn(&mut s);
+            }
+        });
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _ = c.write_all(format!("GET {} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", path).as_bytes());
+        let mut buf = String::new();
+        let _ = c.read_to_string(&mut buf);
+        let _ = h.join();
+        let code = buf.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        (code, buf)
+    }
+
+    #[test]
+    fn liveness_answers_while_real_routes_are_refused_during_warm() {
+        // the pure decision: only the two liveness probes answer during the warm.
+        assert_eq!(warm_route("/health"), WarmRoute::Live);
+        assert_eq!(warm_route("/livez"), WarmRoute::Live);
+        // NEGATIVE PROOF (#3734): a real route — and /readyz, which is honestly
+        // not ready yet — must NOT be served during the warm. If warm_route ever
+        // returned Live for these, generation would no longer be off the smoke's
+        // path and a half-built door would answer real reads; these go red.
+        assert_eq!(warm_route("/readyz"), WarmRoute::Warming);
+        assert_eq!(warm_route("/v1/domains"), WarmRoute::Warming);
+        assert_eq!(warm_route("/v1/identity/principals/wren"), WarmRoute::Warming);
+
+        // end to end over a real socket, the shape env_up's smoke sees:
+        let (hc, hb) = ask("/health");
+        assert_eq!(hc, 200, "/health is 200 during the warm: {hb}");
+        assert!(hb.contains("\"warming\": true"), "the liveness body says it is still warming: {hb}");
+        // the negative proof on the wire: a real route is an honest 503, not a 200.
+        let (rc, rb) = ask("/v1/domains");
+        assert_eq!(rc, 503, "a real route is refused during the warm, never served stale: {rb}");
+        assert_eq!(ask("/readyz").0, 503, "readyz is 503 until the warm completes");
+    }
+
+    /// #5128 (demo review) — serve_warming_conn forces the per-connection socket
+    /// BLOCKING, because macOS hands an accept()ed socket the listener's non-blocking
+    /// flag (and Phase A runs the listener non-blocking). NEGATIVE PROOF for that one
+    /// line: a non-blocking socket whose request arrives AFTER serve_warming_conn starts
+    /// its read must still answer /health 200. Remove the `set_nonblocking(false)` and
+    /// the read returns WouldBlock on the not-yet-arrived bytes → empty path → 503 →
+    /// this reddens. (warm_boot_5128 above uses a blocking listener, so it cannot catch
+    /// the removal; this test can.)
+    #[test]
+    fn serve_warming_conn_sets_the_socket_blocking_so_health_answers_5128() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            // simulate the macOS inheritance Phase A hits: the accepted socket is
+            // non-blocking. serve_warming_conn must set it blocking or /health 503s.
+            s.set_nonblocking(true).unwrap();
+            serve_warming_conn(&mut s);
+        });
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        // send only AFTER a delay, so a non-blocking read (the bug) has nothing yet.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let _ = c.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        let mut buf = String::new();
+        let _ = c.read_to_string(&mut buf);
+        let _ = srv.join();
+        let code: u16 = buf.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        assert_eq!(code, 200, "a non-blocking accept must still answer /health 200 (set_nonblocking(false)): {buf}");
     }
 }

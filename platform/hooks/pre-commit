@@ -39,6 +39,17 @@ if ! "$REPO/platform/scripts/gate-domain-tag.sh" staged; then
   exit 1
 fi
 
+# #5128 AC1 — a NEW test file named for a card (<card>-*.bats / <card>-*.test.*) is
+# an anti-pattern: a card's behavior is proven by extending the existing domain or
+# test-type suite it touches, not by a per-card file. Diff-scoped to staged additions.
+if ! "$REPO/platform/scripts/gate-no-per-card-suite.sh" staged; then
+  echo "" >&2
+  echo "🧪 pre-commit BLOCKED: a new per-card test file was added (#5128)." >&2
+  echo "   Add your case to the domain/module suite the card touches, or name a genuinely" >&2
+  echo "   new suite by its domain — not its card. Real exception: # per-card-suite: exempt — <why>" >&2
+  exit 1
+fi
+
 # #3598 — retirement gate: a deleted surface (script/gate/hook/source) must not
 # leave orphaned tests that still reference it (the rot class that fed the nightly
 # false-reds — git-queue.sh/show-gate.sh/done-gate.sh deleted, their .bats left
