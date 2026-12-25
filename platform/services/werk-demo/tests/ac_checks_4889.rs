@@ -26,13 +26,19 @@ fn two_ac_different_cases_one_file_pass() {
     assert!(ac_check_problems(v).is_empty(), "{:?}", ac_check_problems(v));
 }
 
-// #5128 AC2 NEGATIVE PROOF — same file AND same case is still one check for two AC,
-// so it is refused. (If uniqueness truncated to the file, the pass-case above would
-// red; if it ignored the case, this would pass — the two must be told apart.)
+// #5128 AC2 — BOTH states the file+case uniqueness rule must separate, in ONE case,
+// so the card's AC2 check can name a single case that proves the negative AND the
+// positive (the demo code review asked the AC's check to exercise more than the pass):
+//   NEGATIVE — same file AND same case is one check for two AC, so it is refused;
+//   POSITIVE — two AC naming DIFFERENT cases in that same file are distinct, no problem.
+// If uniqueness truncated to the file, the positive line would red; if it ignored the
+// case, the negative line would pass — the two must be told apart.
 #[test]
 fn negative_proof_two_ac_same_file_and_case_refused() {
-    let v = "  - [x] a. check: test t/x.bats case_a\n  - [x] b. check: test t/x.bats case_a\n";
-    assert_eq!(ac_check_problems(v), vec!["AC 2 shares its check `test t/x.bats case_a` with AC 1"]);
+    let same = "  - [x] a. check: test t/x.bats case_a\n  - [x] b. check: test t/x.bats case_a\n";
+    assert_eq!(ac_check_problems(same), vec!["AC 2 shares its check `test t/x.bats case_a` with AC 1"]);
+    let different = "  - [x] a. check: test t/x.bats case_a\n  - [x] b. check: test t/x.bats case_b\n";
+    assert!(ac_check_problems(different).is_empty(), "{:?}", ac_check_problems(different));
 }
 
 #[test]
