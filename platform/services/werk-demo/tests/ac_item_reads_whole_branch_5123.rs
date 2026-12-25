@@ -151,3 +151,19 @@ fn negative_proof_ac_item_fails_when_the_named_case_is_absent_5128() {
     assert_eq!(problems.len(), 1);
     assert!(problems[0].contains("no_such_case") && problems[0].contains("not found"), "{:?}", problems);
 }
+
+// #5128 (code review) NEGATIVE PROOF for the whole-token match: a case name that appears
+// only as a SUBSTRING of a LONGER identifier is NOT this AC's case. The raw `contains` this
+// replaced would have passed it green; the word-boundary match (case_in_file) flags it, so
+// the guard can tell the two states apart (#3734).
+#[test]
+fn negative_proof_a_substring_of_a_longer_case_is_not_the_named_case_5128() {
+    let card_view = "- [ ] AC1: stop per-card suites. check: test platform/tests/4419-domain-tag-gate.bats new_per_card_suite_rejected";
+    let read_file = |p: &str| if p == "platform/tests/4419-domain-tag-gate.bats" {
+        // the file defines a DIFFERENT, longer case that merely CONTAINS the named one.
+        Some("# @card: 4419\n@test \"new_per_card_suite_rejected_extra\" { true; }\n".to_string())
+    } else { None };
+    let problems = unrelated_checks(card_view, 5128, read_file);
+    assert_eq!(problems.len(), 1, "{:?}", problems);
+    assert!(problems[0].contains("new_per_card_suite_rejected") && problems[0].contains("not found"), "{:?}", problems);
+}

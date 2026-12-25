@@ -68,10 +68,16 @@ age_header() {
   WT_DOC="$ROOT/platform/services/werk-test/src/lib.rs"
   grep -qF "$PHRASE" "$FRAG" || return 1
   grep -qF "$PHRASE" "$WT_DOC" || return 1
-  # NEGATIVE PROOF (#3734): strip the guidance line from a copy of the fragment and the
-  # check must go RED — it proves the WORDS are present, not merely that the file exists.
-  stripped="$BATS_TEST_TMPDIR/frag-no-guidance.md"
-  grep -vF "$PHRASE" "$FRAG" > "$stripped"
-  run grep -qF "$PHRASE" "$stripped"
+  # NEGATIVE PROOF (#3734): a HAND-WRITTEN fragment variant that carries other TDD
+  # guidance but NOT the extend-existing wording must make the check go RED. The
+  # fixture is authored, not produced by grep -v'ing the phrase out of the real file
+  # — that circular form only proves grep -v removes lines, never that the check can
+  # tell "guidance present" from "guidance absent". This is a realistic absent state.
+  absent="$BATS_TEST_TMPDIR/frag-guidance-absent.md"
+  printf '## TDD Discipline\n\n- Write tests that verify what Jeff sees.\n- Run them red first.\n- Do not skip a test because the change is small.\n' > "$absent"
+  run grep -qF "$PHRASE" "$absent"
   [ "$status" -ne 0 ] || return 1
+  # and by contrast the real fragment DOES carry it — the two states are distinguishable.
+  run grep -qF "$PHRASE" "$FRAG"
+  [ "$status" -eq 0 ] || return 1
 }

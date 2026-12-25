@@ -222,10 +222,17 @@ pub fn intake(checks: &[Check]) -> Result<(), Vec<String>> {
     // whole point: extend an existing suite, one case per AC), while the SAME file+case is a
     // collision. An `after` check shares identity with the inner check it defers, told apart
     // by that inner target, never by the word "after" (mirrors werk-demo's ac_check_problems).
-    let mut seen: Vec<((String, String), String)> = Vec::new();
+    let mut seen: Vec<((String, String, String), String)> = Vec::new();
     for c in checks {
         if matches!(c.kind.as_str(), "none" | "") || c.target.trim().is_empty() { continue; }
-        let key = match inner_check(c) { Some(i) => (i.kind, i.target), None => (c.kind.clone(), c.target.clone()) };
+        // #5128 (code review) — the key includes EXPECT, to agree with werk-demo's
+        // ac_check_problems (which keys on the whole check string): two AC with the same
+        // kind+target but different expectations (e.g. `http /x 200` vs `http /x 404`) are
+        // distinct checks, not a collision — so the two gates no longer disagree at pull.
+        let key = match inner_check(c) {
+            Some(i) => (i.kind, i.target, i.expect),
+            None => (c.kind.clone(), c.target.clone(), c.expect.clone()),
+        };
         if key.1.trim().is_empty() { continue; }
         match seen.iter().find(|(k, _)| *k == key) {
             Some((_, first)) => errs.push(format!("{}: shares its check `{} {}` with {}", c.ac, key.0, key.1, first)),
@@ -355,7 +362,11 @@ fn test_match_clauses(target: &str) -> (String, String) {
         // Unmeasured (never a silent pass).
         Some(c) => {
             let cc = esc(&c);
-            (format!(" |= \"{f}\" |= \"{cc}\""), format!(" | file=~\".*{f}\" or file=\"{f}\" | case=\"{cc}\""))
+            // #5128 (code review) — the case is matched by the `case=` LABEL after `| json`
+            // (JSON-decoded, authoritative). It is NOT used as a raw line prefilter: a case name
+            // holding a quote or backslash is JSON-encoded in the log line, so `|= "<case>"` would
+            // never match its own event. Keep only the file as the cheap line prefilter.
+            (format!(" |= \"{f}\""), format!(" | file=~\".*{f}\" or file=\"{f}\" | case=\"{cc}\""))
         }
         // file-only (or a bare case name): the single token, matched as file OR case, unchanged.
         None => (format!(" |= \"{f}\""), format!(" | file=~\".*{f}\" or file=\"{f}\" or case=\"{f}\"")),

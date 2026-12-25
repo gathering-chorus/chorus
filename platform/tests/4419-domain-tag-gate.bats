@@ -21,6 +21,7 @@ teardown() { rm -rf "$T"; }
 need_crawl() { [ -x "$CRAWL" ] || skip "chorus-crawl not built at $CRAWL"; }
 
 @test "NEGATIVE PROOF — a new untagged file is refused and named" {
+  need_crawl
   mkdir -p "$T/lib"; printf 'export const x = 1;\n' > "$T/lib/orphan.ts"
   git -C "$T" add lib/orphan.ts
   run bash -c "cd '$T' && '$GATE' staged"
@@ -29,6 +30,7 @@ need_crawl() { [ -x "$CRAWL" ] || skip "chorus-crawl not built at $CRAWL"; }
 }
 
 @test "the same file with an @domain header passes" {
+  need_crawl
   mkdir -p "$T/lib"; printf '// @domain: messages\nexport const x = 1;\n' > "$T/lib/tagged.ts"
   git -C "$T" add lib/tagged.ts
   run bash -c "cd '$T' && '$GATE' staged"
@@ -36,6 +38,7 @@ need_crawl() { [ -x "$CRAWL" ] || skip "chorus-crawl not built at $CRAWL"; }
 }
 
 @test "only ADDED code files are checked — docs and edits to old files pass" {
+  need_crawl
   printf '# notes\n' > "$T/README.md"
   git -C "$T" add README.md
   run bash -c "cd '$T' && '$GATE' staged"
@@ -74,6 +77,30 @@ PCS="$REPO/platform/scripts/gate-no-per-card-suite.sh"
   printf '#!/usr/bin/env bats\n@test "y" { true; }\n' > "$T/platform/tests/widget-behavior.bats"
   git -C "$T" rm --cached -q platform/tests/5128-foo.bats
   git -C "$T" add platform/tests/widget-behavior.bats
+  run bash -c "cd '$T' && '$PCS' staged"
+  [ "$status" -eq 0 ] || return 1
+
+  # #5128 (quality gate) — the gate names four file types; prove the .test.ts and
+  # .test.sh arms can each go RED too, not only .bats (an arm with no proof is a
+  # hollow claim, #3734). Each: a card-named file blocked and named.
+  git -C "$T" rm --cached -q platform/tests/widget-behavior.bats
+  printf '// @domain: tests\nit("x", () => {});\n' > "$T/platform/tests/5128-foo.test.ts"
+  git -C "$T" add platform/tests/5128-foo.test.ts
+  run bash -c "cd '$T' && '$PCS' staged"
+  [ "$status" -eq 1 ] || return 1
+  [[ "$output" == *"5128-foo.test.ts"* ]] || return 1
+
+  git -C "$T" rm --cached -q platform/tests/5128-foo.test.ts
+  printf '# @domain: tests\necho x\n' > "$T/platform/tests/5128-foo.test.sh"
+  git -C "$T" add platform/tests/5128-foo.test.sh
+  run bash -c "cd '$T' && '$PCS' staged"
+  [ "$status" -eq 1 ] || return 1
+  [[ "$output" == *"5128-foo.test.sh"* ]] || return 1
+
+  # POSITIVE for the suffix convention: a domain-named .test.ts (no card prefix) passes.
+  git -C "$T" rm --cached -q platform/tests/5128-foo.test.sh
+  printf '// @domain: tests\nit("x", () => {});\n' > "$T/platform/tests/widget.test.ts"
+  git -C "$T" add platform/tests/widget.test.ts
   run bash -c "cd '$T' && '$PCS' staged"
   [ "$status" -eq 0 ] || return 1
 }

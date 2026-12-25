@@ -21,39 +21,53 @@ set -u
 REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$REPO" || exit 0
 
-if [ "${1:-}" = "staged" ]; then
-  files=$(git diff --cached --name-only --diff-filter=A)
+mode="${1:-}"
+if [ "$mode" = "staged" ]; then
+  # #5128 (code review) — ACR, not A alone: a per-card name introduced by a RENAME
+  # of an existing file is an addition of that name and must be caught too.
+  files=$(git diff --cached --name-only --diff-filter=ACR)
 else
   files=$(printf '%s\n' "$@")
 fi
 
-# A per-card test file: basename begins with a card-number prefix (<digits>-) AND
-# is a test file (.bats, or *.test.{sh,ts,rs}).
-offenders=""
+# read a candidate's bytes: in `staged` mode the STAGED blob (what the commit will
+# carry — an unstaged edit must not grant an exemption), otherwise the working tree.
+read_content() {
+  if [ "$mode" = "staged" ]; then
+    git show ":$1" 2>/dev/null
+  elif [ -f "$1" ]; then
+    cat -- "$1" 2>/dev/null
+  fi
+}
+
+# A per-card test file: basename begins with a CARD-NUMBER prefix (>=3 digits then
+# '-') AND is a test file (.bats, or *.test.{sh,ts}). A 1-2 digit ordinal or date
+# prefix (01-setup, 12-foo) is not a card. Rust integration tests use the suffix
+# form `<name>_<card>.rs`, which IS the repo's domain-suite convention — not a
+# per-card prefix — so it is deliberately not matched here.
+offenders=()
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   base=$(basename -- "$f")
   case "$base" in
-    [0-9]*-*.bats|[0-9]*-*.test.sh|[0-9]*-*.test.ts|[0-9]*-*.test.rs) ;;
+    [0-9]*-*.bats|[0-9]*-*.test.sh|[0-9]*-*.test.ts) ;;
     *) continue ;;
   esac
-  # require the digits are followed by '-' (a card prefix, not a file that merely
-  # starts with a number for another reason)
-  printf '%s' "$base" | grep -Eq '^[0-9]+-' || continue
-  # in-file exemption escape hatch
-  if [ -f "$f" ] && grep -q 'per-card-suite: exempt' "$f" 2>/dev/null; then
+  printf '%s' "$base" | grep -Eq '^[0-9]{3,}-' || continue
+  # in-file exemption escape hatch — must declare a REASON after the marker, not the
+  # bare word (an unexplained `exempt` is not an exemption).
+  if read_content "$f" | grep -Eq 'per-card-suite: exempt[^[:alnum:]]+[^[:space:]]'; then
     continue
   fi
-  offenders="$offenders $f"
+  offenders+=("$f")
 done <<EOF
 $files
 EOF
 
-offenders=$(printf '%s\n' $offenders | sed '/^$/d')
-[ -z "$offenders" ] && exit 0
+[ "${#offenders[@]}" -eq 0 ] && exit 0
 
 echo "per-card-suite: a NEW test file is named for a card — extend an existing domain or test-type suite instead (#5128):" >&2
-printf '  %s\n' $offenders >&2
+for o in "${offenders[@]}"; do printf '  %s\n' "$o" >&2; done
 echo "  Add your case to the domain/module suite the card touches; name a genuinely new suite by its domain, not its card." >&2
 echo "  (A real exception declares in-file:  # per-card-suite: exempt — <reason>)" >&2
 exit 1

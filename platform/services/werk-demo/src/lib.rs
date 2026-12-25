@@ -156,6 +156,26 @@ pub fn ac_check_problems(card_view: &str) -> Vec<String> {
 /// header, so the case, not the header, is what ties it to the AC), while a bare-file check keeps
 /// #4889's header rule. Findings are keyed `<file>:1 — item 1`, /gate-code's item. Pure: `read_file`
 /// reads the file's contents (the WHOLE file, so a case anywhere in it is found).
+/// #5128 (code review) — a named case is "in the file" only when it appears as a WHOLE
+/// token (bounded by a non-identifier char on each side), never as a substring of a larger
+/// identifier, a fragment of another case's name, or a word inside a comment. A raw
+/// `contains` let any of those count as proof — a hollow match (#3734). Pure.
+/// (Known limit: a framework whose recorded case name is assembled and never appears
+/// verbatim in the source — e.g. jest describe+it joined — is not matched by source text.)
+fn case_in_file(content: &str, case: &str) -> bool {
+    if case.is_empty() { return false; }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(off) = content[from..].find(case) {
+        let i = from + off;
+        let before_word = content[..i].chars().next_back().is_some_and(is_word);
+        let after_word = content[i + case.len()..].chars().next().is_some_and(is_word);
+        if !before_word && !after_word { return true; }
+        from = i + 1;
+    }
+    false
+}
+
 pub fn unrelated_checks(card_view: &str, card: u64, read_file: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let tag = format!("#{card}");
     let names_card = |h: &str| h.match_indices(&tag).any(|(i, _)| !h[i + tag.len()..].starts_with(|c: char| c.is_ascii_digit()));
@@ -171,7 +191,7 @@ pub fn unrelated_checks(card_view: &str, card: u64, read_file: impl Fn(&str) -> 
                 // #5128 AC2 — a named case ties the check to THIS AC by EXISTING in the suite; flag
                 // only when the case is absent (the header is not consulted — a shared suite won't
                 // name #<card>).
-                Some(c) if !content.contains(c.as_str()) =>
+                Some(c) if !case_in_file(&content, c.as_str()) =>
                     Some(format!("{file}:1 — item 1 — AC {n}'s check names case `{c}`, not found in {file}")),
                 Some(_) => None,
                 // #4889 — a bare-file check still must name this card in the file.
