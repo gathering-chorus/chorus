@@ -257,6 +257,36 @@ print("    total: %d finding(s)" % n)
   fi
 }
 
+# #5161 — npm-audit leg. trivy's SCA DB does not flag the npm advisory CVEs that
+# GitHub Dependabot and `npm audit` report, so the trivy SCA leg passed even on
+# the vulnerable tree (b3d0616c): it could not distinguish fixed from unfixed.
+# This leg runs `npm audit` per non-fixture lockfile and FAILS if any reports a
+# CRITICAL or HIGH advisory — the exact shape AC1 and the GitHub count measure.
+# FAIL-OPEN when npm is missing or a report is unparseable (dev-setup / offline),
+# the same convention as the semgrep and trivy legs.
+run_npm_audit() {
+  command -v npm >/dev/null 2>&1 || { echo "NPM-AUDIT: npm not installed — SKIPPED"; return 0; }
+  local base="${1:-$ROOT}" bad=0 lf dir j crit high
+  echo "NPM-AUDIT: npm audit (CRITICAL+HIGH) per non-fixture lockfile — tree $base"
+  while IFS= read -r lf; do
+    case "$lf" in *platform/security/sca-fixtures/*) continue;; esac
+    dir="$base/$(dirname "$lf")"
+    [ -f "$dir/package-lock.json" ] || continue
+    j=$( cd "$dir" && npm audit --json 2>/dev/null )
+    read -r crit high <<<"$(printf '%s' "$j" | python3 -c 'import sys,json
+try:
+ v=json.load(sys.stdin).get("metadata",{}).get("vulnerabilities",{}); print(v.get("critical",0), v.get("high",0))
+except Exception: print(-1,-1)')"
+    if [ "${crit:-0}" = "-1" ]; then echo "  $(dirname "$lf"): UNMEASURED (no parseable npm audit report)"; continue; fi
+    if [ "${crit:-0}" -gt 0 ] || [ "${high:-0}" -gt 0 ]; then
+      bad=1; echo "  $(dirname "$lf"): $crit critical, $high high"
+    fi
+  done < <(git -C "$base" ls-files '*package-lock.json')
+  [ "$bad" -eq 0 ] && { echo "  NPM-AUDIT clean (0 critical/high across non-fixture lockfiles)"; return 0; }
+  echo "  reproduce: for d in \$(git ls-files '*package-lock.json' | grep -v sca-fixtures); do (cd \"\$(dirname \"\$d\")\" && npm audit --audit-level=high); done"
+  return 1
+}
+
 # #4004 — emit the harness's parseable shape: without it the nightly
 # synthesized "0 pass, 0 fail" from an unparseable run and scored a suite that
 # found real things as if it produced nothing.
@@ -265,12 +295,13 @@ print("    total: %d finding(s)" % n)
 # unmeasured (remap_unmeasured), and exit 2 so no lane reads it as green.
 rc=0; um=0
 verdict() {
+  local passed="${2:-2}"
   if [ "$rc" -ne 0 ]; then
     echo "$1: findings — see above"; echo "=== Results: 0 passed, 1 failed ==="; exit 1
   elif [ "$um" -ne 0 ]; then
     echo "$1: UNMEASURED — a leg did not finish (reason above)"; echo "=== Results: 0 passed, 0 failed ==="; exit 2
   fi
-  echo "$1: clean"; echo "=== Results: 2 passed, 0 failed ==="; exit 0
+  echo "$1: clean"; echo "=== Results: $passed passed, 0 failed ==="; exit 0
 }
 
 case "$MODE" in
@@ -281,16 +312,20 @@ case "$MODE" in
   sca-selftest)      run_sca "${2:?sca-selftest needs a DIR}" scoped; exit $? ;;
   sca-selftest-deep) run_sca "${2:?sca-selftest-deep needs a DIR}" deep; exit $? ;;
   sca)  run_sca;  exit $? ;;
+  npm-audit)          run_npm_audit "${2:-$ROOT}"; exit $? ;;
+  npm-audit-selftest) run_npm_audit "${2:?npm-audit-selftest needs a DIR}"; exit $? ;;
   deep)
     run_sast || rc=1
     run_sca "$ROOT" deep; s=$?; [ $s -eq 2 ] && um=1; [ $s -eq 1 ] && rc=1
+    run_npm_audit || rc=1
     echo "-----------------------------------------"
-    verdict "SECURITY SCAN (deep)" ;;
+    verdict "SECURITY SCAN (deep)" 3 ;;
   sast) run_sast; exit $? ;;
   full)
     run_sast || rc=1
     run_sca; s=$?; [ $s -eq 2 ] && um=1; [ $s -eq 1 ] && rc=1
+    run_npm_audit || rc=1
     echo "-----------------------------------------"
-    verdict "SECURITY SCAN" ;;
+    verdict "SECURITY SCAN" 3 ;;
   *) echo "usage: security-scan.sh [full|deep|sast|sca|selftest DIR|sca-selftest DIR|sca-selftest-deep DIR]" >&2; exit 2 ;;
 esac
