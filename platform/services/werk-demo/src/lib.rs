@@ -113,7 +113,11 @@ fn ac_targets(card_view: &str) -> Vec<(usize, Option<String>)> {
             let target = t.rfind("check: ").map(|k| {
                 let mut w = t[k + 7..].split_whitespace();
                 let kind = match w.next().unwrap_or("") { "after" => w.next().unwrap_or(""), k => k };
-                format!("{kind} {}", w.next().unwrap_or("")).trim().to_string()
+                // #5128 AC2 — keep the WHOLE target (file AND case), never truncate to the
+                // file: the check unit is file+case, so two AC naming different cases in one
+                // shared suite file are distinct checks, not a collision.
+                let rest = w.collect::<Vec<_>>().join(" ");
+                format!("{kind} {rest}").trim().to_string()
             }).filter(|x| x.contains(' '));
             (i + 1, target)
         }).collect()
@@ -144,20 +148,37 @@ pub fn ac_check_problems(card_view: &str) -> Vec<String> {
     problems
 }
 
-/// #4889 AC8 — an AC whose `test` check is an unrelated test, one finding each: the file
-/// is missing, or its header (`head_of`, the file's first lines) never names `#<card>`. A
-/// test that proves an AC says which card it proves, so a check borrowed from elsewhere
-/// is flagged until its header names this card. Findings are keyed `<file>:1 — item 1`,
-/// /gate-code's item. Pure: `head_of` reads the file.
-pub fn unrelated_checks(card_view: &str, card: u64, head_of: impl Fn(&str) -> Option<String>) -> Vec<String> {
+/// #4889 AC8 / #5128 AC2 — an AC whose `test` check is an unrelated test, one finding each: the
+/// file is missing; or — when the check names a CASE (`check: test <file> <case>`) — that case is
+/// not defined in the file; or — when it names only a file — the file never names `#<card>`. A
+/// test that proves an AC must be THIS card's: a check naming a case proves it by that case
+/// EXISTING in the suite (#5128 — a shared domain/test-type suite won't carry `#<card>` in its
+/// header, so the case, not the header, is what ties it to the AC), while a bare-file check keeps
+/// #4889's header rule. Findings are keyed `<file>:1 — item 1`, /gate-code's item. Pure: `read_file`
+/// reads the file's contents (the WHOLE file, so a case anywhere in it is found).
+pub fn unrelated_checks(card_view: &str, card: u64, read_file: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let tag = format!("#{card}");
     let names_card = |h: &str| h.match_indices(&tag).any(|(i, _)| !h[i + tag.len()..].starts_with(|c: char| c.is_ascii_digit()));
     ac_targets(card_view).into_iter().filter_map(|(n, t)| {
-        let path = t?.strip_prefix("test ")?.to_string();
-        match head_of(&path) {
-            None => Some(format!("{path}:1 — item 1 — AC {n}'s check does not exist")),
-            Some(h) if !names_card(&h) => Some(format!("{path}:1 — item 1 — AC {n}'s check never names {tag}: an unrelated test")),
-            Some(_) => None,
+        // target is "test <file> <case?>": the first token is the file, the rest (if any) the case.
+        let rest = t?.strip_prefix("test ")?.to_string();
+        let mut it = rest.splitn(2, ' ');
+        let file = it.next().unwrap_or("").trim().to_string();
+        let case = it.next().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+        match read_file(&file) {
+            None => Some(format!("{file}:1 — item 1 — AC {n}'s check does not exist")),
+            Some(content) => match &case {
+                // #5128 AC2 — a named case ties the check to THIS AC by EXISTING in the suite; flag
+                // only when the case is absent (the header is not consulted — a shared suite won't
+                // name #<card>).
+                Some(c) if !content.contains(c.as_str()) =>
+                    Some(format!("{file}:1 — item 1 — AC {n}'s check names case `{c}`, not found in {file}")),
+                Some(_) => None,
+                // #4889 — a bare-file check still must name this card in the file.
+                None if !names_card(&content) =>
+                    Some(format!("{file}:1 — item 1 — AC {n}'s check never names {tag}: an unrelated test")),
+                None => None,
+            },
         }
     }).collect()
 }
@@ -2418,10 +2439,11 @@ fn run_one_gate(home: &Path, role: &str, card: u64, gate: &str, round: &str) {
             let src = if skill == "security-review" { Source::SecurityReview } else { Source::CodeReview };
             all.push((r, findings_with_source(src, &f)));
         }
-        // #4889 AC8 — an AC whose check is an unrelated test fails the code review
-        let head_of = |p: &str| fs::read_to_string(Path::new(&werk).join(p)).ok()
-            .map(|s| s.lines().take(15).collect::<Vec<_>>().join("\n"));
-        let unrelated = unrelated_checks(&card_view, card, head_of);
+        // #4889 AC8 / #5128 AC2 — an AC whose check is an unrelated test fails the code review:
+        // the file is missing, or a named case is not in the file, or a bare-file check's file
+        // never names this card. Reads the WHOLE file so a case anywhere in the suite is found.
+        let read_file = |p: &str| fs::read_to_string(Path::new(&werk).join(p)).ok();
+        let unrelated = unrelated_checks(&card_view, card, read_file);
         all.push(if unrelated.is_empty() { ("pass".to_string(), Vec::new()) }
                  else { ("fail".to_string(), unrelated.iter().map(|u| Finding { source: Source::AcChecks, kind: Kind::Fail, body: u.clone() }).collect()) });
         (result, findings) = combine_verdicts(&all, &[]);

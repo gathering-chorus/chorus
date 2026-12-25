@@ -12,7 +12,13 @@ use std::process::Command;
 use werk_demo::{branch_diff_range, gate_ranges, incremental_base, skill_review_range, unrelated_checks};
 
 fn tmp(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("wd5123-{}-{}", tag, std::process::id()));
+    // #5128 — a per-call counter so two tests that share a tag (e.g. both via
+    // repo_with_proof_in_round_1's "r11") never collide on one path and race in
+    // git-init under cargo's default parallel run.
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!("wd5123-{}-{}-{}", tag, std::process::id(), n));
     let _ = fs::remove_dir_all(&p);
     fs::create_dir_all(&p).unwrap();
     p
@@ -118,4 +124,30 @@ fn ac_item_fails_when_no_proof_anywhere_5123() {
     let problems = unrelated_checks(card_view, 5123, head_of);
     assert_eq!(problems.len(), 1);
     assert!(problems[0].contains("does not exist"));
+}
+
+// #5128 AC2 — a check that names a CASE in a SHARED suite passes when the case is defined in the
+// file, EVEN THOUGH the file's header never names this card (a domain suite carries other cards'
+// cases). The case, not the header, ties the check to the AC.
+#[test]
+fn ac_item_passes_when_the_named_case_is_in_a_shared_suite_5128() {
+    let card_view = "- [ ] AC1: stop per-card suites. check: test platform/tests/4419-domain-tag-gate.bats new_per_card_suite_rejected";
+    let read_file = |p: &str| if p == "platform/tests/4419-domain-tag-gate.bats" {
+        // a shared suite: names #4419, not #5128 — but it DEFINES this card's case
+        Some("# @card: 4419\n@test \"new_per_card_suite_rejected\" { true; }\n".to_string())
+    } else { None };
+    assert!(unrelated_checks(card_view, 5128, read_file).is_empty());
+}
+
+// #5128 AC2 NEGATIVE PROOF — a check that names a case NOT in the file is flagged, naming the case.
+// (If uniqueness/matching truncated to the file, this would pass vacuously — the whole #5128 bug.)
+#[test]
+fn negative_proof_ac_item_fails_when_the_named_case_is_absent_5128() {
+    let card_view = "- [ ] AC1: stop per-card suites. check: test platform/tests/4419-domain-tag-gate.bats no_such_case";
+    let read_file = |p: &str| if p == "platform/tests/4419-domain-tag-gate.bats" {
+        Some("# @card: 4419\n@test \"a_different_case\" { true; }\n".to_string())
+    } else { None };
+    let problems = unrelated_checks(card_view, 5128, read_file);
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains("no_such_case") && problems[0].contains("not found"), "{:?}", problems);
 }

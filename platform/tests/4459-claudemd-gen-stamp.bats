@@ -57,3 +57,21 @@ age_header() {
   gen "$old"
   [ "$(cat "$OUT")" != "$before" ]
 }
+
+# #5128 AC3 — the team CLAUDE.md fragment (tdd-discipline) and the werk-test docs
+# both direct roles to extend an existing suite instead of creating a per-card test
+# file. The team CLAUDE.md is generated from the fragment by claudemd-gen (this
+# suite's subject), so the fragment is where the rendered guidance comes from.
+@test "fragment_and_werk_test_docs_say_extend_existing" {
+  PHRASE="extend an existing domain or test-type suite instead of creating a per-card test file"
+  FRAG="$ROOT/designing/claudemd/shared/tdd-discipline.md"
+  WT_DOC="$ROOT/platform/services/werk-test/src/lib.rs"
+  grep -qF "$PHRASE" "$FRAG" || return 1
+  grep -qF "$PHRASE" "$WT_DOC" || return 1
+  # NEGATIVE PROOF (#3734): strip the guidance line from a copy of the fragment and the
+  # check must go RED — it proves the WORDS are present, not merely that the file exists.
+  stripped="$BATS_TEST_TMPDIR/frag-no-guidance.md"
+  grep -vF "$PHRASE" "$FRAG" > "$stripped"
+  run grep -qF "$PHRASE" "$stripped"
+  [ "$status" -ne 0 ] || return 1
+}

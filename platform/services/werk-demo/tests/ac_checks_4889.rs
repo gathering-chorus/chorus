@@ -17,6 +17,24 @@ fn negative_proof_two_ac_on_one_check_file_are_refused() {
     assert_eq!(ac_check_problems(v), vec!["AC 2 shares its check `test t/x.bats` with AC 1"]);
 }
 
+// #5128 AC2 — the check unit is file + CASE, not the file alone. Two AC may name
+// DIFFERENT cases in one shared suite file (the whole point: extend an existing
+// domain/test-type suite, one case per AC) and that is NOT a shared-check problem.
+#[test]
+fn two_ac_different_cases_one_file_pass() {
+    let v = "  - [x] a. check: test t/x.bats case_a\n  - [x] b. check: test t/x.bats case_b\n";
+    assert!(ac_check_problems(v).is_empty(), "{:?}", ac_check_problems(v));
+}
+
+// #5128 AC2 NEGATIVE PROOF — same file AND same case is still one check for two AC,
+// so it is refused. (If uniqueness truncated to the file, the pass-case above would
+// red; if it ignored the case, this would pass — the two must be told apart.)
+#[test]
+fn negative_proof_two_ac_same_file_and_case_refused() {
+    let v = "  - [x] a. check: test t/x.bats case_a\n  - [x] b. check: test t/x.bats case_a\n";
+    assert_eq!(ac_check_problems(v), vec!["AC 2 shares its check `test t/x.bats case_a` with AC 1"]);
+}
+
 #[test]
 fn negative_proof_an_ac_with_no_check_is_refused() {
     let v = "  - [x] a. check: test t/a.bats\n  - [ ] b, after land, by hand\n";

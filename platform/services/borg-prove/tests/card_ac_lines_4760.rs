@@ -75,6 +75,39 @@ fn a_failing_ac_check_holds_the_verdict() {
     assert_ne!(verdict(&[(cs[0].clone(), o)]), "Proven");
 }
 
+// #5128 AC2 — the check UNIT is file+case, so two AC naming DIFFERENT cases in one shared
+// suite file both pass intake (extend an existing suite, one case per AC).
+#[test]
+fn two_ac_naming_different_cases_in_one_file_pass_intake() {
+    let cs = checks_from_card(5128, "## AC\n- [ ] a  check: test t/x.bats case_a\n- [ ] b  check: test t/x.bats case_b\n");
+    assert_eq!(cs.len(), 2);
+    assert_eq!(cs[0].target, "t/x.bats case_a");
+    assert_eq!(cs[1].target, "t/x.bats case_b");
+    assert!(intake(&cs).is_ok(), "{:?}", intake(&cs));
+}
+
+// #5128 AC2 NEGATIVE PROOF — same file AND case is one check for two AC: refused at intake,
+// naming the AC it collides with. (If uniqueness truncated to the file, the pass-case above
+// would red; if it ignored the case, this would pass — the two must be told apart.)
+#[test]
+fn negative_proof_two_ac_same_file_and_case_refused_at_intake() {
+    let cs = checks_from_card(5128, "## AC\n- [ ] a  check: test t/x.bats case_a\n- [ ] b  check: test t/x.bats case_a\n");
+    let errs = intake(&cs).unwrap_err();
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].contains("ac-5128-2") && errs[0].contains("test t/x.bats case_a") && errs[0].contains("ac-5128-1"), "{errs:?}");
+}
+
+// #5128 AC2 — an `after` check shares identity with the inner check it defers (told apart by
+// the inner target, never by the word "after"): deferring the same file+case another AC proves
+// now is still a collision; a different case is not.
+#[test]
+fn an_after_check_shares_its_inner_checks_identity_at_intake() {
+    let same = checks_from_card(5128, "## AC\n- [x] a  check: test t/x.bats case_a\n- [ ] b  check: after test t/x.bats case_a\n");
+    assert!(intake(&same).is_err(), "after-defer of the same file+case must collide");
+    let diff = checks_from_card(5128, "## AC\n- [x] a  check: test t/x.bats case_a\n- [ ] b  check: after test t/x.bats case_b\n");
+    assert!(intake(&diff).is_ok(), "{:?}", intake(&diff));
+}
+
 // a red AC's child card carries the parent's check on its one AC line, so the
 // child passes intake at pull and proves the same thing (src/lib child_desc)
 #[test]
