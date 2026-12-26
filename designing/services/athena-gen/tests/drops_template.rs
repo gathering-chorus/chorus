@@ -24,14 +24,31 @@ mod store {
         path: String,
     }
     impl Embedded {
+        /// A read-WRITE open: creates the store directory and, like oxigraph's create_if_missing,
+        /// writes a `CURRENT` marker when the directory has none — so opening a damaged store (its
+        /// CURRENT gone) read-write would silently re-make an empty store. The loader must NOT probe
+        /// with this; it is used only to build the side copy the drops load into. The `unreadable`
+        /// marker still makes even this open fail (#5166 run-4).
         pub fn open(path: &str) -> Result<Embedded, String> {
-            // a store holding a marker file named `unreadable` will not open — the stub's stand-in
-            // for a corrupt or locked store, so the loader's "an unreadable store is never treated as
-            // empty" path can be exercised (#5166 run-4 review: open/quads must be able to fail).
             if Path::new(path).join("unreadable").exists() {
                 return Err(format!("open {path}: the store is unreadable"));
             }
             fs::create_dir_all(path).map_err(|e| format!("open {path}: {e}"))?;
+            let current = Path::new(path).join("CURRENT");
+            if !current.exists() { fs::write(&current, "1").map_err(|e| format!("open {path}: {e}"))?; }
+            Ok(Embedded { path: path.to_string() })
+        }
+        /// A read-ONLY open: opens an existing store, creating and repairing NOTHING. It errors when
+        /// the directory is not an openable store — no `CURRENT` (damaged), or the `unreadable`
+        /// marker. The loader's `store_state` probe uses this, so a damaged store reads Unreadable,
+        /// never Empty, and the probe never rewrites it (#5166 run-5, proven against oxigraph 0.5.11).
+        pub fn open_read_only(path: &str) -> Result<Embedded, String> {
+            if Path::new(path).join("unreadable").exists() {
+                return Err(format!("open {path} (read-only): the store is unreadable"));
+            }
+            if !Path::new(path).join("CURRENT").exists() {
+                return Err(format!("open {path} (read-only): no store here, nothing created"));
+            }
             Ok(Embedded { path: path.to_string() })
         }
         pub fn load_trig(&self, bytes: &[u8]) -> Result<(), String> {
@@ -75,6 +92,14 @@ fn tmp(tag: &str) -> PathBuf {
 
 fn store_with_old(path: &str) {
     store::Embedded::open(path).unwrap().load_trig(OLD.as_bytes()).unwrap();
+}
+
+/// The file names in a store directory, sorted — to prove a read-only probe writes nothing into it.
+fn dir_files(dir: &str) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    v.sort();
+    v
 }
 
 /// NEGATIVE PROOF (a): a swap that leaves the live store missing and then a put-back that fails must
@@ -226,6 +251,38 @@ fn an_unreadable_prev_over_an_empty_live_stops_and_keeps_the_copy() {
     assert!(out.iter().any(|(l, m)| *l == "error" && m.contains("cannot be read")), "{out:?}");
     assert!(Path::new(&prev).join("unreadable").exists(), ".prev was consumed or altered: {out:?}");
     assert!(d.join("1-data.trig").exists(), "a drop loaded behind a stopped API: {out:?}");
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// NEGATIVE PROOF (#5166 run-5, Wren ruling 09:19, proven against oxigraph 0.5.11): the loader probes
+/// a store's state READ-ONLY, so the probe creates and repairs NOTHING. A damaged store — present,
+/// its data files on disk, but its CURRENT gone — must read Unreadable and STOP on repeated starts,
+/// and the probe must never write a fresh store into it. A read-WRITE probe (the bug) would re-create
+/// CURRENT on the first start, let the engine delete the old data, and serve an empty store on the
+/// second — the measured data loss. The guard must hold on the SECOND start too.
+#[test]
+fn a_damaged_store_whose_current_is_gone_stays_unreadable_and_is_never_rewritten() {
+    let t = tmp("current-gone");
+    let s = t.join("store").to_string_lossy().into_owned();
+    let prev = format!("{s}.prev");
+    store_with_old(&prev);                                     // .prev holds the real data
+    store_with_old(&s);                                        // live is a valid store with data...
+    fs::remove_file(Path::new(&s).join("CURRENT")).unwrap();   // ...then its CURRENT is lost (damaged)
+    let before = dir_files(&s);                                // the store's files before any probe
+    let d = t.join("data-drops");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("1-data.trig"), NEW).unwrap();
+    for start in 1..=2 {
+        let out = load_at_start("embedded", &s, &d);
+        assert!(must_stop(&out), "start {start}: a damaged store must stop, not be rewritten: {out:?}");
+        assert!(out.iter().any(|(l, m)| *l == "error" && m.contains("cannot be read")), "start {start}: {out:?}");
+        // the probe created nothing: CURRENT is not written back and the store's files are unchanged —
+        // a read-write probe would have re-created CURRENT here (the data-loss path)
+        assert!(!Path::new(&s).join("CURRENT").exists(), "start {start}: the probe re-created CURRENT (a read-write open)");
+        assert_eq!(dir_files(&s), before, "start {start}: the probe changed the damaged store's files");
+        assert!(Path::new(&prev).exists(), "start {start}: .prev was deleted");
+        assert!(d.join("1-data.trig").exists(), "start {start}: a drop loaded behind a stopped API");
+    }
     let _ = fs::remove_dir_all(&t);
 }
 

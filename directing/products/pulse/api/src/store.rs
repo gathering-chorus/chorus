@@ -560,6 +560,14 @@ impl Embedded {
     pub fn open(path: &str) -> Result<Self, String> {
         Ok(Embedded { store: oxigraph::store::Store::open(path).map_err(|e| format!("store {path}: {e}"))? })
     }
+    /// #5166 — open a store for READING ONLY, creating and repairing NOTHING. The loader's
+    /// `store_state` probe uses this: a read-write `Store::open` on a damaged store (one whose
+    /// CURRENT is gone) would write a fresh CURRENT/MANIFEST, after which RocksDB deletes the old
+    /// .sst data — the probe itself destroying the diary. `open_read_only` errors instead (never
+    /// creates), so a damaged store reads Unreadable across restarts and nothing is touched.
+    pub fn open_read_only(path: &str) -> Result<Self, String> {
+        Ok(Embedded { store: oxigraph::store::Store::open_read_only(path).map_err(|e| format!("store {path} (read-only): {e}"))? })
+    }
     #[cfg(test)]
     pub fn memory() -> Self {
         Self::scratch().expect("in-memory store")

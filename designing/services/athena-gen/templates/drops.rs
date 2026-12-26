@@ -134,7 +134,11 @@ fn store_state(path: &Path) -> StoreState {
         Ok(mut it) => if it.next().is_none() { return StoreState::Empty; },
         Err(_) => return StoreState::Unreadable,
     }
-    match crate::store::Embedded::open(&path.to_string_lossy()).and_then(|e| e.quads()) {
+    // probe READ-ONLY: a read-write open would create a fresh store inside a damaged directory
+    // (writing CURRENT/MANIFEST and letting the engine delete the old data files), so the probe
+    // itself would destroy the diary and then report it Empty. `open_read_only` creates nothing —
+    // a store that cannot be opened for reading is Unreadable, never silently Empty (#5166 run-5).
+    match crate::store::Embedded::open_read_only(&path.to_string_lossy()).and_then(|e| e.quads()) {
         Ok(q) if q.is_empty() => StoreState::Empty,
         Ok(_) => StoreState::HasData,
         Err(_) => StoreState::Unreadable,
