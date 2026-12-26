@@ -49,7 +49,7 @@ mod store {
 // `#[cfg(test)] mod tests` run here too, against the stub above (extra coverage of the shared logic).
 #[path = "../templates/drops.rs"]
 mod drops;
-use drops::{load_at_start, must_stop};
+use drops::{load_at_start, must_stop, restore_if_interrupted};
 
 const OLD: &str = "<urn:g> { <urn:x:old> <urn:x:p> \"kept\" . }\n";
 const NEW: &str = "<urn:g> { <urn:x:new> <urn:x:p> \"dropped\" . }\n";
@@ -95,7 +95,8 @@ fn a_failed_put_back_stops_the_api_and_keeps_the_previous_store() {
 
 /// NEGATIVE PROOF (b): a data drop that arrives while the live store is empty but `.prev` holds data
 /// (a CLI build or an interrupted swap left it so) must NEVER delete `.prev` — the only real copy.
-/// The old code deleted `.prev` at the top of the swap and lost the diary; the guard stops instead.
+/// The old code deleted `.prev` at the top of the swap and lost the diary; the guard puts `.prev`
+/// back over the empty live (no permanent crash, no lost copy) and leaves the drop for the next start.
 #[test]
 fn a_drop_never_deletes_prev_while_the_live_store_is_empty() {
     let t = tmp("emptylive");
@@ -107,10 +108,54 @@ fn a_drop_never_deletes_prev_while_the_live_store_is_empty() {
     fs::create_dir_all(&d).unwrap();
     fs::write(d.join("1-data.trig"), NEW).unwrap();
     let out = load_at_start("embedded", &s, &d);
-    assert!(must_stop(&out), "a drop onto an empty live over a real .prev did not stop: {out:?}");
-    assert!(Path::new(&prev).exists(), "the previous store (the only real copy) was deleted");
-    assert!(store::Embedded::open(&prev).unwrap().quads().unwrap().iter().any(|q| q.contains("kept")), "the previous store lost its rows");
-    // the drop was neither applied nor consumed: it waits for the next start, after .prev is restored
+    assert!(!must_stop(&out), "the API must come up on the restored store, not crash: {out:?}");
+    assert!(out.iter().any(|(l, m)| *l == "warn" && m.contains("put back")), "{out:?}");
+    // the real data is preserved — restored into the live store, never deleted. Removing the guard
+    // would `remove_dir_all(.prev)` and swap the drop-only side copy in, losing "kept" entirely.
+    assert!(store::Embedded::open(&s).unwrap().quads().unwrap().iter().any(|q| q.contains("kept")), "the previous store's rows were lost instead of restored");
+    // the drop was neither applied nor consumed: it waits for the next start, onto the restored store
     assert!(d.join("1-data.trig").exists(), "the drop was consumed though nothing loaded");
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// NEGATIVE PROOF (c, #5166 run-2 review): an empty live with NO data in `.prev` (an empty `.prev`
+/// a prior swap left behind) is not data to protect — the guard must NOT fire, the drop loads
+/// normally and the API is never stopped. Guards the crash-loop the run-2 review flagged: a guard
+/// keyed only on `.prev` existing would `exit(2)` forever on this benign, reachable state, because
+/// `.prev` exists after every successful swap.
+#[test]
+fn an_empty_live_with_no_data_in_prev_loads_normally_and_never_stops() {
+    let t = tmp("bothempty");
+    let s = t.join("store").to_string_lossy().into_owned();
+    let prev = format!("{s}.prev");
+    store::Embedded::open(&s).unwrap();    // live exists, empty
+    store::Embedded::open(&prev).unwrap(); // .prev exists but empty — no data to protect
+    let d = t.join("data-drops");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("1-data.trig"), NEW).unwrap();
+    let out = load_at_start("embedded", &s, &d);
+    assert!(!must_stop(&out), "a benign empty-over-empty state must not stop the API: {out:?}");
+    assert!(store::Embedded::open(&s).unwrap().quads().unwrap().iter().any(|q| q.contains("dropped")), "the drop did not load onto the empty store: {out:?}");
+    assert!(d.join("loaded/1-data.trig").exists(), "the drop was not consumed");
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// #5166 AC1 sub-claim — the load/dump CLI path runs the SAME put-back before it opens the store
+/// (main.rs calls `restore_if_interrupted`). Run-2 review: `drops_template` never invoked it, so the
+/// CLI safety fix was unverified. Without it a `load`/`dump` after an interrupted swap opens an empty
+/// store ahead of the recovery, and a later data drop then deletes `.prev` — the #5165 bug.
+#[test]
+fn the_cli_path_puts_the_previous_store_back_before_opening_it() {
+    let t = tmp("cli");
+    let s = t.join("store").to_string_lossy().into_owned();
+    let prev = format!("{s}.prev");
+    store_with_old(&prev);                     // only .prev survived an interrupted swap
+    assert!(!Path::new(&s).exists(), "precondition: the live store is missing");
+    let out = restore_if_interrupted("embedded", &s);
+    assert!(!must_stop(&out), "the recovery must not stop a put-back that can work: {out:?}");
+    assert!(out.iter().any(|(l, m)| *l == "warn" && m.contains("put back")), "{out:?}");
+    assert!(store::Embedded::open(&s).unwrap().quads().unwrap().iter().any(|q| q.contains("kept")), "the CLI path opened an empty store instead of restoring .prev");
+    // NEGATIVE PROOF: a non-embedded store has no such recovery and reports nothing to act on
+    assert!(restore_if_interrupted("fuseki", &s).is_empty(), "a remote store must not be touched");
     let _ = fs::remove_dir_all(&t);
 }

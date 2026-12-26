@@ -139,11 +139,18 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
         Ok(()) => {
             // #5166 — never delete the previous store while the live store is empty: an interrupted
             // swap or a `load`/`dump` build can leave an empty live over a real `.prev`, and deleting
-            // it here would lose the only copy. Refuse and stop; the previous store is put back first.
-            if prev.exists() && store_is_empty(live) {
+            // it here would lose the only copy. Put `.prev` back over the empty live instead, and
+            // leave the drop waiting so it applies to the restored store on the next start — never a
+            // permanent crash loop, never a lost copy. The guard fires ONLY when `.prev` actually
+            // holds data (`store_is_empty` is conservative): a `.prev` left empty after a swap, or a
+            // genuine first run, is not data to protect, so the normal swap proceeds below.
+            if store_is_empty(live) && !store_is_empty(&prev) {
                 let _ = fs::remove_dir_all(&side);
-                out.push(("error", format!("the live store at {store_path} is empty but {} holds data: it is not deleted and the API does not start until the previous store is put back", prev.display())));
-                return out;
+                let _ = fs::remove_dir_all(live);
+                return match fs::rename(&prev, live) {
+                    Ok(()) => { out.push(("warn", format!("the live store at {store_path} was empty but {} held data: the previous store is put back and the {} data drop(s) wait for the next start", prev.display(), drops.len()))); out }
+                    Err(e) => { out.push(("error", format!("the live store at {store_path} is empty and {} holds data but could not be put back ({e}): the API does not start, so no empty store is served and the only copy is kept", prev.display()))); out }
+                };
             }
             let _ = fs::remove_dir_all(&prev);
             let swapped = (!live.exists() || fs::rename(live, &prev).is_ok()) && fs::rename(&side, live).is_ok();
