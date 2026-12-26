@@ -77,7 +77,7 @@ fn ensure_live_present(live: &Path, prev: &Path, store_path: &str) -> Vec<Line> 
         // live is present but cannot be READ: never serve a corrupt store, and never let the swap in
         // `load_at_start` run over it — that swap deletes `.prev`, so standing on an unreadable live
         // would lose the only readable copy. Stop, leaving live and `.prev` exactly as they are.
-        StoreState::Unreadable => vec![("error", format!("the live store at {store_path} is present but cannot be read (corrupt or locked): the API does not start, so no corrupt store is served and nothing — including {store_path}.prev — is deleted or swapped over it"))],
+        StoreState::Unreadable => vec![("error", format!("the live store at {store_path} is present but cannot be read (corrupt or locked): the API does not start, so no corrupt store is served and the live store is left untouched for a human to recover"))],
         // live is gone or reads empty: recover from `.prev` if it holds the data
         StoreState::Empty => {
             if !prev.exists() { return Vec::new(); }
@@ -213,10 +213,9 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
                 still_waiting(&mut out, stuck);
                 return out;
             }
-            // the swap is complete and live holds the new data, so `.prev` is no longer a recovery
-            // point: remove it. Left in place it lingers after every swap, and the next start would
-            // then read the whole live store to classify it on a state that needs no recovery (#5166).
-            let _ = fs::remove_dir_all(&prev);
+            // the swap is complete and live holds the new data; `.prev` now holds the pre-drop store
+            // and is KEPT as a one-deep backup. It is not read on a normal start (a readable live
+            // returns at once from `ensure_live_present`), and the next swap replaces it (#5166).
             let stuck: Vec<PathBuf> = drops.iter().filter(|d| !move_into(d, &dir.join("loaded"))).cloned().collect();
             out.push(("info", format!("{} data drop(s) loaded and swapped in whole: {}", drops.len(), names(&drops))));
             if !stuck.is_empty() {

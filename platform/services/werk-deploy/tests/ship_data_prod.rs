@@ -199,8 +199,10 @@ fn a_production_deploy_ships_the_build_data_drop_to_the_prod_inbox_with_all_its_
     // the binary deployed
     assert_eq!(live_cdhash(&root), cdhash, "the account's bin/ holds the bundled binary");
     // and deploy_product_prod shipped the build's data drop: it reached the prod inbox and the
-    // account's installer loaded it (moved it to data-drops/loaded/). Deleting the ship call from
-    // deploy_product_prod — the exact AC2 mutant — leaves this empty and the test red.
+    // account's installer loaded it (moved it to data-drops/loaded/). This drives the real
+    // deploy_product_prod end to end, so it exercises the ship call at its position AFTER the binary
+    // release, the route apply and the Deployment-row write — not just the discovery helper. Deleting
+    // the ship call from deploy_product_prod — the exact AC2 mutant — leaves this empty and the test red.
     let loaded = loaded_drops(&root);
     assert_eq!(loaded.len(), 1, "the build's data drop did not reach the prod inbox and load: {loaded:?}");
     // the real-path row count: every bottle the build put in the drop reached the prod inbox, whole

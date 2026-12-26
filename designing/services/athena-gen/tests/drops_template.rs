@@ -193,10 +193,16 @@ fn an_unreadable_live_store_is_never_deleted_or_replaced() {
     fs::create_dir_all(&d).unwrap();
     fs::write(d.join("1-data.trig"), NEW).unwrap();
     let out = load_at_start("embedded", &s, &d);
+    // an unopenable live store STOPS the API (never served, never swapped), so the swap that would
+    // delete `.prev` is never reached. Asserting must_stop pins the stop-on-unreadable-live guard
+    // directly: the mutant `Unreadable => Vec::new()` (no stop) fails here, not only by a coincidental
+    // ENOTEMPTY on the later swap over a non-empty `.prev`.
+    assert!(must_stop(&out), "an unopenable live store must stop the API: {out:?}");
+    assert!(out.iter().any(|(l, m)| *l == "error" && m.contains("cannot be read")), "{out:?}");
     // live is untouched — still present, still the unreadable store — and `.prev` was not consumed
-    // over it. The mutant that reads an unopenable store as empty would delete live here and fail.
     assert!(Path::new(&s).join("unreadable").exists(), "the unreadable live store was deleted or replaced: {out:?}");
     assert!(Path::new(&prev).exists(), ".prev was consumed over an unreadable live store: {out:?}");
+    assert!(d.join("1-data.trig").exists(), "a drop was consumed behind a stopped API: {out:?}");
     let _ = fs::remove_dir_all(&t);
 }
 

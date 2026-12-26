@@ -523,9 +523,11 @@ pub(crate) fn deploy_product_prod(home: &Path, werk_s: &str, role: &str, card: u
     crate::emit_spine(home, "deployment.manifest.posted", role, card, trace,
         &[("crate", &name), ("deployment_id", &dep), ("cdhash", &cdhash), ("rollback", "false")]);
     // #5166 AC2 — ship the product's data drop (the regenerate's output in target/release-data) to its
-    // prod inbox LAST, once the binary, its route and the Deployment row are all in place: a data-drop
-    // ship that fails then never leaves a half-applied deploy (no route, no manifest) behind it. Nothing
-    // ships when the build made no drop; the installer loads it at the API's next start (drops.rs).
+    // prod inbox LAST, once the binary, its route and the Deployment row are all in place. If this ship
+    // fails the deploy returns red, but the binary is already installed, routed and recorded in its
+    // Deployment row — never left un-routed or unrecorded; only the data drop is outstanding, retried on
+    // the next deploy. Nothing ships when the build made no drop; the installer loads it at the API's
+    // next start (drops.rs).
     if let Some((data_id, _)) = deploy_product_data(&root, product, product_data_drop(werk_s).as_deref(), card, data_timeout())
         .map_err(|e| die("product-data-drop-refused", e))?
     {
