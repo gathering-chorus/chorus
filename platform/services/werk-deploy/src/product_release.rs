@@ -498,6 +498,14 @@ pub(crate) fn deploy_product_prod(home: &Path, werk_s: &str, role: &str, card: u
     }
     let (id, _) = ship_release_with_page(&root, product, &binary, page.as_ref().map(|p| p.0.as_str()), &r, install_timeout())
         .map_err(|e| die("product-install-refused", e))?;
+    // #5166 AC2 — ship the product's data drop (the regenerate's output in target/release-data) to its
+    // prod inbox after the binary, so the bottles reach Library and AWS on the deploy. Nothing ships
+    // when the build made no drop; the installer loads it at the API's next start (drops.rs).
+    if let Some((data_id, _)) = deploy_product_data(&root, product, product_data_drop(werk_s).as_deref(), card, data_timeout())
+        .map_err(|e| die("product-data-drop-refused", e))?
+    {
+        crate::emit_spine(home, "deploy.data", role, card, trace, &[("product", product), ("drop", &data_id)]);
+    }
     let mut done: Vec<String> = Vec::new();
     for rt in &routes {
         let uid = String::from_utf8_lossy(&std::process::Command::new("/usr/bin/id").arg("-u").output().map(|o| o.stdout).unwrap_or_default()).trim().to_string();
@@ -842,6 +850,24 @@ pub fn ship_data(root: &str, product: &str, src: &str, card: u64, timeout: Durat
     let sha = stage_data(root, &id, src, card)?;
     let receipt = wait_data_receipt(root, &id, &sha, account_uid, timeout)?;
     Ok((id, receipt))
+}
+
+/// #5166 AC2 — the product's built data drop, if the build produced one: `target/release-data/data.trig`
+/// (where the regenerate writes the product's seed/scale data, parallel to `release-page` for the web).
+/// None when there is no drop — not every deploy ships data.
+pub fn product_data_drop(werk_s: &str) -> Option<String> {
+    let p = format!("{}/target/release-data/data.trig", werk_s.trim_end_matches('/'));
+    Path::new(&p).is_file().then_some(p)
+}
+
+/// #5166 AC2 — ship a product's data drop to its production inbox on deploy, when the build made one.
+/// `ship_data` stages it beside the inbox and waits for the installer's verified receipt; Ok(None)
+/// when there is no drop to ship. deploy_product_prod calls this after the binary release.
+pub fn deploy_product_data(root: &str, product: &str, drop_src: Option<&str>, card: u64, timeout: Duration) -> R<Option<(String, String)>> {
+    match drop_src {
+        Some(src) if Path::new(src).is_file() => ship_data(root, product, src, card, timeout).map(Some),
+        _ => Ok(None),
+    }
 }
 
 /// One run of the installer: every pending release in order, each answered with a receipt.

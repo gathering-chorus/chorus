@@ -635,6 +635,12 @@ fn main() {
             reqlog::log("error", "api.refused", &format!("{PRODUCT}-api {cmd}: store.kind is '{}', not embedded", s.store_kind));
             std::process::exit(2);
         }
+        // #5166 — put the previous store back before opening it, so a `load`/`dump` after an
+        // interrupted swap never builds an empty store ahead of the recovery (a later data drop
+        // would then delete the only copy). Mirrors the start path below.
+        let rec = drops::restore_if_interrupted(&s.store_kind, &s.store_path);
+        for (level, line) in &rec { reqlog::log(level, "api.data.drops", &format!("{PRODUCT}-api: {line}")); }
+        if drops::must_stop(&rec) { std::process::exit(2); }
         let e = store::Embedded::open(&s.store_path).unwrap_or_else(|m| { reqlog::log("error", "api.refused", &m); std::process::exit(2) });
         let r = match cmd.as_str() {
             "load" => std::fs::read(file).map_err(|x| x.to_string()).and_then(|b| e.load_trig(&b)),

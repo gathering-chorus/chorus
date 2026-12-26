@@ -53,6 +53,38 @@ pub fn must_stop(lines: &[Line]) -> bool {
     lines.iter().any(|(level, _)| *level == "error")
 }
 
+/// #5166 — put the previous store back when the live store is missing after an interrupted swap.
+/// A warn when it was put back; an error when `.prev` exists but could not be renamed into place
+/// (then `must_stop` is true and the API does not open an empty store). A missing live with no
+/// `.prev` is a first run with no store yet, not a loss, so nothing is logged.
+fn ensure_live_present(live: &Path, prev: &Path, store_path: &str) -> Vec<Line> {
+    if live.exists() || !prev.exists() { return Vec::new(); }
+    match fs::rename(prev, live) {
+        Ok(()) => vec![("warn", "the store was missing after an interrupted swap: the previous store is put back".to_string())],
+        Err(e) => vec![("error", format!("the store is missing after an interrupted swap and the previous store could not be put back ({e}): the API does not start, no data drop is loaded and {store_path} is left as it is"))],
+    }
+}
+
+/// #5166 — the interrupted-swap recovery on its own, so the `load`/`dump` CLI path can run it before
+/// it opens the store and never build an empty one ahead of the put-back. Embedded stores only.
+pub fn restore_if_interrupted(store_kind: &str, store_path: &str) -> Vec<Line> {
+    if store_kind != "embedded" { return Vec::new(); }
+    let store_path = match store_path.trim_end_matches('/') { "" => store_path, p => p };
+    ensure_live_present(Path::new(store_path), Path::new(&format!("{store_path}.prev")), store_path)
+}
+
+/// #5166 — true when the embedded store at `path` holds nothing we would lose by deleting `.prev`:
+/// absent, an empty directory, or a store that opens with zero quads. Conservative — it reports
+/// "has data" only after reading at least one quad, so a store it cannot read keeps `.prev` (safe).
+fn store_is_empty(path: &Path) -> bool {
+    if !path.exists() { return true; }
+    match fs::read_dir(path) { Ok(mut it) => if it.next().is_none() { return true; }, Err(_) => return true }
+    match crate::store::Embedded::open(&path.to_string_lossy()).and_then(|e| e.quads()) {
+        Ok(q) => q.is_empty(),
+        Err(_) => true,
+    }
+}
+
 /// Load every waiting drop into the store at `store_path` (embedded stores only), all or none.
 /// A loaded drop moves to loaded/, a refused one to refused/ and then gets its `.why`. A drop whose
 /// move fails, or that waits behind a store that is not embedded, stays waiting and is named in a
@@ -65,15 +97,12 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
     let side = PathBuf::from(format!("{store_path}.new"));
     let prev = PathBuf::from(format!("{store_path}.prev"));
     // a start that was stopped between the two renames of a swap left only the previous store:
-    // put it back before anything opens the store, so the next open never builds an empty one
-    if store_kind == "embedded" && !live.exists() && prev.exists() {
-        if let Err(e) = fs::rename(&prev, live) {
-            // the previous store is the only copy: touch nothing, load nothing, and do not serve,
-            // since opening the store now would build an empty one at the live path
-            out.push(("error", format!("the store is missing after an interrupted swap and the previous store could not be put back ({e}): the API does not start, no data drop is loaded and {} is left as it is", prev.display())));
-            return out;
-        }
-        out.push(("warn", "the store was missing after an interrupted swap: the previous store is put back".to_string()));
+    // put it back before anything opens the store, so the next open never builds an empty one (#5166)
+    if store_kind == "embedded" {
+        let rec = ensure_live_present(live, &prev, store_path);
+        let stop = must_stop(&rec);
+        out.extend(rec);
+        if stop { return out; }
     }
     let drops = waiting(dir);
     if drops.is_empty() { return out; }
@@ -108,11 +137,25 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
     };
     match loaded {
         Ok(()) => {
+            // #5166 — never delete the previous store while the live store is empty: an interrupted
+            // swap or a `load`/`dump` build can leave an empty live over a real `.prev`, and deleting
+            // it here would lose the only copy. Refuse and stop; the previous store is put back first.
+            if prev.exists() && store_is_empty(live) {
+                let _ = fs::remove_dir_all(&side);
+                out.push(("error", format!("the live store at {store_path} is empty but {} holds data: it is not deleted and the API does not start until the previous store is put back", prev.display())));
+                return out;
+            }
             let _ = fs::remove_dir_all(&prev);
             let swapped = (!live.exists() || fs::rename(live, &prev).is_ok()) && fs::rename(&side, live).is_ok();
             if !swapped {
-                if !live.exists() && prev.exists() { let _ = fs::rename(&prev, live); }
+                // #5166 — the swap failed; if it left the live store missing, put the previous one
+                // back, and if that cannot be done, stop (the old bug here swallowed the put-back and
+                // started anyway, serving an empty store).
+                let rec = ensure_live_present(live, &prev, store_path);
+                let stop = must_stop(&rec);
+                out.extend(rec);
                 let _ = fs::remove_dir_all(&side);
+                if stop { return out; }
                 let why = "the drops loaded into the side copy but the swap failed: the store is unchanged".to_string();
                 let stuck = refuse_all(&|_| why.clone());
                 out.push(("warn", format!("{} data drop(s) refused: {why}", drops.len())));
