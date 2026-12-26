@@ -45,6 +45,12 @@ mod store {
             fs::write(&data, cur).map_err(|e| e.to_string())
         }
         pub fn quads(&self) -> Result<Vec<String>, String> {
+            // a store holding a `quads-fail` marker OPENS but fails on read — the stub's stand-in for
+            // a store whose on-disk index is corrupt (oxigraph's iterator errors mid-read), the
+            // distinct case from `unreadable` (which fails to open at all): #5166 run-4 review.
+            if Path::new(&self.path).join("quads-fail").exists() {
+                return Err("quads: the store opened but its contents cannot be read".to_string());
+            }
             let data = Path::new(&self.path).join("data");
             Ok(fs::read_to_string(&data).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect())
         }
@@ -214,5 +220,33 @@ fn an_unreadable_prev_over_an_empty_live_stops_and_keeps_the_copy() {
     assert!(out.iter().any(|(l, m)| *l == "error" && m.contains("cannot be read")), "{out:?}");
     assert!(Path::new(&prev).join("unreadable").exists(), ".prev was consumed or altered: {out:?}");
     assert!(d.join("1-data.trig").exists(), "a drop loaded behind a stopped API: {out:?}");
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// NEGATIVE PROOF (#5166 run-4, Wren ruling 08:22): a live store that OPENS but then FAILS ON READ
+/// (its contents are corrupt — `quads()` errors mid-read, not a missing directory) is Unreadable.
+/// `load_at_start` must NOT copy it, load the drop onto the copy and swap it in, because the swap's
+/// pre-step deletes the good `.prev` — the only readable copy of the diary. It must STOP first,
+/// leaving live and `.prev` exactly as they are. This is the path `unreadable` (fails to open) did
+/// not cover: there `open(side)` also failed, so the swap was never reached; here it is.
+#[test]
+fn a_live_store_that_opens_but_fails_to_read_stops_and_never_deletes_prev() {
+    let t = tmp("quads-fail");
+    let s = t.join("store").to_string_lossy().into_owned();
+    let prev = format!("{s}.prev");
+    store_with_old(&prev);                                             // .prev holds the real data
+    store::Embedded::open(&s).unwrap();                               // live opens...
+    fs::write(Path::new(&s).join("quads-fail"), "corrupt").unwrap();  // ...but its contents will not read
+    let d = t.join("data-drops");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("1-data.trig"), NEW).unwrap();
+    let out = load_at_start("embedded", &s, &d);
+    assert!(must_stop(&out), "a live store that opens but cannot be read must stop, not swap: {out:?}");
+    assert!(out.iter().any(|(l, m)| *l == "error" && m.contains("cannot be read")), "{out:?}");
+    // the good `.prev` is intact — the swap that would delete it is never reached
+    assert!(Path::new(&prev).exists(), ".prev was deleted over a live store that cannot be read: {out:?}");
+    assert!(store::Embedded::open(&prev).unwrap().quads().unwrap().iter().any(|r| r.contains("kept")), ".prev lost its data: {out:?}");
+    // the drop stayed waiting, not consumed behind a stopped API
+    assert!(d.join("1-data.trig").exists(), "a drop was consumed behind a stopped API: {out:?}");
     let _ = fs::remove_dir_all(&t);
 }

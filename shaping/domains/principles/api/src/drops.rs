@@ -58,38 +58,50 @@ pub fn must_stop(lines: &[Line]) -> bool {
 /// live over a `.prev` that still holds the data. This is the one recovery path, run at start and in
 /// the CLI path, so `.prev` is never deleted while the live store is empty and the drop loads onto
 /// the restored store the SAME start — no empty store is served, no crash loop, the only copy kept.
-/// Every choice is driven by READING each store (`store_state`), never by guessing:
-///   - Nothing to recover: live holds data, or is present but cannot be read (so we must not touch
-///     it), or `.prev` reads empty, or there is no `.prev` at all (a first run).
-///   - A warn when `.prev` held data and was put back.
-///   - An error (then `must_stop` is true, the API does not start) when the only copy must be kept
-///     rather than an empty store served: `.prev` held data but could not be renamed into place, the
-///     empty live could not be cleared first, or `.prev` is present but cannot be READ — so we cannot
-///     confirm it is safe to serve the empty live, and must not guess.
+/// Every choice is driven by READING each store (`store_state`), and the LIVE store's state is
+/// decided FIRST — never by guessing:
+///   - live holds data: nothing to recover, open it as it is.
+///   - live is present but cannot be READ (it opens then fails mid-read, or will not open at all):
+///     STOP. A corrupt store is never served, and — the run-4 data-loss fix — `load_at_start` never
+///     reaches the swap that would delete the good `.prev` while standing on an unreadable live.
+///   - live is gone or reads empty: put `.prev` back when it holds the data (a warn), or STOP when
+///     the only copy must be kept rather than an empty store served (`.prev` held data but could not
+///     be renamed in, the empty live could not be cleared first, or `.prev` cannot be read); nothing
+///     when `.prev` reads empty or there is no `.prev` (a first run).
+/// Every error makes `must_stop` true, so the API does not start and no empty or corrupt store is
+/// ever served.
 fn ensure_live_present(live: &Path, prev: &Path, store_path: &str) -> Vec<Line> {
-    if !prev.exists() { return Vec::new(); }
-    let gone = !live.exists();
-    // a live store that is present but does not read EMPTY — it holds data, or it cannot be read —
-    // is never touched: not deleted, not replaced (an unreadable store is never mistaken for empty)
-    if !gone && !matches!(store_state(live), StoreState::Empty) { return Vec::new(); }
-    match store_state(prev) {
-        // `.prev` holds nothing worth restoring: the absent or empty live store is served as it is
-        StoreState::Empty => Vec::new(),
-        // `.prev` holds the data: clear the empty live (confirming it cleared) and put `.prev` back
-        StoreState::HasData => {
-            if !gone {
-                if let Err(e) = fs::remove_dir_all(live) {
-                    return vec![("error", format!("the live store is empty and could not be cleared to put the previous store back ({e}): the API does not start, so no empty store is served and the only copy is kept at {store_path}.prev"))];
+    match store_state(live) {
+        // live holds data: nothing to recover, open it as it is
+        StoreState::HasData => Vec::new(),
+        // live is present but cannot be READ: never serve a corrupt store, and never let the swap in
+        // `load_at_start` run over it — that swap deletes `.prev`, so standing on an unreadable live
+        // would lose the only readable copy. Stop, leaving live and `.prev` exactly as they are.
+        StoreState::Unreadable => vec![("error", format!("the live store at {store_path} is present but cannot be read (corrupt or locked): the API does not start, so no corrupt store is served and nothing — including {store_path}.prev — is deleted or swapped over it"))],
+        // live is gone or reads empty: recover from `.prev` if it holds the data
+        StoreState::Empty => {
+            if !prev.exists() { return Vec::new(); }
+            let gone = !live.exists();
+            match store_state(prev) {
+                // `.prev` holds nothing worth restoring: the absent or empty live is served as it is
+                StoreState::Empty => Vec::new(),
+                // `.prev` holds the data: clear the empty live (confirming it cleared) and put it back
+                StoreState::HasData => {
+                    if !gone {
+                        if let Err(e) = fs::remove_dir_all(live) {
+                            return vec![("error", format!("the live store is empty and could not be cleared to put the previous store back ({e}): the API does not start, so no empty store is served and the only copy is kept at {store_path}.prev"))];
+                        }
+                    }
+                    match fs::rename(prev, live) {
+                        Ok(()) => vec![("warn", "the live store was missing or empty and the previous store held the data: the previous store is put back before anything opens it".to_string())],
+                        Err(e) => vec![("error", format!("the live store is missing or empty and the previous store could not be put back ({e}): the API does not start, so no empty store is served and the only copy is kept at {store_path}.prev"))],
+                    }
                 }
-            }
-            match fs::rename(prev, live) {
-                Ok(()) => vec![("warn", "the live store was missing or empty and the previous store held the data: the previous store is put back before anything opens it".to_string())],
-                Err(e) => vec![("error", format!("the live store is missing or empty and the previous store could not be put back ({e}): the API does not start, so no empty store is served and the only copy is kept at {store_path}.prev"))],
+                // `.prev` is present but cannot be READ: we cannot confirm the empty live is safe to
+                // serve, and must not guess — stop, keeping the only copy at `.prev` for recovery
+                StoreState::Unreadable => vec![("error", format!("the live store is missing or empty and the previous store at {store_path}.prev cannot be read to recover it: the API does not start, so no empty store is served and the only copy is kept"))],
             }
         }
-        // `.prev` is present but cannot be READ: we cannot confirm the empty live is safe to serve,
-        // and must not guess — stop, keeping the only copy at `.prev` for recovery
-        StoreState::Unreadable => vec![("error", format!("the live store is missing or empty and the previous store at {store_path}.prev cannot be read to recover it: the API does not start, so no empty store is served and the only copy is kept"))],
     }
 }
 
@@ -306,13 +318,16 @@ mod tests {
     #[test]
     fn negative_proof_a_side_copy_that_fails_refuses_every_drop_and_touches_nothing() {
         let t = tmp("side");
-        let s = t.join("store").to_string_lossy().into_owned();
-        fs::write(&s, "not a store").unwrap();
+        let s = store_with_old(&t);                            // a valid, readable live store with data
+        let before = quads(&s);
+        // the side-copy path is a plain file, so the side copy cannot be made — a side-copy failure
+        // over a perfectly readable live store: the live is untouched and every drop is refused
+        fs::write(format!("{s}.new"), "blocks the side copy").unwrap();
         let d = t.join("data-drops"); fs::create_dir_all(&d).unwrap();
         fs::write(d.join("1-data.trig"), NEW).unwrap();
         let out = load_at_start("embedded", &s, &d);
         assert!(out[0].1.contains("side copy of the store could not be made") && out[0].0 == "warn", "{out:?}");
-        assert_eq!(fs::read_to_string(&s).unwrap(), "not a store", "the store was touched");
+        assert_eq!(quads(&s), before, "the store was touched");
         assert!(waiting(&d).is_empty(), "a drop was left waiting");
         assert!(d.join("refused/1-data.trig").exists() && d.join("refused/1-data.trig.why").exists());
         let _ = fs::remove_dir_all(&t);
