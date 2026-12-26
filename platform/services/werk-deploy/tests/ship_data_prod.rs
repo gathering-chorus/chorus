@@ -18,6 +18,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use werk_deploy::product_release::{deploy_product_data, product_data_drop};
 use werk_deploy::{bundle_commit, deploy, signed_cdhash, write_bundle, BuiltUnit};
 
 static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -227,11 +228,36 @@ fn a_deploy_with_no_built_drop_ships_no_data_drop() {
 
     out.expect("deploy-prod of the product (no data drop)");
     assert_eq!(live_cdhash(&root), cdhash, "the binary still deploys");
-    assert!(loaded_drops(&root).is_empty(), "a data drop loaded though the build made none");
-    assert!(
-        fs::read_dir(root.join("inbox")).into_iter().flatten().flatten()
-            .all(|e| !e.file_name().to_string_lossy().ends_with(".data.trig")),
-        "a data drop reached the inbox with no source",
-    );
+    // the real distinguisher is data-drops/loaded/: with no built drop, nothing ships and nothing
+    // loads. The inbox is deliberately NOT asserted on — the watching installer consumes any shipped
+    // drop, so the inbox is empty whether or not one shipped; that check could not tell the two states
+    // apart (the #3734 hollow shape the run-4 review caught here).
+    assert!(loaded_drops(&root).is_empty(), "a data drop loaded though the build made none: {:?}", loaded_drops(&root));
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// Direct coverage of the two helpers `deploy_product_prod` composes — the run-4 review noted the
+/// rewrite left only the end-to-end path. `product_data_drop` discovers the build's drop only when
+/// the build wrote one; `deploy_product_data` ships only when handed a file that exists, and reports
+/// Ok(None) otherwise (its shipping branch is proven whole by the deploy test above).
+#[test]
+fn the_data_drop_helpers_fire_only_on_a_real_built_drop() {
+    let t = tmp("helpers");
+    let werk = t.join("werk");
+    fs::create_dir_all(&werk).unwrap();
+    let w = werk.to_string_lossy().into_owned();
+    // no build output: nothing to discover, nothing to ship
+    assert!(product_data_drop(&w).is_none(), "a drop was discovered with no build output");
+    assert!(deploy_product_data("unused", API, None, 51662, Duration::from_secs(1)).unwrap().is_none(),
+        "deploy_product_data shipped with no drop source");
+    assert!(deploy_product_data("unused", API, Some(&format!("{w}/target/release-data/data.trig")), 51662, Duration::from_secs(1)).unwrap().is_none(),
+        "deploy_product_data shipped a drop whose file does not exist");
+    // the build writes its data drop where product_data_drop looks
+    let dir = werk.join("target/release-data");
+    fs::create_dir_all(&dir).unwrap();
+    let drop = dir.join("data.trig");
+    fs::write(&drop, "<g> { <s> <p> <o> . }\n").unwrap();
+    assert_eq!(product_data_drop(&w).as_deref(), Some(drop.to_string_lossy().as_ref()),
+        "the build's data.trig was not discovered");
     let _ = fs::remove_dir_all(&t);
 }

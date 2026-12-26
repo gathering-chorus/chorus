@@ -498,14 +498,6 @@ pub(crate) fn deploy_product_prod(home: &Path, werk_s: &str, role: &str, card: u
     }
     let (id, _) = ship_release_with_page(&root, product, &binary, page.as_ref().map(|p| p.0.as_str()), &r, install_timeout())
         .map_err(|e| die("product-install-refused", e))?;
-    // #5166 AC2 — ship the product's data drop (the regenerate's output in target/release-data) to its
-    // prod inbox after the binary, so the bottles reach Library and AWS on the deploy. Nothing ships
-    // when the build made no drop; the installer loads it at the API's next start (drops.rs).
-    if let Some((data_id, _)) = deploy_product_data(&root, product, product_data_drop(werk_s).as_deref(), card, data_timeout())
-        .map_err(|e| die("product-data-drop-refused", e))?
-    {
-        crate::emit_spine(home, "deploy.data", role, card, trace, &[("product", product), ("drop", &data_id)]);
-    }
     let mut done: Vec<String> = Vec::new();
     for rt in &routes {
         let uid = String::from_utf8_lossy(&std::process::Command::new("/usr/bin/id").arg("-u").output().map(|o| o.stdout).unwrap_or_default()).trim().to_string();
@@ -530,6 +522,15 @@ pub(crate) fn deploy_product_prod(home: &Path, werk_s: &str, role: &str, card: u
         .map_err(|e| die("deployment-manifest-failed", format!("{name} is installed (release {id}) but its Deployment row was not written: {e}")))?;
     crate::emit_spine(home, "deployment.manifest.posted", role, card, trace,
         &[("crate", &name), ("deployment_id", &dep), ("cdhash", &cdhash), ("rollback", "false")]);
+    // #5166 AC2 — ship the product's data drop (the regenerate's output in target/release-data) to its
+    // prod inbox LAST, once the binary, its route and the Deployment row are all in place: a data-drop
+    // ship that fails then never leaves a half-applied deploy (no route, no manifest) behind it. Nothing
+    // ships when the build made no drop; the installer loads it at the API's next start (drops.rs).
+    if let Some((data_id, _)) = deploy_product_data(&root, product, product_data_drop(werk_s).as_deref(), card, data_timeout())
+        .map_err(|e| die("product-data-drop-refused", e))?
+    {
+        crate::emit_spine(home, "deploy.data", role, card, trace, &[("product", product), ("drop", &data_id)]);
+    }
     // Kade 10:47 — a deploy under the tests' seam is never mistaken for a real one
     let seam = account_seam(&root, product).map(|a| format!(",\"seam\":\"{a}\"")).unwrap_or_default();
     crate::jsonl(home, role, card, trace, "deploy.completed", &format!(

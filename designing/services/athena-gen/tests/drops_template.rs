@@ -25,6 +25,12 @@ mod store {
     }
     impl Embedded {
         pub fn open(path: &str) -> Result<Embedded, String> {
+            // a store holding a marker file named `unreadable` will not open — the stub's stand-in
+            // for a corrupt or locked store, so the loader's "an unreadable store is never treated as
+            // empty" path can be exercised (#5166 run-4 review: open/quads must be able to fail).
+            if Path::new(path).join("unreadable").exists() {
+                return Err(format!("open {path}: the store is unreadable"));
+            }
             fs::create_dir_all(path).map_err(|e| format!("open {path}: {e}"))?;
             Ok(Embedded { path: path.to_string() })
         }
@@ -161,5 +167,52 @@ fn the_cli_path_puts_the_previous_store_back_before_opening_it() {
     assert!(store::Embedded::open(&s).unwrap().quads().unwrap().iter().any(|q| q.contains("kept")), "the CLI path opened an empty store instead of restoring .prev");
     // NEGATIVE PROOF: a non-embedded store has no such recovery and reports nothing to act on
     assert!(restore_if_interrupted("fuseki", &s).is_empty(), "a remote store must not be touched");
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// NEGATIVE PROOF (#5166 run-4 review, drops.rs:72): a live store that is PRESENT but cannot be READ
+/// is never treated as empty and never deleted — not even when `.prev` holds data. The run-3 code
+/// folded an unopenable store into "empty"; `ensure_live_present` then removed the live store and
+/// renamed `.prev` over it, destroying the only copy with no error. Here the live store will not open
+/// (its `unreadable` marker), so the loader must leave both it and `.prev` exactly where they are.
+#[test]
+fn an_unreadable_live_store_is_never_deleted_or_replaced() {
+    let t = tmp("unreadable-live");
+    let s = t.join("store").to_string_lossy().into_owned();
+    let prev = format!("{s}.prev");
+    store_with_old(&prev);                                             // .prev holds the real data
+    fs::create_dir_all(&s).unwrap();
+    fs::write(Path::new(&s).join("unreadable"), "corrupt").unwrap();   // live present but will not open
+    let d = t.join("data-drops");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("1-data.trig"), NEW).unwrap();
+    let out = load_at_start("embedded", &s, &d);
+    // live is untouched — still present, still the unreadable store — and `.prev` was not consumed
+    // over it. The mutant that reads an unopenable store as empty would delete live here and fail.
+    assert!(Path::new(&s).join("unreadable").exists(), "the unreadable live store was deleted or replaced: {out:?}");
+    assert!(Path::new(&prev).exists(), ".prev was consumed over an unreadable live store: {out:?}");
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// NEGATIVE PROOF (#5166 run-4 review, drops.rs:76): when the live store reads EMPTY and `.prev` is
+/// PRESENT but cannot be READ, the loader cannot confirm the empty store is safe to serve, so it must
+/// STOP — never serve empty, never discard the only copy. The run-3 code treated an unreadable `.prev`
+/// as empty and started on the empty live store, the #5165 loss.
+#[test]
+fn an_unreadable_prev_over_an_empty_live_stops_and_keeps_the_copy() {
+    let t = tmp("unreadable-prev");
+    let s = t.join("store").to_string_lossy().into_owned();
+    let prev = format!("{s}.prev");
+    store::Embedded::open(&s).unwrap();                               // live present, empty
+    fs::create_dir_all(&prev).unwrap();
+    fs::write(Path::new(&prev).join("unreadable"), "corrupt").unwrap(); // .prev present but will not open
+    let d = t.join("data-drops");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("1-data.trig"), NEW).unwrap();
+    let out = load_at_start("embedded", &s, &d);
+    assert!(must_stop(&out), "an unreadable .prev over an empty live must stop the API: {out:?}");
+    assert!(out.iter().any(|(l, m)| *l == "error" && m.contains("cannot be read")), "{out:?}");
+    assert!(Path::new(&prev).join("unreadable").exists(), ".prev was consumed or altered: {out:?}");
+    assert!(d.join("1-data.trig").exists(), "a drop loaded behind a stopped API: {out:?}");
     let _ = fs::remove_dir_all(&t);
 }
