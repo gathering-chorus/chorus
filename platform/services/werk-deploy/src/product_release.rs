@@ -501,7 +501,7 @@ pub(crate) fn deploy_product_prod(home: &Path, werk_s: &str, role: &str, card: u
     // #5166 AC2 — ship the product's data drop (the regenerate's output in target/release-data) to its
     // prod inbox after the binary, so the bottles reach Library and AWS on the deploy. Nothing ships
     // when the build made no drop; the installer loads it at the API's next start (drops.rs).
-    if let Some((data_id, _)) = ship_product_data(werk_s, &root, product, card)
+    if let Some((data_id, _)) = deploy_product_data(&root, product, product_data_drop(werk_s).as_deref(), card, data_timeout())
         .map_err(|e| die("product-data-drop-refused", e))?
     {
         crate::emit_spine(home, "deploy.data", role, card, trace, &[("product", product), ("drop", &data_id)]);
@@ -862,21 +862,14 @@ pub fn product_data_drop(werk_s: &str) -> Option<String> {
 
 /// #5166 AC2 — ship a product's data drop to its production inbox on deploy, when the build made one.
 /// `ship_data` stages it beside the inbox and waits for the installer's verified receipt; Ok(None)
-/// when there is no drop to ship. `ship_product_data` is the seam deploy_product_prod calls.
+/// when there is no drop to ship. deploy_product_prod calls this after the binary release, with the
+/// build's own drop (`product_data_drop`); the AC2 test drives the whole `deploy` so that removing
+/// that call leaves no drop in the prod inbox and the test red.
 pub fn deploy_product_data(root: &str, product: &str, drop_src: Option<&str>, card: u64, timeout: Duration) -> R<Option<(String, String)>> {
     match drop_src {
         Some(src) if Path::new(src).is_file() => ship_data(root, product, src, card, timeout).map(Some),
         _ => Ok(None),
     }
-}
-
-/// #5166 AC2 — the data-ship step deploy_product_prod runs: discover the product's built data drop
-/// (`product_data_drop`, `target/release-data/data.trig`) and ship it to the prod inbox. This IS the
-/// call deploy_product_prod makes; the AC2 test drives it with a real multi-row drop staged at the
-/// build location, so the drop and its rows reach the prod inbox. With no `data.trig` the build made
-/// no drop and nothing ships (Ok(None)) — removing this leaves the prod inbox without the drop.
-pub fn ship_product_data(werk_s: &str, root: &str, product: &str, card: u64) -> R<Option<(String, String)>> {
-    deploy_product_data(root, product, product_data_drop(werk_s).as_deref(), card, data_timeout())
 }
 
 /// One run of the installer: every pending release in order, each answered with a receipt.

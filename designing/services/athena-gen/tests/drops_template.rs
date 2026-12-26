@@ -94,9 +94,10 @@ fn a_failed_put_back_stops_the_api_and_keeps_the_previous_store() {
 }
 
 /// NEGATIVE PROOF (b): a data drop that arrives while the live store is empty but `.prev` holds data
-/// (a CLI build or an interrupted swap left it so) must NEVER delete `.prev` — the only real copy.
-/// The old code deleted `.prev` at the top of the swap and lost the diary; the guard puts `.prev`
-/// back over the empty live (no permanent crash, no lost copy) and leaves the drop for the next start.
+/// (a CLI build or a bad swap left it so) must NEVER delete `.prev` — the only real copy. The old
+/// code deleted `.prev` at the top of the swap and lost the diary; the recovery puts `.prev` back
+/// over the empty live BEFORE the side copy is built, so the drop then loads onto the restored store
+/// the SAME start — the real rows survive and the drop is consumed, not left waiting.
 #[test]
 fn a_drop_never_deletes_prev_while_the_live_store_is_empty() {
     let t = tmp("emptylive");
@@ -110,11 +111,14 @@ fn a_drop_never_deletes_prev_while_the_live_store_is_empty() {
     let out = load_at_start("embedded", &s, &d);
     assert!(!must_stop(&out), "the API must come up on the restored store, not crash: {out:?}");
     assert!(out.iter().any(|(l, m)| *l == "warn" && m.contains("put back")), "{out:?}");
-    // the real data is preserved — restored into the live store, never deleted. Removing the guard
+    // the real data is preserved — restored into the live store, never deleted. Removing the recovery
     // would `remove_dir_all(.prev)` and swap the drop-only side copy in, losing "kept" entirely.
-    assert!(store::Embedded::open(&s).unwrap().quads().unwrap().iter().any(|q| q.contains("kept")), "the previous store's rows were lost instead of restored");
-    // the drop was neither applied nor consumed: it waits for the next start, onto the restored store
-    assert!(d.join("1-data.trig").exists(), "the drop was consumed though nothing loaded");
+    let q = store::Embedded::open(&s).unwrap().quads().unwrap();
+    assert!(q.iter().any(|r| r.contains("kept")), "the previous store's rows were lost instead of restored: {q:?}");
+    // and the drop loads onto the restored store the same start (not left waiting, which the
+    // installer would read as a refusal on a healthy API)
+    assert!(q.iter().any(|r| r.contains("dropped")), "the drop did not load onto the restored store: {q:?}");
+    assert!(d.join("loaded/1-data.trig").exists() && !d.join("1-data.trig").exists(), "the drop was left waiting instead of loaded");
     let _ = fs::remove_dir_all(&t);
 }
 

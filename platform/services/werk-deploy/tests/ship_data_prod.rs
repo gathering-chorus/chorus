@@ -1,25 +1,28 @@
-// @test-type: integration — a fixture product account and the real product-installer binary, driven
-// the way launchd runs it; launchd and the real account are never touched.
+// @test-type: integration — a fixture product account in a temp dir, the real product-installer
+// binary and a real bundle, driving the real `deploy` the way a prod land does; launchd, the real
+// account and the tunnel are never touched.
 // @domain: builds
-//! #5166 AC2 — a production deploy ships the product's data drop to its own inbox, so the test
-//! bottles reach Library and AWS on the deploy (not by a hand load). The deploy calls
-//! `ship_product_data`, which DISCOVERS the drop at the build location (`product_data_drop`,
-//! `target/release-data/data.trig`) and ships it — the run-2 review caught the old test hand-passing
-//! a path, so `product_data_drop` (the real discovery) was never exercised. This drives the real
-//! seam with a multi-row drop staged at the build location and counts the rows in the prod inbox.
-//! NEGATIVE PROOF: with no `data.trig` at the build location — the state when the build made no drop,
-//! or when the ship step is removed from the deploy — nothing reaches the prod inbox and the deploy
-//! ships none.
+//! #5166 AC2 — a PRODUCTION deploy ships the product's data drop to its own inbox, so the test
+//! bottles reach Library and AWS on the deploy (not by a hand load). This drives the real `deploy`
+//! entry — which runs `deploy_product_prod` — with the build's data drop staged where the build
+//! writes it (`target/release-data/data.trig`, discovered by `product_data_drop`), and counts the
+//! rows that reach the prod inbox. The run-2 review caught the earlier test calling the ship helper
+//! directly: deleting the ship call from `deploy_product_prod` left it green. Here the test runs
+//! `deploy_product_prod`, so removing that call leaves no drop in the prod inbox and the test RED.
+//! NEGATIVE PROOF: a deploy whose build made no `data.trig` ships the binary and no data drop —
+//! nothing reaches the account's data-drops/.
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use werk_deploy::product_release::{product_data_drop, ship_product_data, DATA_DROPS};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use werk_deploy::{bundle_commit, deploy, signed_cdhash, write_bundle, BuiltUnit};
 
-/// The two tests set CHORUS_PRODUCT_ACCOUNT / PRODUCT_DATA_TIMEOUT_SECS (process-global) — serialize
-/// them so the negative test never sees the positive test's account seam, and vice versa (run-2
-/// review item 8: a parallel-test `set_var` race).
 static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const API: &str = "wine-diary-api";
+const ROWS: usize = 5;
 
 fn tmp(tag: &str) -> PathBuf {
     let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -28,24 +31,123 @@ fn tmp(tag: &str) -> PathBuf {
     p
 }
 
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git").arg("-C").arg(dir)
+        .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+        .args(args).status().unwrap().success();
+    assert!(ok, "git {args:?}");
+}
+
 fn exec(path: &Path, body: &str) {
     fs::write(path, body).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// This test runner's account name — the seam honours it on a fixture root, so `check_account`
-/// passes (the fixture's bin/ is owned by the runner), exactly as the #5155 installer tests' seam.
-fn whoami() -> String {
-    let o = Command::new("/usr/bin/id").args(["-un"]).output().unwrap();
-    String::from_utf8_lossy(&o.stdout).trim().to_string()
+/// The fixture account. Its restart command stands in for the real diary: it moves every waiting
+/// data drop into data-drops/loaded/ (exactly what the diary's `load_at_start` does on a restart),
+/// so `install_data` sees the drop loaded; and it counts restarts. The health command runs the
+/// installed binary, so a copy of /usr/bin/true is a healthy product.
+fn account(t: &Path) -> PathBuf {
+    let root = t.join("acct");
+    for d in ["inbox", "receipts", "bin", "logs"] { fs::create_dir_all(root.join(d)).unwrap(); }
+    let dd = format!("{}/data-drops", root.display());
+    exec(&t.join("restart"), &format!("#!/bin/sh\necho restart >> '{}/restarts'\nmkdir -p '{dd}/loaded'\nfor f in '{dd}'/*.trig; do [ -f \"$f\" ] && mv \"$f\" '{dd}/loaded/'; done\nexit 0\n", t.display()));
+    exec(&t.join("health"), &format!("#!/bin/sh\nexec '{}/bin/{API}'\n", root.display()));
+    root
 }
 
-/// A werk whose build produced a data drop of `rows` bottles at `target/release-data/data.trig` —
-/// the location `product_data_drop` discovers. `rows == 0` means the build made no drop (no file).
-fn werk_with_drop(t: &Path, rows: usize) -> String {
-    let w = t.join("werk");
+/// A signed copy of `src` (true = healthy) and its cdhash.
+fn product(t: &Path, src: &str, tag: &str) -> (String, String) {
+    let p = t.join(format!("{tag}-{API}"));
+    fs::copy(src, &p).unwrap();
+    let s = p.to_string_lossy().into_owned();
+    let h = signed_cdhash(&s).unwrap();
+    (s, h)
+}
+
+fn installer(t: &Path, root: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_product-installer"));
+    c.env("PRODUCT_ROOT", root).env("PRODUCT_RESTART", t.join("restart")).env("PRODUCT_HEALTH", t.join("health"))
+        .env("PRODUCT_HEALTH_TIMEOUT_SECS", "2").env("PRODUCT_DATA_TIMEOUT_SECS", "20");
+    c
+}
+
+/// Stands in for launchd's WatchPaths on inbox/: runs the installer until stopped.
+fn watch(t: &Path, root: &Path) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (s, t, root) = (stop.clone(), t.to_path_buf(), root.to_path_buf());
+    let h = std::thread::spawn(move || while !s.load(Ordering::SeqCst) {
+        let _ = installer(&t, &root).output();
+        std::thread::sleep(Duration::from_millis(100));
+    });
+    (stop, h)
+}
+
+fn me() -> String {
+    String::from_utf8(Command::new("/usr/bin/id").arg("-un").output().unwrap().stdout).unwrap().trim().to_string()
+}
+
+fn live_cdhash(root: &Path) -> String {
+    signed_cdhash(&root.join("bin").join(API).to_string_lossy()).unwrap()
+}
+
+/// A stand-in door: GET answers no rows, POST (the Deployment-row write) answers 201.
+fn door_stub() -> String {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || for mut c in l.incoming().flatten() {
+        let mut b = [0u8; 65536];
+        let n = c.read(&mut b).unwrap_or(0);
+        let (code, body) = if b[..n].starts_with(b"POST") { (201, "{}") } else { (200, "{\"data\":[]}") };
+        let _ = write!(c, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    });
+    url
+}
+
+/// The card-label and repository stand-ins deploy reads to resolve the target repo, set once per
+/// process: `label(card)` makes that card repo:wine-diary.
+fn seams() -> &'static std::path::Path {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("seams-5166-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("cards"), format!("#!/bin/sh\nif grep -qx \"$2\" '{}/labelled' 2>/dev/null; then echo '{{\"domains\": [\"repo:wine-diary\"]}}'; else echo '{{\"domains\": []}}'; fi\n", d.display())).unwrap();
+        std::fs::write(d.join("repositories.json"), r#"{"data": [{"name": "chorus"}, {"name": "wine-diary"}]}"#).unwrap();
+        std::env::set_var("CHORUS_CARDS_BIN", d.join("cards"));
+        std::env::set_var("CHORUS_REPOSITORIES_URL", format!("file://{}", d.join("repositories.json").display()));
+        d
+    })
+}
+fn label(card: u64) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(seams().join("labelled")).unwrap();
+    f.write_all(format!("{card}\n").as_bytes()).unwrap();
+}
+
+/// A deployable target world: the chorus home, the product's werk with a committed bundle, and —
+/// when `rows > 0` — the build's data drop of that many bottles at `target/release-data/data.trig`.
+fn world(t: &Path, card: u64, rows: usize) -> (PathBuf, PathBuf, String) {
+    let home = t.join("chorus");
+    fs::create_dir_all(&home).unwrap();
+    git(&home, &["init", "-q", "-b", "main"]);
+    git(&home, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let src = t.join("wine-diary");
+    fs::create_dir_all(&src).unwrap();
+    label(card);
+    fs::write(src.join(".gitignore"), "target/\n").unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-q", "-m", "base"]);
+    let base = t.join("werks");
+    let werk = base.join(format!("silas-{card}"));
+    git(&src, &["worktree", "add", "-q", "-b", &format!("silas/{card}"), werk.to_str().unwrap()]);
+    let good = product(t, "/usr/bin/true", "good");
+    let w = werk.to_str().unwrap();
+    write_bundle(w, &bundle_commit(w).unwrap(), &[BuiltUnit { kind: "product".into(), name: API.into(),
+        hash: good.1.clone(), src: good.0.clone(), file: API.into() }]).unwrap();
     if rows > 0 {
-        let dir = w.join("target/release-data");
+        let dir = werk.join("target/release-data");
         fs::create_dir_all(&dir).unwrap();
         let mut trig = String::from("<urn:wine-diary:domains:bottles> {\n");
         for i in 0..rows {
@@ -53,94 +155,79 @@ fn werk_with_drop(t: &Path, rows: usize) -> String {
         }
         trig.push_str("}\n");
         fs::write(dir.join("data.trig"), trig).unwrap();
-    } else {
-        fs::create_dir_all(w.join("target")).unwrap();
     }
-    w.to_string_lossy().into_owned()
+    (home, base, good.1)
 }
 
-/// A fixture product account whose installer loads any waiting drop (moves it to loaded/) and is
-/// healthy at once — the Chorus side (ship_product_data) is what this test exercises.
-fn account_loads(t: &Path) -> PathBuf {
-    let root = t.join("acct");
-    for d in ["inbox", "receipts", "bin", "logs"] {
-        fs::create_dir_all(root.join(d)).unwrap();
+fn set_deploy_env(home: &Path, root: &Path) {
+    std::env::set_var("CHORUS_HOME", home);
+    std::env::set_var("CHORUS_PRODUCT_ROOT", root);
+    std::env::set_var("CHORUS_PRODUCT_INSTALL_TIMEOUT_SECS", "20");
+    std::env::set_var("PRODUCT_DATA_TIMEOUT_SECS", "20");
+    std::env::set_var("CHORUS_DOOR", door_stub());
+    std::env::set_var("CHORUS_PRODUCT_ACCOUNT", me());
+}
+fn clear_deploy_env() {
+    for v in ["CHORUS_HOME", "CHORUS_PRODUCT_ROOT", "CHORUS_PRODUCT_INSTALL_TIMEOUT_SECS",
+              "PRODUCT_DATA_TIMEOUT_SECS", "CHORUS_DOOR", "CHORUS_PRODUCT_ACCOUNT"] {
+        std::env::remove_var(v);
     }
-    let dd = format!("{}/data-drops", root.display());
-    exec(&t.join("restart"), &format!("#!/bin/sh\nmkdir -p '{dd}/loaded'\nfor f in '{dd}'/*.trig; do [ -f \"$f\" ] && mv \"$f\" '{dd}/loaded/'; done\nexit 0\n"));
-    exec(&t.join("health"), "#!/bin/sh\nexit 0\n");
-    root
 }
 
-fn run_installer(t: &Path, root: &Path) {
-    Command::new(env!("CARGO_BIN_EXE_product-installer"))
-        .env("PRODUCT_ROOT", root)
-        .env("PRODUCT_RESTART", t.join("restart"))
-        .env("PRODUCT_HEALTH", t.join("health"))
-        .env("PRODUCT_HEALTH_TIMEOUT_SECS", "4")
-        .env("PRODUCT_DATA_TIMEOUT_SECS", "10")
-        .output()
-        .unwrap();
+/// The `.trig` files the account's installer moved into data-drops/loaded/ (the diary loaded them).
+fn loaded_drops(root: &Path) -> Vec<PathBuf> {
+    fs::read_dir(root.join("data-drops/loaded")).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "trig")).collect()
 }
-
-const ROWS: usize = 5;
 
 #[test]
-fn a_built_data_drop_is_shipped_to_the_prod_inbox_with_all_its_rows() {
+fn a_production_deploy_ships_the_build_data_drop_to_the_prod_inbox_with_all_its_rows() {
     let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let t = tmp("ships");
-    let root = account_loads(&t);
-    let werk = werk_with_drop(&t, ROWS);
-    // the real discovery path runs: product_data_drop finds the build's data.trig
-    assert_eq!(product_data_drop(&werk).as_deref(), Some(format!("{werk}/target/release-data/data.trig").as_str()),
-        "product_data_drop did not find the build's drop");
-    // the seam: on a fixture root, check_account honours the runner as the product account
-    std::env::set_var("CHORUS_PRODUCT_ACCOUNT", whoami());
-    std::env::set_var("PRODUCT_DATA_TIMEOUT_SECS", "20");
-    let rr = root.clone();
+    let card = 51660;
+    let (home, base, cdhash) = world(&t, card, ROWS);
+    let root = account(&t);
+    set_deploy_env(&home, &root);
+    let (stop, h) = watch(&t, &root);
+    let out = deploy(card, "silas", "canonical", &home, &base);
+    stop.store(true, Ordering::SeqCst);
+    h.join().unwrap();
+    clear_deploy_env();
 
-    // ship_product_data stages the drop then waits for the installer's receipt; run the installer
-    // concurrently (as launchd would, on the inbox changing) so the wait is answered.
-    let (tt, rc) = (t.clone(), root.clone());
-    let driver = std::thread::spawn(move || {
-        for _ in 0..300 {
-            if rc.join("receipts").read_dir().into_iter().flatten().flatten().next().is_some() {
-                break;
-            }
-            let waiting = fs::read_dir(rc.join("inbox")).into_iter().flatten().flatten()
-                .any(|e| e.file_name().to_string_lossy().ends_with(".tsv"));
-            if waiting { run_installer(&tt, &rc); }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    });
-
-    let out = ship_product_data(&werk, &rr.to_string_lossy(), "wine-diary", 5166);
-    driver.join().unwrap();
-
-    let (id, _receipt) = out.expect("ship_product_data ran").expect("a drop was built, so it ships Some");
-    // the drop reached the prod inbox and the account's installer loaded it
-    let loaded = root.join(DATA_DROPS).join(format!("loaded/{id}.trig"));
-    assert!(loaded.exists(),
-        "the drop was not shipped to the prod inbox and loaded: {:?}", fs::read_dir(root.join(DATA_DROPS)).into_iter().flatten().flatten().map(|e| e.file_name()).collect::<Vec<_>>());
+    out.expect("deploy-prod of the product and its data drop");
+    // the binary deployed
+    assert_eq!(live_cdhash(&root), cdhash, "the account's bin/ holds the bundled binary");
+    // and deploy_product_prod shipped the build's data drop: it reached the prod inbox and the
+    // account's installer loaded it (moved it to data-drops/loaded/). Deleting the ship call from
+    // deploy_product_prod — the exact AC2 mutant — leaves this empty and the test red.
+    let loaded = loaded_drops(&root);
+    assert_eq!(loaded.len(), 1, "the build's data drop did not reach the prod inbox and load: {loaded:?}");
     // the real-path row count: every bottle the build put in the drop reached the prod inbox, whole
-    let rows = fs::read_to_string(&loaded).unwrap().matches("#bottle-5166-").count();
-    assert_eq!(rows, ROWS, "the prod inbox holds {rows} bottle rows, not the {ROWS} the build shipped");
+    let rows = fs::read_to_string(&loaded[0]).unwrap().matches("#bottle-5166-").count();
+    assert_eq!(rows, ROWS, "the prod inbox loaded {rows} bottle rows, not the {ROWS} the build shipped");
     let _ = fs::remove_dir_all(&t);
 }
 
-/// NEGATIVE PROOF: with no data drop at the build location — the state a removed ship step, or a
-/// build that emitted no drop, leaves — `product_data_drop` finds nothing, the deploy ships none,
-/// and no data drop reaches the prod inbox.
+/// NEGATIVE PROOF: a deploy whose build made no data drop ships the binary and nothing else — no
+/// data drop reaches the account's data-drops/. The state a removed ship call, or a build with no
+/// data, both leave.
 #[test]
-fn no_built_drop_ships_nothing_to_the_inbox() {
+fn a_deploy_with_no_built_drop_ships_no_data_drop() {
     let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let t = tmp("none");
-    let root = account_loads(&t);
-    let werk = werk_with_drop(&t, 0); // the build made no drop
-    assert_eq!(product_data_drop(&werk), None, "there must be no drop to discover");
-    let out = ship_product_data(&werk, &root.to_string_lossy(), "wine-diary", 5166)
-        .expect("ok with no drop");
-    assert!(out.is_none(), "it shipped a drop when the build made none");
+    let card = 51661;
+    let (home, base, cdhash) = world(&t, card, 0); // the build made no data.trig
+    let root = account(&t);
+    set_deploy_env(&home, &root);
+    let (stop, h) = watch(&t, &root);
+    let out = deploy(card, "silas", "canonical", &home, &base);
+    stop.store(true, Ordering::SeqCst);
+    h.join().unwrap();
+    clear_deploy_env();
+
+    out.expect("deploy-prod of the product (no data drop)");
+    assert_eq!(live_cdhash(&root), cdhash, "the binary still deploys");
+    assert!(loaded_drops(&root).is_empty(), "a data drop loaded though the build made none");
     assert!(
         fs::read_dir(root.join("inbox")).into_iter().flatten().flatten()
             .all(|e| !e.file_name().to_string_lossy().ends_with(".data.trig")),

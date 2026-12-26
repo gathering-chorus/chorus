@@ -53,15 +53,32 @@ pub fn must_stop(lines: &[Line]) -> bool {
     lines.iter().any(|(level, _)| *level == "error")
 }
 
-/// #5166 — put the previous store back when the live store is missing after an interrupted swap.
-/// A warn when it was put back; an error when `.prev` exists but could not be renamed into place
-/// (then `must_stop` is true and the API does not open an empty store). A missing live with no
-/// `.prev` is a first run with no store yet, not a loss, so nothing is logged.
+/// #5166 — put the previous store back when the live store is GONE or has lost its data, before
+/// anything opens it: either an interrupted swap left only `.prev`, or a `load`/`dump` or a bad swap
+/// left an empty live over a `.prev` that still holds the data. Restoring here (the one recovery
+/// path, run at start and in the CLI path) is what keeps `.prev` from being deleted while the live
+/// store is empty, and lets the drop load onto the restored store the SAME start — no empty store is
+/// ever served, no crash loop, and the only copy is never lost.
+///   - A warn when `.prev` was put back.
+///   - An error (then `must_stop` is true, the API does not start) when `.prev` holds data but could
+///     not be renamed into place: the only copy is kept in `.prev` rather than an empty store served.
+///   - Nothing when there is no loss to recover: live has data, or live is empty but `.prev` holds
+///     nothing worth restoring, or there is no `.prev` at all (a first run).
+/// A live store that cannot be READ is never treated as empty and never deleted (conservative):
+/// `store_is_readably_empty` reports empty only after opening it and reading zero quads.
 fn ensure_live_present(live: &Path, prev: &Path, store_path: &str) -> Vec<Line> {
-    if live.exists() || !prev.exists() { return Vec::new(); }
+    if !prev.exists() { return Vec::new(); }
+    let gone = !live.exists();
+    let empty = !gone && store_is_readably_empty(live);
+    // live has data (or is unreadable, so we must not touch it): nothing to recover
+    if !gone && !empty { return Vec::new(); }
+    // `.prev` holds nothing worth restoring (conservative: an unreadable `.prev` counts as data, kept)
+    if empty && store_is_empty(prev) { return Vec::new(); }
+    // the empty live is as good as missing: remove it so the put-back renames into place
+    if empty { let _ = fs::remove_dir_all(live); }
     match fs::rename(prev, live) {
-        Ok(()) => vec![("warn", "the store was missing after an interrupted swap: the previous store is put back".to_string())],
-        Err(e) => vec![("error", format!("the store is missing after an interrupted swap and the previous store could not be put back ({e}): the API does not start, no data drop is loaded and {store_path} is left as it is"))],
+        Ok(()) => vec![("warn", "the live store was missing or empty and the previous store held the data: the previous store is put back before anything opens it".to_string())],
+        Err(e) => vec![("error", format!("the live store is missing or empty and the previous store could not be put back ({e}): the API does not start, so no empty store is served and the only copy is kept at {store_path}.prev"))],
     }
 }
 
@@ -82,6 +99,18 @@ fn store_is_empty(path: &Path) -> bool {
     match crate::store::Embedded::open(&path.to_string_lossy()).and_then(|e| e.quads()) {
         Ok(q) => q.is_empty(),
         Err(_) => true,
+    }
+}
+
+/// #5166 — true ONLY when the store at `path` opens and reads with zero quads: a store that is
+/// present but genuinely empty. The opposite stance to `store_is_empty` for the one decision where
+/// a false "empty" would DELETE the live store — an absent path or one that cannot be read is NOT
+/// readably empty, so a live store we cannot read is never removed and replaced by `.prev`.
+fn store_is_readably_empty(path: &Path) -> bool {
+    if !path.exists() { return false; }
+    match crate::store::Embedded::open(&path.to_string_lossy()).and_then(|e| e.quads()) {
+        Ok(q) => q.is_empty(),
+        Err(_) => false,
     }
 }
 
@@ -137,21 +166,9 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
     };
     match loaded {
         Ok(()) => {
-            // #5166 — never delete the previous store while the live store is empty: an interrupted
-            // swap or a `load`/`dump` build can leave an empty live over a real `.prev`, and deleting
-            // it here would lose the only copy. Put `.prev` back over the empty live instead, and
-            // leave the drop waiting so it applies to the restored store on the next start — never a
-            // permanent crash loop, never a lost copy. The guard fires ONLY when `.prev` actually
-            // holds data (`store_is_empty` is conservative): a `.prev` left empty after a swap, or a
-            // genuine first run, is not data to protect, so the normal swap proceeds below.
-            if store_is_empty(live) && !store_is_empty(&prev) {
-                let _ = fs::remove_dir_all(&side);
-                let _ = fs::remove_dir_all(live);
-                return match fs::rename(&prev, live) {
-                    Ok(()) => { out.push(("warn", format!("the live store at {store_path} was empty but {} held data: the previous store is put back and the {} data drop(s) wait for the next start", prev.display(), drops.len()))); out }
-                    Err(e) => { out.push(("error", format!("the live store at {store_path} is empty and {} holds data but could not be put back ({e}): the API does not start, so no empty store is served and the only copy is kept", prev.display()))); out }
-                };
-            }
+            // the empty-live-over-real-`.prev` recovery happens at the top (and the CLI path) in
+            // `ensure_live_present`, before the side copy is built — so here live already holds the
+            // restored data and this swap never deletes a `.prev` that is the only copy (#5166).
             let _ = fs::remove_dir_all(&prev);
             let swapped = (!live.exists() || fs::rename(live, &prev).is_ok()) && fs::rename(&side, live).is_ok();
             if !swapped {
