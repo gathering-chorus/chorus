@@ -169,7 +169,8 @@ fn negative_proof_a_generator_that_cannot_be_found_is_red_never_unrecorded_4522(
 /// #5169 — the WIRING proof: a target repo with a data step (designing/tools/build-release-data.sh)
 /// has its release drop written by a REAL build(), not by a direct call. build_product_data's own
 /// unit suite (product_page_build_5078.rs) calls the function directly, so it cannot prove the call
-/// site at lib.rs:1208 — deleting that call would leave those units green. This drives the whole
+/// site (build_product_data's call inside build_product) — deleting that call would leave those
+/// units green. This drives the whole
 /// build_product path and asserts target/release-data/data.trig is present after it, so removing the
 /// call turns THIS red. The drop sits under the ignored target/, so the werk stays clean.
 #[test]
@@ -187,7 +188,7 @@ fn a_target_repo_with_a_data_step_ships_its_release_drop_after_a_full_build_5169
     git(&werk, &["commit", "-q", "-m", "data step"]);
     let out = build(95169, "silas", &home, &base, "werk", &[]).expect("the product builds");
     assert!(out.starts_with("wine-diary-api="), "{out}");
-    // WIRING: a real build ran the data step and wrote the drop (the call at lib.rs:1208)
+    // WIRING: a real build ran the data step and wrote the drop (build_product_data's call in build_product)
     assert!(werk.join("target/release-data/data.trig").is_file(),
         "a real build must run the product's data step and write target/release-data/data.trig");
     // the drop is under the ignored target/, so the werk stays clean

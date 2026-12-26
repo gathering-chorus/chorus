@@ -1270,15 +1270,26 @@ pub fn build_product_page(werk_s: &str) -> R<Option<String>> {
 /// step that failed, or the missing drop.
 pub fn build_product_data(werk_s: &str) -> R<Option<String>> {
     let rd = Path::new(werk_s).join("target/release-data");
-    let _ = fs::remove_dir_all(&rd); // a stale drop never survives into this build (#5169 AC2)
+    // a stale drop never survives into this build (#5169 AC2). A removal that FAILS for any reason
+    // other than "nothing there" is fatal — swallowing it would leave the old drop on disk, and the
+    // no-script path below would then return Ok(None) while that stale file still sits where the
+    // deploy reads it (a silent stale ship). NotFound (nothing to clear) is the ordinary case.
+    match fs::remove_dir_all(&rd) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("data: cannot clear a stale {}: {e}", rd.display())),
+    }
     let script = Path::new(werk_s).join("designing/tools/build-release-data.sh");
     if !script.is_file() { return Ok(None); } // the product has no data step
     fs::create_dir_all(&rd).map_err(|e| format!("data: cannot make {}: {e}", rd.display()))?;
     let out = rd.join("data.trig");
     let (sc, o) = (path(&script)?, path(&out)?);
-    run_in_env(werk_s, &[], "bash", &[sc, werk_s, o]).map_err(|e| format!("data: build-release-data.sh: {e}"))?;
-    if !out.is_file() {
-        return Err(format!("data: build-release-data.sh exited 0 but left no {}, so there is no data drop to ship", out.display()));
+    run_in_env(werk_s, &[], "bash", &[sc, werk_s, o]).map_err(|e| format!("data: build-release-data.sh failed: {e}"))?;
+    // the drop must exist AND be non-empty: a script that exits 0 but writes nothing, or a
+    // zero-byte/truncated file, is not a data drop and must never ship as the release's data.
+    match fs::metadata(&out) {
+        Ok(m) if m.len() > 0 => {}
+        _ => return Err(format!("data: build-release-data.sh produced no usable drop at {} (missing or empty), so there is nothing to ship", out.display())),
     }
     Ok(Some(path(&out)?.to_string()))
 }
