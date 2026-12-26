@@ -1206,6 +1206,9 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
     let hash = signed_cdhash(&src).map_err(|e| fail("cdhash", format!("{product}: {e}")))?;
     // #5078 AC3 — the page is built with the API: the demo and the release both need web/dist
     let page = build_product_page(werk_s).map_err(|e| fail("page", format!("{product}: {e}")))?;
+    // #5169 — and the data drop, parallel to the page: a product with a data step writes its
+    // release drop to target/release-data/data.trig, which the prod deploy then ships (#5168).
+    let data = build_product_data(werk_s).map_err(|e| fail("data", format!("{product}: {e}")))?;
     // the land reads which generator built the binary from the bundle itself, as an
     // entry the bundle check hashes (Kade 10:14): an edited record fails verify_bundle
     let gen_dir = lock_dir.join(format!("generator-{}", std::process::id()));
@@ -1231,6 +1234,7 @@ fn build_product(home: &Path, role: &str, card: u64, trace: &str, werk_s: &str, 
     jsonl(home, role, card, trace, "bundle.written", &format!(",\"dir\":\"{}\",\"units\":2", dir));
     println!("bundle: {}", dir);
     if let Some(p) = &page { println!("page: {p}"); }
+    if let Some(d) = &data { println!("data: {d}"); }
     let summary = format!("{binary}={hash}");
     let gen_path = athena_gen.as_str();
     jsonl(home, role, card, trace, "build.completed", &format!(
@@ -1256,6 +1260,38 @@ pub fn build_product_page(werk_s: &str) -> R<Option<String>> {
         return Err(format!("web: npm run build left no {}/index.html, so there is no page to serve or ship", dist.display()));
     }
     Ok(Some(path(&dist)?.to_string()))
+}
+
+/// #5169 — a target repo with a data step (designing/tools/build-release-data.sh) builds its
+/// release data drop, parallel to the page: werk-build runs the script with the repo root and the
+/// output path, and on exit 0 with the file written, target/release-data/data.trig is the drop the
+/// prod deploy ships (werk-deploy's product_data_drop reads exactly that path). A stale drop from an
+/// earlier build never survives into this one. Ok(None): the product has no data step. Err names the
+/// step that failed, or the missing drop.
+pub fn build_product_data(werk_s: &str) -> R<Option<String>> {
+    let rd = Path::new(werk_s).join("target/release-data");
+    // a stale drop never survives into this build (#5169 AC2). A removal that FAILS for any reason
+    // other than "nothing there" is fatal — swallowing it would leave the old drop on disk, and the
+    // no-script path below would then return Ok(None) while that stale file still sits where the
+    // deploy reads it (a silent stale ship). NotFound (nothing to clear) is the ordinary case.
+    match fs::remove_dir_all(&rd) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("data: cannot clear a stale {}: {e}", rd.display())),
+    }
+    let script = Path::new(werk_s).join("designing/tools/build-release-data.sh");
+    if !script.is_file() { return Ok(None); } // the product has no data step
+    fs::create_dir_all(&rd).map_err(|e| format!("data: cannot make {}: {e}", rd.display()))?;
+    let out = rd.join("data.trig");
+    let (sc, o) = (path(&script)?, path(&out)?);
+    run_in_env(werk_s, &[], "bash", &[sc, werk_s, o]).map_err(|e| format!("data: build-release-data.sh failed: {e}"))?;
+    // the drop must exist AND be non-empty: a script that exits 0 but writes nothing, or a
+    // zero-byte/truncated file, is not a data drop and must never ship as the release's data.
+    match fs::metadata(&out) {
+        Ok(m) if m.len() > 0 => {}
+        _ => return Err(format!("data: build-release-data.sh produced no usable drop at {} (missing or empty), so there is nothing to ship", out.display())),
+    }
+    Ok(Some(path(&out)?.to_string()))
 }
 
 /// #4522 — the file in a product bundle's generator entry naming the generator that

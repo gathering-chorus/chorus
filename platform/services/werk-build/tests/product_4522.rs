@@ -165,3 +165,34 @@ fn negative_proof_a_generator_that_cannot_be_found_is_red_never_unrecorded_4522(
     assert!(!base.join("silas-94526/target/api").exists(), "nothing generated without a known generator");
     let _ = fs::remove_dir_all(&t);
 }
+
+/// #5169 — the WIRING proof: a target repo with a data step (designing/tools/build-release-data.sh)
+/// has its release drop written by a REAL build(), not by a direct call. build_product_data's own
+/// unit suite (product_page_build_5078.rs) calls the function directly, so it cannot prove the call
+/// site (build_product_data's call inside build_product) — deleting that call would leave those
+/// units green. This drives the whole
+/// build_product path and asserts target/release-data/data.trig is present after it, so removing the
+/// call turns THIS red. The drop sits under the ignored target/, so the werk stays clean.
+#[test]
+fn a_target_repo_with_a_data_step_ships_its_release_drop_after_a_full_build_5169() {
+    let (home, base, t) = world("data", "wine-diary", 95169, true, true);
+    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    seams(&t);
+    std::env::set_var("ATHENA_GEN", fake_athena_gen(&t));
+    // the product's data step, committed into the werk so a real build finds it on disk
+    let werk = base.join("silas-95169");
+    let script = werk.join("designing/tools/build-release-data.sh");
+    write(&script, "#!/bin/sh\nmkdir -p \"$(dirname \"$2\")\"\nprintf 'drop\\n' > \"$2\"\n");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&werk, &["add", "-A"]);
+    git(&werk, &["commit", "-q", "-m", "data step"]);
+    let out = build(95169, "silas", &home, &base, "werk", &[]).expect("the product builds");
+    assert!(out.starts_with("wine-diary-api="), "{out}");
+    // WIRING: a real build ran the data step and wrote the drop (build_product_data's call in build_product)
+    assert!(werk.join("target/release-data/data.trig").is_file(),
+        "a real build must run the product's data step and write target/release-data/data.trig");
+    // the drop is under the ignored target/, so the werk stays clean
+    let st = Command::new("git").arg("-C").arg(&werk).args(["status", "--porcelain"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&st.stdout).trim().is_empty(), "the werk is dirty: {}", String::from_utf8_lossy(&st.stdout));
+    let _ = fs::remove_dir_all(&t);
+}
