@@ -53,6 +53,100 @@ pub fn must_stop(lines: &[Line]) -> bool {
     lines.iter().any(|(level, _)| *level == "error")
 }
 
+/// #5166 — put the previous store back when the live store is GONE or reads EMPTY, before anything
+/// opens it: an interrupted swap left only `.prev`, or a `load`/`dump` or a bad swap left an empty
+/// live over a `.prev` that still holds the data. This is the one recovery path, run at start and in
+/// the CLI path, so `.prev` is never deleted while the live store is empty and the drop loads onto
+/// the restored store the SAME start — no empty store is served, no crash loop, the only copy kept.
+/// Every choice is driven by READING each store (`store_state`), and the LIVE store's state is
+/// decided FIRST — never by guessing:
+///   - live holds data: nothing to recover, open it as it is.
+///   - live is present but cannot be READ (it opens then fails mid-read, or will not open at all):
+///     STOP. A corrupt store is never served, and — the run-4 data-loss fix — `load_at_start` never
+///     reaches the swap that would delete the good `.prev` while standing on an unreadable live.
+///   - live is gone or reads empty: put `.prev` back when it holds the data (a warn), or STOP when
+///     the only copy must be kept rather than an empty store served (`.prev` held data but could not
+///     be renamed in, the empty live could not be cleared first, or `.prev` cannot be read); nothing
+///     when `.prev` reads empty or there is no `.prev` (a first run).
+/// Every error makes `must_stop` true, so the API does not start and no empty or corrupt store is
+/// ever served.
+fn ensure_live_present(live: &Path, prev: &Path, store_path: &str) -> Vec<Line> {
+    match store_state(live) {
+        // live holds data: nothing to recover, open it as it is
+        StoreState::HasData => Vec::new(),
+        // live is present but cannot be READ: never serve a corrupt store, and never let the swap in
+        // `load_at_start` run over it — that swap deletes `.prev`, so standing on an unreadable live
+        // would lose the only readable copy. Stop, leaving live and `.prev` exactly as they are.
+        StoreState::Unreadable => vec![("error", format!("the live store at {store_path} is present but its contents cannot be read (corrupt or damaged): the API does not start, so no corrupt store is served and the live store is left untouched for a human to recover"))],
+        // live is gone or reads empty: recover from `.prev` if it holds the data
+        StoreState::Empty => {
+            if !prev.exists() { return Vec::new(); }
+            let gone = !live.exists();
+            match store_state(prev) {
+                // `.prev` holds nothing worth restoring: the absent or empty live is served as it is
+                StoreState::Empty => Vec::new(),
+                // `.prev` holds the data: clear the empty live (confirming it cleared) and put it back
+                StoreState::HasData => {
+                    if !gone {
+                        if let Err(e) = fs::remove_dir_all(live) {
+                            return vec![("error", format!("the live store is empty and could not be cleared to put the previous store back ({e}): the API does not start, so no empty store is served and the only copy is kept at {store_path}.prev"))];
+                        }
+                    }
+                    match fs::rename(prev, live) {
+                        Ok(()) => vec![("warn", "the live store was missing or empty and the previous store held the data: the previous store is put back before anything opens it".to_string())],
+                        Err(e) => vec![("error", format!("the live store is missing or empty and the previous store could not be put back ({e}): the API does not start, so no empty store is served and the only copy is kept at {store_path}.prev"))],
+                    }
+                }
+                // `.prev` is present but cannot be READ: we cannot confirm the empty live is safe to
+                // serve, and must not guess — stop, keeping the only copy at `.prev` for recovery
+                StoreState::Unreadable => vec![("error", format!("the live store is missing or empty and the previous store at {store_path}.prev cannot be read to recover it: the API does not start, so no empty store is served and the only copy is kept"))],
+            }
+        }
+    }
+}
+
+/// #5166 — the interrupted-swap recovery on its own, so the `load`/`dump` CLI path can run it before
+/// it opens the store and never build an empty one ahead of the put-back. Embedded stores only.
+pub fn restore_if_interrupted(store_kind: &str, store_path: &str) -> Vec<Line> {
+    if store_kind != "embedded" { return Vec::new(); }
+    let store_path = match store_path.trim_end_matches('/') { "" => store_path, p => p };
+    ensure_live_present(Path::new(store_path), Path::new(&format!("{store_path}.prev")), store_path)
+}
+
+/// #5166 — the readable state of an embedded store, for the one decision (put `.prev` back over a
+/// missing or empty live store) that must never serve an empty store nor delete the only copy. One
+/// function, one source of truth: the two helpers of opposite sense this replaces each collapsed a
+/// store they could not open into a single bool, so a corrupt or locked store read as "empty" one
+/// way and "has data" the other. Reading drives the choice — a store that will not open is
+/// `Unreadable`, never silently `Empty`.
+enum StoreState {
+    /// absent, an empty directory, or opens with zero quads — nothing we would lose
+    Empty,
+    /// opens and reads one or more quads
+    HasData,
+    /// present, but its contents will not open or read (corrupt or damaged) — never guessed about.
+    /// A read-only probe does not take the engine's write lock, so this is about unreadable DATA, not
+    /// a store another process holds open.
+    Unreadable,
+}
+
+fn store_state(path: &Path) -> StoreState {
+    if !path.exists() { return StoreState::Empty; }
+    match fs::read_dir(path) {
+        Ok(mut it) => if it.next().is_none() { return StoreState::Empty; },
+        Err(_) => return StoreState::Unreadable,
+    }
+    // probe READ-ONLY: a read-write open would create a fresh store inside a damaged directory
+    // (writing CURRENT/MANIFEST and letting the engine delete the old data files), so the probe
+    // itself would destroy the diary and then report it Empty. `open_read_only` creates nothing —
+    // a store that cannot be opened for reading is Unreadable, never silently Empty (#5166 run-5).
+    match crate::store::Embedded::open_read_only(&path.to_string_lossy()).and_then(|e| e.quads()) {
+        Ok(q) if q.is_empty() => StoreState::Empty,
+        Ok(_) => StoreState::HasData,
+        Err(_) => StoreState::Unreadable,
+    }
+}
+
 /// Load every waiting drop into the store at `store_path` (embedded stores only), all or none.
 /// A loaded drop moves to loaded/, a refused one to refused/ and then gets its `.why`. A drop whose
 /// move fails, or that waits behind a store that is not embedded, stays waiting and is named in a
@@ -65,15 +159,12 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
     let side = PathBuf::from(format!("{store_path}.new"));
     let prev = PathBuf::from(format!("{store_path}.prev"));
     // a start that was stopped between the two renames of a swap left only the previous store:
-    // put it back before anything opens the store, so the next open never builds an empty one
-    if store_kind == "embedded" && !live.exists() && prev.exists() {
-        if let Err(e) = fs::rename(&prev, live) {
-            // the previous store is the only copy: touch nothing, load nothing, and do not serve,
-            // since opening the store now would build an empty one at the live path
-            out.push(("error", format!("the store is missing after an interrupted swap and the previous store could not be put back ({e}): the API does not start, no data drop is loaded and {} is left as it is", prev.display())));
-            return out;
-        }
-        out.push(("warn", "the store was missing after an interrupted swap: the previous store is put back".to_string()));
+    // put it back before anything opens the store, so the next open never builds an empty one (#5166)
+    if store_kind == "embedded" {
+        let rec = ensure_live_present(live, &prev, store_path);
+        let stop = must_stop(&rec);
+        out.extend(rec);
+        if stop { return out; }
     }
     let drops = waiting(dir);
     if drops.is_empty() { return out; }
@@ -108,17 +199,33 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
     };
     match loaded {
         Ok(()) => {
+            // the empty-live-over-real-`.prev` recovery happens at the top (and the CLI path) in
+            // `ensure_live_present`, before the side copy is built — so here live already holds the
+            // restored data and this swap never deletes a `.prev` that is the only copy (#5166).
             let _ = fs::remove_dir_all(&prev);
             let swapped = (!live.exists() || fs::rename(live, &prev).is_ok()) && fs::rename(&side, live).is_ok();
             if !swapped {
-                if !live.exists() && prev.exists() { let _ = fs::rename(&prev, live); }
+                // #5166 — the swap failed; if it left the live store missing, put the previous one
+                // back, and if that cannot be done, stop (the old bug here swallowed the put-back and
+                // started anyway, serving an empty store).
+                let rec = ensure_live_present(live, &prev, store_path);
+                let stop = must_stop(&rec);
+                out.extend(rec);
                 let _ = fs::remove_dir_all(&side);
+                if stop { return out; }
                 let why = "the drops loaded into the side copy but the swap failed: the store is unchanged".to_string();
                 let stuck = refuse_all(&|_| why.clone());
                 out.push(("warn", format!("{} data drop(s) refused: {why}", drops.len())));
                 still_waiting(&mut out, stuck);
                 return out;
             }
+            // the swap is complete and live holds the new data, so `.prev` is now a FINISHED backup,
+            // not an interrupted swap — remove it. This keeps the invariant the recovery keys on: a
+            // present `.prev` means an unfinished swap whose only copy is `.prev` (restore it), never
+            // an old backup that would be put back over a store someone emptied on purpose (run-6
+            // review drops.rs:220). With `.prev` gone after each swap, the pre-swap remove above is a
+            // no-op in steady state, so it is never a standing failure point (run-6 review drops.rs:203).
+            let _ = fs::remove_dir_all(&prev);
             let stuck: Vec<PathBuf> = drops.iter().filter(|d| !move_into(d, &dir.join("loaded"))).cloned().collect();
             out.push(("info", format!("{} data drop(s) loaded and swapped in whole: {}", drops.len(), names(&drops))));
             if !stuck.is_empty() {
@@ -176,6 +283,9 @@ mod tests {
         let q = quads(&s);
         assert!(q.contains("dropped") && q.contains("kept"), "both the old rows and the drop: {q}");
         assert!(d.join("loaded/1-data.trig").exists() && !d.join("1-data.trig").exists());
+        // a finished swap removes `.prev`, so a present `.prev` always means an interrupted swap to
+        // recover — never a stale backup the empty-live recovery would spuriously restore (review 220)
+        assert!(!Path::new(&format!("{s}.prev")).exists(), "a finished swap left .prev behind");
         // a restart loads nothing twice
         assert!(load_at_start("embedded", &s, &d).is_empty());
         let _ = fs::remove_dir_all(&t);
@@ -220,13 +330,16 @@ mod tests {
     #[test]
     fn negative_proof_a_side_copy_that_fails_refuses_every_drop_and_touches_nothing() {
         let t = tmp("side");
-        let s = t.join("store").to_string_lossy().into_owned();
-        fs::write(&s, "not a store").unwrap();
+        let s = store_with_old(&t);                            // a valid, readable live store with data
+        let before = quads(&s);
+        // the side-copy path is a plain file, so the side copy cannot be made — a side-copy failure
+        // over a perfectly readable live store: the live is untouched and every drop is refused
+        fs::write(format!("{s}.new"), "blocks the side copy").unwrap();
         let d = t.join("data-drops"); fs::create_dir_all(&d).unwrap();
         fs::write(d.join("1-data.trig"), NEW).unwrap();
         let out = load_at_start("embedded", &s, &d);
         assert!(out[0].1.contains("side copy of the store could not be made") && out[0].0 == "warn", "{out:?}");
-        assert_eq!(fs::read_to_string(&s).unwrap(), "not a store", "the store was touched");
+        assert_eq!(quads(&s), before, "the store was touched");
         assert!(waiting(&d).is_empty(), "a drop was left waiting");
         assert!(d.join("refused/1-data.trig").exists() && d.join("refused/1-data.trig.why").exists());
         let _ = fs::remove_dir_all(&t);
@@ -271,6 +384,29 @@ mod tests {
         assert!(d.join("1-data.trig").exists(), "the drop left data-drops/ without an outcome");
         assert!(d.join("loaded").is_file(), "a loaded/ copy appeared");
         assert!(!must_stop(&out), "{out:?}");
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    /// NEGATIVE PROOF on the REAL engine (#5166 run-6 review drops.rs:43): a store whose CURRENT is
+    /// gone reads Unreadable and the API STOPS across restarts, and the read-only probe creates
+    /// nothing. This runs against the real oxigraph store in every generated crate (not only the
+    /// hand-written stub), so the "proven against oxigraph 0.5.11" claim is checked in the repo.
+    #[test]
+    fn a_damaged_real_store_stays_unreadable_and_is_never_rewritten() {
+        let t = tmp("real-damaged");
+        let s = store_with_old(&t); // a real store with data
+        let prev = format!("{s}.prev");
+        crate::store::Embedded::open(&prev).unwrap().load_trig(OLD.as_bytes()).unwrap(); // .prev holds data
+        fs::remove_file(Path::new(&s).join("CURRENT")).unwrap(); // damage: the manifest pointer is gone
+        let d = t.join("data-drops");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("1-data.trig"), NEW).unwrap();
+        for _ in 0..2 {
+            let out = load_at_start("embedded", &s, &d);
+            assert!(must_stop(&out), "a damaged real store must stop, not be rewritten: {out:?}");
+            assert!(!Path::new(&s).join("CURRENT").exists(), "the read-only probe re-created CURRENT on the real store");
+            assert!(Path::new(&prev).exists(), ".prev was deleted over a damaged live store");
+        }
         let _ = fs::remove_dir_all(&t);
     }
 

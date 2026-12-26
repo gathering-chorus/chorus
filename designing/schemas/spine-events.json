@@ -2533,6 +2533,18 @@
         "ingress": "What was done: unchanged, or the route written and the tunnel reloaded"
       }
     },
+    "deploy.data": {
+      "producer": "deploys",
+      "category": "fact",
+      "version": "1",
+      "vertebra": "operations",
+      "source": "werk",
+      "description": "#5166 AC2 — a target repo's deploy-prod shipped the product's data drop to its prod inbox (the installer loads it into data-drops/ at the API's next start).",
+      "fields": {
+        "product": "The product whose data drop was shipped",
+        "drop": "The shipped data drop's release id"
+      }
+    },
     "deployment.manifest.failed": {
       "producer": "deploys",
       "category": "fact",
