@@ -158,7 +158,7 @@ pub fn viewer_iri(principal: &str) -> Option<String> {
 }
 
 /// The graph pattern for `w`, over the row `?s` in `graph`.
-pub fn where_pattern(w: &Where, class: &ClassDef, viewer: Option<&str>) -> String {
+pub fn where_pattern(w: &Where, class: &ClassDef) -> String {
     let graph = class.graph;
     let mut out = String::new();
     for (i, (field, value)) in w.eq.iter().enumerate() {
@@ -175,19 +175,6 @@ pub fn where_pattern(w: &Where, class: &ClassDef, viewer: Option<&str>) -> Strin
     }
     if let Some((field, _)) = &w.sort {
         out.push_str(&format!("OPTIONAL {{ GRAPH <{graph}> {{ ?s {} ?ord }} }} ", pred(class, field)));
-    }
-    if let Some(q) = &w.q {
-        // #5069 AC12 (Jeff's "Italian, May") — every word of q must be found; a word is found in
-        // the row's own text, or (AC8) at the end of a path its shape declares. q enters the query
-        // only through lit(), and both sides are lower-cased (Wren 19:12).
-        for word in q.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()) {
-            let m = month_of(word);
-            let mut found = vec![format!("EXISTS {{ GRAPH <{graph}> {{ ?s ?qp ?qo }} FILTER({}) }}", text_matches("?qo", word, m))];
-            for (k, (_, steps)) in crate::model::SEARCH_PATHS.iter().filter(|(c, _)| *c == class.name).enumerate() {
-                found.push(path_pattern(k, steps, word, m, viewer));
-            }
-            out.push_str(&format!("FILTER( {} ) ", found.join(" || ")));
-        }
     }
     out
 }
@@ -215,34 +202,6 @@ fn text_matches(v: &str, word: &str, month: Option<u32>) -> String {
     let named = format!("REGEX(STR({v}), {}, \"i\")", lit(&format!("(^|[^a-z])({w}|{name})([^a-z]|$)")));
     let text = if w == name { named } else { format!("({contains} || {named})") };
     format!("isLiteral({v}) && ({date} || {text})")
-}
-
-/// #5069 AC8 — one declared search path as an EXISTS: from the row `?s`, each step forward or
-/// back, through rows the viewer may read (every hop: the same visibility rule as a row read),
-/// to a text that holds the search word (text_matches). `k` keeps each path's names apart.
-fn path_pattern(k: usize, steps: &[(&str, bool)], word: &str, month: Option<u32>, viewer: Option<&str>) -> String {
-    let mut body = String::new();
-    let var = |i: usize| if i == 0 { "?s".to_string() } else { format!("?sp{k}_{i}") };
-    for (i, (p, inverse)) in steps.iter().enumerate() {
-        let (from, to) = (var(i), var(i + 1));
-        if *inverse {
-            body.push_str(&format!("GRAPH ?sg{k}_{i} {{ {to} <{p}> {from} }} "));
-        } else {
-            body.push_str(&format!("GRAPH ?sg{k}_{i} {{ {from} <{p}> {to} }} "));
-        }
-        // every row the path passes through (not the start, which the read already filters,
-        // and not the text at the end) must be one the viewer may read
-        if i + 1 < steps.len() {
-            if let Some(v) = viewer {
-                let hop = var(i + 1);
-                body.push_str(&format!("GRAPH ?sr{k}_{i} {{ {hop} a ?st{k}_{i} }} "));
-                body.push_str(&seen_by_hop(v, &hop, &format!("?sr{k}_{i}"), &format!("{k}_{i}")));
-                body.push(' ');
-            }
-        }
-    }
-    let end = var(steps.len());
-    format!("EXISTS {{ {body}FILTER({}) }}", text_matches(&end, word, month))
 }
 
 /// #5069 AC8 — the visibility rule `seen_by` writes for `?s` in a named graph, for any row
@@ -787,6 +746,79 @@ impl Sparql {
         Ok(false)
     }
 
+    /// #5174 — V, the search's visible set: every row IRI this viewer may read, in any class and
+    /// graph, by the same `seen_by` rule (a row it owns, or one a Read/Write Permission names for
+    /// it). Computed ONCE per search; the walk then gates each path hop against it. No `reads_all`
+    /// here on purpose: a role's read-all covers only its own class's rows, never the linked rows a
+    /// path passes through (review 19:21), so those stay checked and hidden.
+    fn visible_set(&self, viewer: &str) -> Result<std::collections::HashSet<String>, String> {
+        let hop = seen_by_hop(viewer, "?v", "?vg", "V");
+        let rows = self.select(&format!("SELECT DISTINCT ?v WHERE {{ GRAPH ?vg {{ ?v a ?vt }} {hop} }}"))?;
+        Ok(rows.iter().filter_map(|r| r["v"]["value"].as_str().map(String::from)).collect())
+    }
+
+    /// #5174 — rows of `class` whose OWN text holds the word (the direct, non-path match), one scan.
+    fn rows_matching_text(&self, class: &ClassDef, word: &str, month: Option<u32>) -> Result<std::collections::HashSet<String>, String> {
+        let q = format!("SELECT DISTINCT ?s WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> ; ?p ?o }} FILTER({f}) }}",
+            g = class.graph, c = class.name, f = text_matches("?o", word, month));
+        Ok(self.select(&q)?.iter().filter_map(|r| r["s"]["value"].as_str().map(String::from)).collect())
+    }
+
+    /// #5174 — one declared path, walked BACK from the matching end literal to the class row `?s`,
+    /// over flat per-predicate scans joined in hash sets. The planner would not push the selective
+    /// text match down (search was O(rows × paths), 18–120 s at 2,000), so the join is done here.
+    /// The last step is always forward onto text (the model enforces it). Each intermediate hop row
+    /// must be visible; `?s` itself is gated later by `seen_by`.
+    fn walk_back(&self, steps: &[(&str, bool)], word: &str, month: Option<u32>, visible: Option<&std::collections::HashSet<String>>) -> Result<std::collections::HashSet<String>, String> {
+        use std::collections::{HashMap, HashSet};
+        let n = steps.len();
+        // #5174 — one gate point for every hop's visibility check; AC2's #3734 HOP_OFF swaps this
+        // `= visible` to `= visible.filter(|_| false)`, dropping all hop gating so a private hop leaks.
+        let gate = visible;
+        let (lp, _linv) = steps[n - 1];
+        let end = format!("SELECT DISTINCT ?r WHERE {{ GRAPH ?g {{ ?r <{lp}> ?lit }} FILTER({}) }}", text_matches("?lit", word, month));
+        let mut frontier: HashSet<String> = self.select(&end)?.iter().filter_map(|r| r["r"]["value"].as_str().map(String::from)).collect();
+        // the row that holds the end literal is itself a hop, unless it is `?s` (a one-step path)
+        if n - 1 > 0 { if let Some(v) = gate { frontier.retain(|r| v.contains(r)); } }
+        for idx in (0..n - 1).rev() {
+            let (p, inv) = steps[idx];
+            let pairs = self.select(&format!("SELECT ?a ?b WHERE {{ GRAPH ?g {{ ?a <{p}> ?b }} }}"))?;
+            let mut back: HashMap<String, Vec<String>> = HashMap::new();
+            for r in &pairs {
+                if let (Some(a), Some(b)) = (r["a"]["value"].as_str(), r["b"]["value"].as_str()) {
+                    // forward var(idx) <p> var(idx+1): key var(idx+1)=b → var(idx)=a;
+                    // inverse var(idx+1) <p> var(idx): key var(idx+1)=a → var(idx)=b
+                    let (key, val) = if inv { (a, b) } else { (b, a) };
+                    back.entry(key.to_string()).or_default().push(val.to_string());
+                }
+            }
+            let mut next: HashSet<String> = HashSet::new();
+            for f in &frontier { if let Some(vs) = back.get(f) { next.extend(vs.iter().cloned()); } }
+            frontier = next;
+            if idx > 0 { if let Some(v) = gate { frontier.retain(|r| v.contains(r)); } }
+        }
+        Ok(frontier)
+    }
+
+    /// #5174 — the search (`q`): the class rows matching every word (words AND), each word found in
+    /// the row's own text OR at the end of a declared path (paths OR within a word). Flat scans +
+    /// hash sets, replacing the per-candidate SPARQL path EXISTS; the caller gates `?s` and pages.
+    pub(crate) fn search_ids(&self, class: &ClassDef, visible: Option<&std::collections::HashSet<String>>, q: &str) -> Result<Vec<String>, String> {
+        use std::collections::HashSet;
+        let mut acc: Option<HashSet<String>> = None;
+        for word in q.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()) {
+            let m = month_of(word);
+            let mut set = self.rows_matching_text(class, word, m)?;
+            for (_, steps) in crate::model::SEARCH_PATHS.iter().filter(|(cn, _)| *cn == class.name) {
+                set.extend(self.walk_back(steps, word, m, visible)?);
+            }
+            acc = Some(match acc { Some(a) => a.intersection(&set).cloned().collect(), None => set });
+        }
+        let mut ids: Vec<String> = acc.unwrap_or_default().into_iter().collect();
+        ids.sort();
+        Ok(ids)
+    }
+
     /// #4716 — the predicates a row has now, for a door write that replaces it whole.
     fn predicates(&self, graph: &str, subject: &str) -> Result<Vec<String>, String> {
         let rows = self.engine.select(&format!("SELECT DISTINCT ?p WHERE {{ GRAPH <{graph}> {{ <{subject}> ?p ?o }} }}"))?;
@@ -830,7 +862,27 @@ impl RowStore for Sparql {
         // filter is lifted, but the hops of a search path stay checked as this viewer (review
         // 19:21: the role covers this class, never the other rows a path passes through)
         let row_viewer = match viewer { Some(v) if self.reads_all(class, v)? => None, v => v };
-        let f = format!("{} {}", row_viewer.map(|v| seen_by(v, g)).unwrap_or_default(), where_pattern(w, class, viewer));
+        // #5174 — the search (q) is resolved by a Rust WALK (search_ids) over flat per-predicate
+        // scans joined in hash sets, not a per-candidate SPARQL path EXISTS (which oxigraph planned
+        // as O(rows × paths), 18–120 s at 2,000 linked rows). The walk yields the matching row IRIs;
+        // the row gate, field filters, sort and page then run in SPARQL over a small VALUES ?s set.
+        // The walk's hops gate by V (seen_by, no reads_all), so a founder's read-all never widens a
+        // hop. AC1's #3734 negative proof (WALK_OFF) injects a sleep into search_ids; the budget reds.
+        let q_values: Option<String> = match w.q.as_deref() {
+            // a blank or whitespace-only q has no words: it is no search filter at all (every row),
+            // exactly as the old q-block left `out` empty — not an empty VALUES that matches nothing.
+            Some(q) if q.split(|c: char| c.is_whitespace() || c == ',').any(|w| !w.is_empty()) => {
+                let visible = match viewer { Some(v) => Some(self.visible_set(v)?), None => None };
+                let ids = self.search_ids(class, visible.as_ref(), q)?;
+                Some(format!("VALUES ?s {{ {} }}", ids.iter().map(|i| format!("<{i}> ")).collect::<String>()))
+            }
+            _ => None,
+        };
+        let wq = Where { q: None, ..w.clone() };
+        let f = format!("{} {} {}",
+            row_viewer.map(|v| seen_by(v, g)).unwrap_or_default(),
+            q_values.unwrap_or_default(),
+            where_pattern(&wq, class));
         let count = self.select(&format!("SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> }} {f} }}"))?;
         let total = count.first().and_then(|r| r["n"]["value"].as_str()).and_then(|n| n.parse().ok()).unwrap_or(0);
         // a sorted read keeps the store's order; an unsorted page is sorted by name, as list does

@@ -87,10 +87,12 @@ const ALL: [&str; 3] = [
     "search_probe_5069_ac8_undeclared_unknown_and_strange_find_nothing",
 ];
 
-/// NEGATIVE PROOF: no hop check (a path through someone else's row matches).
-const HOP_OFF: (&str, &str, &str) = ("src/store.rs", "            if let Some(v) = viewer {\n                let hop = var(i + 1);", "            if let Some(v) = viewer.filter(|_| false) {\n                let hop = var(i + 1);");
-/// NEGATIVE PROOF: no declared paths (own text only, as before).
-const PATHS_OFF: (&str, &str, &str) = ("src/store.rs", "crate::model::SEARCH_PATHS.iter().filter(|(c, _)| *c == class.name)", "crate::model::SEARCH_PATHS.iter().filter(|(c, _)| *c == class.name && false)");
+/// NEGATIVE PROOF (AC2): drop the walk's hop-visibility gate (a path through someone else's row matches).
+const HOP_OFF: (&str, &str, &str) = ("src/store.rs", "let gate = visible;", "let gate = visible.filter(|_| false);");
+/// NEGATIVE PROOF (AC8): no declared paths in the walk (own text only, as before).
+const PATHS_OFF: (&str, &str, &str) = ("src/store.rs", "crate::model::SEARCH_PATHS.iter().filter(|(cn, _)| *cn == class.name)", "crate::model::SEARCH_PATHS.iter().filter(|(cn, _)| *cn == class.name && false)");
+/// NEGATIVE PROOF (AC1, #3734): a real 1200 ms sleep inside the Rust walk — the budget case goes red.
+const WALK_OFF: (&str, &str, &str) = ("src/store.rs", "let mut acc: Option<HashSet<String>> = None;", "std::thread::sleep(std::time::Duration::from_millis(1200)); let mut acc: Option<HashSet<String>> = None;");
 
 #[test]
 fn ac8_search_follows_declared_paths_through_readable_rows_5069() {
@@ -162,4 +164,86 @@ fn ac8_a_founders_search_still_checks_every_hop_5069() {
 fn ac8_negative_proof_a_founders_search_without_the_hop_check_leaks_5069() {
     redeem_common::fails_with(&gen_5069::run_founder_search("founder-search-hop-off", FOUNDER_PROBE, "founder_search_probe_5069", &[HOP_OFF]),
         "founder_search_probe_5069_a_founders_search_still_checks_every_hop", "but not through her private purchase");
+}
+
+// ---- #5174 — search must scale at 2,000 owned bottles, and stay permission-safe ----
+
+/// #5174 AC1 — a member's search over 2,000 of their own bottles answers within 1000 ms. The probe
+/// seeds 2,000 bottles, each with a wine (country) and a purchase at a store, so every declared
+/// search path is exercised, then times one search (the seed is excluded). A "barolo" term on only
+/// 5 of the wines also checks the walk narrows to exactly 5. AC1's #3734 negative proof (WALK_OFF)
+/// injects a 1200 ms sleep into the walk and the budget assert goes red.
+const BUDGET_PROBE_5174: &str = r#"
+#[cfg(test)]
+mod budget_probe_5174 {
+    use super::*;
+    use super::gen_5069_helpers::*;
+    use std::time::Instant;
+    #[test]
+    fn search_2000_rows_within_budget() {
+        let s = store();
+        let g = class("Bottle").graph;
+        let mut rows = String::new();
+        for i in 0..2000 {
+            rows.push_str(&format!(
+                "<{NS}bb{i}> a <{NS}Bottle> ; <{NS}wine> <{NS}ww{i}> ; <{NS}ownedBy> <{NS}principal-art> . \
+                 <{NS}ww{i}> a <{NS}Wine> ; <{NS}country> \"Italy\" ; <{NS}ownedBy> <{NS}principal-art> . \
+                 <{NS}pp{i}> a <{NS}Purchase> ; <{NS}bottle> <{NS}bb{i}> ; <{NS}atStore> <{NS}ss{i}> ; <{NS}ownedBy> <{NS}principal-art> . \
+                 <{NS}ss{i}> a <{NS}Store> ; <http://www.w3.org/2000/01/rdf-schema#label> \"Wegmans\" ; <{NS}ownedBy> <{NS}principal-art> . "));
+            // a few-match term: only the first 5 wines also carry country "Barolo", so "barolo"
+            // hits 5 bottles where "italy" hits all 2,000 — the typical case beside the worst.
+            if i < 5 {
+                rows.push_str(&format!(" <{NS}ww{i}> <{NS}country> \"Barolo\" . "));
+            }
+        }
+        s.engine().update(&format!("INSERT DATA {{ GRAPH <{g}> {{ {rows} }} }}")).unwrap();
+        let art = format!("{NS}principal-art");
+        // worst case: "italy" is on every wine, so the search touches all 2,000 bottles. Time only
+        // the search — the seed above is excluded. (WALK_OFF injects a 1200 ms sleep into the walk,
+        // turning this budget assert red: AC1's #3734 negative proof.)
+        let w = crate::store::Where { q: Some("italy".to_string()), ..Default::default() };
+        let t = Instant::now();
+        let (_rows, total) = s.list_where(class("Bottle"), 10, 0, Some(&art), &w).unwrap();
+        let ms = t.elapsed().as_millis();
+        // Barolo is on only 5 of the 2,000 wines, so the walk must narrow to exactly those 5 — proof
+        // it selects correctly, not merely that it runs fast.
+        let wf = crate::store::Where { q: Some("barolo".to_string()), ..Default::default() };
+        let (_r2, few) = s.list_where(class("Bottle"), 10, 0, Some(&art), &wf).unwrap();
+        assert!(total >= 2000, "the member should see all 2,000 (saw {total})");
+        assert!(few == 5, "the few-match term should narrow to exactly 5 (saw {few})");
+        assert!(ms <= 1000, "search over 2,000 bottles took {ms}ms, over the 1000ms budget");
+    }
+}
+"#;
+
+#[test]
+fn search_2000_rows_within_budget() {
+    let out = redeem_common::ran(&gen_5069::run_search("budget-5174", BUDGET_PROBE_5174, "budget_probe_5174", &[])).to_string();
+    assert!(redeem_common::passed_in(&out, "search_2000_rows_within_budget"),
+        "AC1: a search over 2,000 owned bottles did not stay within the 1000ms budget:\n{out}");
+}
+
+/// #5174 AC1 NEGATIVE PROOF (#3734) — WALK_OFF injects a real 1200 ms sleep into the Rust walk, so a
+/// search over the same 2,000 bottles goes over the 1000 ms budget and the budget case reds. Proves
+/// the budget gate can fail: it is the walk's speed that keeps it green, not a hollow assert.
+#[test]
+fn search_2000_rows_over_budget_without_the_walk_5174() {
+    redeem_common::fails_with(&gen_5069::run_search("budget-walk-off", BUDGET_PROBE_5174, "budget_probe_5174", &[WALK_OFF]),
+        "search_2000_rows_within_budget", "over the 1000ms budget");
+}
+
+/// #5174 AC2 — another member's private linked row (a store reached only through Jen's purchase,
+/// which Art may not read) must NOT make Art's view find the bottle. Reuses the AC8 probe's
+/// unreadable-hop case. NEGATIVE PROOF below: with the hop check removed, it leaks and reds.
+#[test]
+fn private_linked_row_not_findable() {
+    let out = redeem_common::ran(&gen_5069::run_search("private-5174", PROBE, "search_probe_5069", &[])).to_string();
+    assert!(redeem_common::passed_in(&out, "search_probe_5069_ac8_an_unreadable_hop_never_matches"),
+        "AC2: a private linked row must not make the bottle findable:\n{out}");
+}
+
+#[test]
+fn private_linked_row_not_findable_hop_off_leaks_5174() {
+    redeem_common::fails_with(&gen_5069::run_search("private-hop-off-5174", PROBE, "search_probe_5069", &[HOP_OFF]),
+        "search_probe_5069_ac8_an_unreadable_hop_never_matches", "Jen's purchase is not Art's to read");
 }
