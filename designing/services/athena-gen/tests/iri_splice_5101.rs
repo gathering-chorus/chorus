@@ -26,6 +26,7 @@ const SAFE: &[(&str, &str)] = &[
     ("allow_graph", "the identity graph from the model's settings"),
     ("prev", "a graph the people file's parser read (an IRI by construction)"),
     ("p", "a predicate IRI from the model"),
+    ("lp", "a predicate IRI from the model — the last SEARCH_PATHS step, the one the walk matches the search text on (#5174)"),
     ("pred", "a predicate IRI from the model"),
     ("status", "a predicate IRI from the model"),
     ("code", "a predicate IRI from the model"),
