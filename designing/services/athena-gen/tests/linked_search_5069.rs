@@ -231,19 +231,3 @@ fn search_2000_rows_over_budget_without_the_walk_5174() {
     redeem_common::fails_with(&gen_5069::run_search("budget-walk-off", BUDGET_PROBE_5174, "budget_probe_5174", &[WALK_OFF]),
         "search_2000_rows_within_budget", "over the 1000ms budget");
 }
-
-/// #5174 AC2 — another member's private linked row (a store reached only through Jen's purchase,
-/// which Art may not read) must NOT make Art's view find the bottle. Reuses the AC8 probe's
-/// unreadable-hop case. NEGATIVE PROOF below: with the hop check removed, it leaks and reds.
-#[test]
-fn private_linked_row_not_findable() {
-    let out = redeem_common::ran(&gen_5069::run_search("private-5174", PROBE, "search_probe_5069", &[])).to_string();
-    assert!(redeem_common::passed_in(&out, "search_probe_5069_ac8_an_unreadable_hop_never_matches"),
-        "AC2: a private linked row must not make the bottle findable:\n{out}");
-}
-
-#[test]
-fn private_linked_row_not_findable_hop_off_leaks_5174() {
-    redeem_common::fails_with(&gen_5069::run_search("private-hop-off-5174", PROBE, "search_probe_5069", &[HOP_OFF]),
-        "search_probe_5069_ac8_an_unreadable_hop_never_matches", "Jen's purchase is not Art's to read");
-}

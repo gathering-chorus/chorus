@@ -157,6 +157,20 @@ pub fn viewer_iri(principal: &str) -> Option<String> {
     iri_ok(&v).then_some(v)
 }
 
+/// #5174 — q split into search words (whitespace- or comma-separated, empties dropped). One rule,
+/// read by the `list_where` blank-q guard and the walk (`search_ids`) alike.
+fn search_words(q: &str) -> impl Iterator<Item = &str> {
+    q.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty())
+}
+
+/// #5174 — a binding's value only when it is an IRI node (SPARQL-JSON type "uri"); a literal or a
+/// blank node is not a row and must never enter a hop join, the frontier, or a `VALUES ?s` list
+/// (gate-code #5174: a literal, an IRI and a blank node with the same text are not the same node).
+fn uri_val<'a>(r: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
+    let b = r.get(k)?;
+    (b.get("type").and_then(Value::as_str) == Some("uri")).then(|| b.get("value").and_then(Value::as_str)).flatten()
+}
+
 /// The graph pattern for `w`, over the row `?s` in `graph`.
 pub fn where_pattern(w: &Where, class: &ClassDef) -> String {
     let graph = class.graph;
@@ -754,14 +768,14 @@ impl Sparql {
     fn visible_set(&self, viewer: &str) -> Result<std::collections::HashSet<String>, String> {
         let hop = seen_by_hop(viewer, "?v", "?vg", "V");
         let rows = self.select(&format!("SELECT DISTINCT ?v WHERE {{ GRAPH ?vg {{ ?v a ?vt }} {hop} }}"))?;
-        Ok(rows.iter().filter_map(|r| r["v"]["value"].as_str().map(String::from)).collect())
+        Ok(rows.iter().filter_map(|r| uri_val(r, "v").map(String::from)).collect())
     }
 
     /// #5174 — rows of `class` whose OWN text holds the word (the direct, non-path match), one scan.
     fn rows_matching_text(&self, class: &ClassDef, word: &str, month: Option<u32>) -> Result<std::collections::HashSet<String>, String> {
         let q = format!("SELECT DISTINCT ?s WHERE {{ GRAPH <{g}> {{ ?s a <{NS}{c}> ; ?p ?o }} FILTER({f}) }}",
             g = class.graph, c = class.name, f = text_matches("?o", word, month));
-        Ok(self.select(&q)?.iter().filter_map(|r| r["s"]["value"].as_str().map(String::from)).collect())
+        Ok(self.select(&q)?.iter().filter_map(|r| uri_val(r, "s").map(String::from)).collect())
     }
 
     /// #5174 — one declared path, walked BACK from the matching end literal to the class row `?s`,
@@ -769,29 +783,42 @@ impl Sparql {
     /// text match down (search was O(rows × paths), 18–120 s at 2,000), so the join is done here.
     /// The last step is always forward onto text (the model enforces it). Each intermediate hop row
     /// must be visible; `?s` itself is gated later by `seen_by`.
-    fn walk_back(&self, steps: &[(&str, bool)], word: &str, month: Option<u32>, visible: Option<&std::collections::HashSet<String>>) -> Result<std::collections::HashSet<String>, String> {
-        use std::collections::{HashMap, HashSet};
+    fn walk_back(&self, steps: &[(&str, bool)], word: &str, month: Option<u32>, visible: Option<&std::collections::HashSet<String>>, pairs: &mut std::collections::HashMap<(String, bool), std::collections::HashMap<String, Vec<String>>>) -> Result<std::collections::HashSet<String>, String> {
+        use std::collections::HashSet;
         let n = steps.len();
         // #5174 — one gate point for every hop's visibility check; AC2's #3734 HOP_OFF swaps this
         // `= visible` to `= visible.filter(|_| false)`, dropping all hop gating so a private hop leaks.
         let gate = visible;
-        let (lp, _linv) = steps[n - 1];
+        let (lp, linv) = steps[n - 1];
+        // the model refuses a path whose last step is inverse (a literal is never a subject); if that
+        // invariant ever breaks, fail loud rather than query the edge the wrong way and silently
+        // return a wrong-low frontier with no signal (gate-quality #5174).
+        if linv { return Err(format!("walk_back: a search path's last step must be forward, got inverse <{lp}>")); }
         let end = format!("SELECT DISTINCT ?r WHERE {{ GRAPH ?g {{ ?r <{lp}> ?lit }} FILTER({}) }}", text_matches("?lit", word, month));
-        let mut frontier: HashSet<String> = self.select(&end)?.iter().filter_map(|r| r["r"]["value"].as_str().map(String::from)).collect();
+        let mut frontier: HashSet<String> = self.select(&end)?.iter().filter_map(|r| uri_val(r, "r").map(String::from)).collect();
         // the row that holds the end literal is itself a hop, unless it is `?s` (a one-step path)
         if n - 1 > 0 { if let Some(v) = gate { frontier.retain(|r| v.contains(r)); } }
+        // nothing matched the end text: no row reaches it through this path, so skip the hop scans (gate-code #5174)
+        if frontier.is_empty() { return Ok(frontier); }
         for idx in (0..n - 1).rev() {
             let (p, inv) = steps[idx];
-            let pairs = self.select(&format!("SELECT ?a ?b WHERE {{ GRAPH ?g {{ ?a <{p}> ?b }} }}"))?;
-            let mut back: HashMap<String, Vec<String>> = HashMap::new();
-            for r in &pairs {
-                if let (Some(a), Some(b)) = (r["a"]["value"].as_str(), r["b"]["value"].as_str()) {
-                    // forward var(idx) <p> var(idx+1): key var(idx+1)=b → var(idx)=a;
-                    // inverse var(idx+1) <p> var(idx): key var(idx+1)=a → var(idx)=b
-                    let (key, val) = if inv { (a, b) } else { (b, a) };
-                    back.entry(key.to_string()).or_default().push(val.to_string());
+            // the per-predicate edge pairs do not depend on the search word; fetch each (predicate,
+            // direction) once per search and reuse across words and paths (gate-code #5174).
+            let key = (p.to_string(), inv);
+            if !pairs.contains_key(&key) {
+                let rows = self.select(&format!("SELECT ?a ?b WHERE {{ GRAPH ?g {{ ?a <{p}> ?b }} }}"))?;
+                let mut back: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+                for r in &rows {
+                    if let (Some(a), Some(b)) = (uri_val(r, "a"), uri_val(r, "b")) {
+                        // forward var(idx) <p> var(idx+1): key var(idx+1)=b → var(idx)=a;
+                        // inverse var(idx+1) <p> var(idx): key var(idx+1)=a → var(idx)=b
+                        let (k, val) = if inv { (a, b) } else { (b, a) };
+                        back.entry(k.to_string()).or_default().push(val.to_string());
+                    }
                 }
+                pairs.insert(key.clone(), back);
             }
+            let back = &pairs[&key];
             let mut next: HashSet<String> = HashSet::new();
             for f in &frontier { if let Some(vs) = back.get(f) { next.extend(vs.iter().cloned()); } }
             frontier = next;
@@ -803,14 +830,16 @@ impl Sparql {
     /// #5174 — the search (`q`): the class rows matching every word (words AND), each word found in
     /// the row's own text OR at the end of a declared path (paths OR within a word). Flat scans +
     /// hash sets, replacing the per-candidate SPARQL path EXISTS; the caller gates `?s` and pages.
+    /// The per-predicate edge pairs are fetched once and reused across every word (gate-code #5174).
     pub(crate) fn search_ids(&self, class: &ClassDef, visible: Option<&std::collections::HashSet<String>>, q: &str) -> Result<Vec<String>, String> {
-        use std::collections::HashSet;
+        use std::collections::{HashMap, HashSet};
+        let mut pairs: HashMap<(String, bool), HashMap<String, Vec<String>>> = HashMap::new();
         let mut acc: Option<HashSet<String>> = None;
-        for word in q.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()) {
+        for word in search_words(q) {
             let m = month_of(word);
             let mut set = self.rows_matching_text(class, word, m)?;
             for (_, steps) in crate::model::SEARCH_PATHS.iter().filter(|(cn, _)| *cn == class.name) {
-                set.extend(self.walk_back(steps, word, m, visible)?);
+                set.extend(self.walk_back(steps, word, m, visible, &mut pairs)?);
             }
             acc = Some(match acc { Some(a) => a.intersection(&set).cloned().collect(), None => set });
         }
@@ -871,8 +900,10 @@ impl RowStore for Sparql {
         let q_values: Option<String> = match w.q.as_deref() {
             // a blank or whitespace-only q has no words: it is no search filter at all (every row),
             // exactly as the old q-block left `out` empty — not an empty VALUES that matches nothing.
-            Some(q) if q.split(|c: char| c.is_whitespace() || c == ',').any(|w| !w.is_empty()) => {
-                let visible = match viewer { Some(v) => Some(self.visible_set(v)?), None => None };
+            Some(q) if search_words(q).next().is_some() => {
+                // V is only read to gate a path's hops; a class with no search paths never needs it.
+                let has_paths = crate::model::SEARCH_PATHS.iter().any(|(c, _)| *c == class.name);
+                let visible = match viewer { Some(v) if has_paths => Some(self.visible_set(v)?), _ => None };
                 let ids = self.search_ids(class, visible.as_ref(), q)?;
                 Some(format!("VALUES ?s {{ {} }}", ids.iter().map(|i| format!("<{i}> ")).collect::<String>()))
             }
