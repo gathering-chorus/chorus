@@ -29,8 +29,12 @@ change() {
   git -C "$T/werk" add -A && git -C "$T/werk" -c user.email=t@t -c user.name=t commit -q -m change
 }
 run_wt() {
-  run env PATH="$T/bin:$PATH" WERK_TEST_TREE="$T/werk" ATHENA_MAKE_URL="file://$T/door" WERK_TEST_OWN_BUILD=1 \
-    CHORUS_TRACE_ID= "$BIN" 4915 kade --select-only
+  # #5175 — tell werk-test this scratch werk is chorus's, not a target product repo,
+  # so the run reaches refuse_unlisted_domains (main.rs:509) instead of returning from
+  # the Target scope branch (~492). werk_kind reads WERK_TEST_KIND only when CHORUS_HOME
+  # is unset (main.rs:432), so clear the CHORUS_HOME the bats process inherits.
+  run env -u CHORUS_HOME PATH="$T/bin:$PATH" WERK_TEST_TREE="$T/werk" WERK_TEST_KIND=chorus \
+    ATHENA_MAKE_URL="file://$T/door" WERK_TEST_OWN_BUILD=1 CHORUS_TRACE_ID= "$BIN" 4915 kade --select-only
 }
 
 @test "negative proof: a test declaring an unlisted domain is refused and named" {
@@ -49,6 +53,6 @@ run_wt() {
 
 @test "the store unreadable is said, never a silent pass" {
   change nowhere
-  run env PATH="$T/bin:$PATH" WERK_TEST_TREE="$T/werk" ATHENA_MAKE_URL="file://$T/no-door" WERK_TEST_OWN_BUILD=1 "$BIN" 4915 kade --select-only
+  run env -u CHORUS_HOME PATH="$T/bin:$PATH" WERK_TEST_TREE="$T/werk" WERK_TEST_KIND=chorus ATHENA_MAKE_URL="file://$T/no-door" WERK_TEST_OWN_BUILD=1 "$BIN" 4915 kade --select-only
   [[ "$output" == *"domain-check: UNMEASURED"* ]] || return 1
 }
