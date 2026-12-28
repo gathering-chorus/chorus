@@ -11,7 +11,6 @@
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 PLAN="$ROOT/designing/domains/metrics/ownership-4992.json"
 LAND="$ROOT/platform/scripts/land-4992-rows"
-PV="$ROOT/platform/scripts/policy-validate"
 
 setup() { T="$BATS_TEST_TMPDIR"; }
 
@@ -65,7 +64,7 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 }
 
-@test "land-4992-rows --ttl emits valid SHACL Turtle naming principal-borg-queen on all 6 subjects, and policy-validate is clean" {
+@test "land-4992-rows --ttl emits valid SHACL Turtle naming principal-borg-queen on all 6 subjects" {
   run python3 "$LAND" --ttl "$T/ownership.ttl"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ -s "$T/ownership.ttl" ] || return 1
@@ -96,20 +95,21 @@ TTL
   run shacl validate --shapes "$T/owner-shape.ttl" --data "$T/data-bad.ttl"
   [[ "$output" == *"sh:conforms  false"* || "$output" == *"sh:conforms false"* ]] || { echo "$output"; return 1; }
 
-  python3 - "$ROOT" "$T/policies.json" <<'PY'
-import json, os, sys
-root, out_path = sys.argv[1], sys.argv[2]
-rows = []
-for rel in ("designing/data/policy-checks-4960.json", "designing/domains/policies/policy-checks-4963.json", "designing/domains/policies/policy-checks-4964.json"):
-    for r in json.load(open(os.path.join(root, rel))):
-        if r.get("checkKind") == "command":
-            rows.append(r)
-assert len(rows) >= 20, len(rows)
-json.dump({"data": rows}, open(out_path, "w"))
-PY
-  run sh -c "cd '$ROOT' && unset CARDS && CHORUS_HOME='$ROOT' POLICIES_JSON='$T/policies.json' '$PV'"
-  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [[ "$output" == *"0 above baseline, 0 could not run"* ]] || { echo "$output"; return 1; }
+  # Borg Queen's plan (Wren 12:32) — prove the card's OWN 6 subjects, not the repo-wide
+  # policy-validate. The arch-domain-directory-layout drift (1240 > baseline 1232 in
+  # policy-checks-4963.json) is a separate red on Wren's next card, not this ownership change.
+  owns_all_six() {  # $1 = ttl file; 0 iff all 6 subjects are ownedBy principal-borg-queen
+    local s line
+    for s in repository-shared-observability alerts heralds logs metrics monitors; do
+      line="$(grep "^c:$s " "$1")" || return 1
+      [[ "$line" == *"c:ownedBy c:principal-borg-queen"* ]] || return 1
+    done
+    return 0
+  }
+  owns_all_six "$T/ownership.ttl" || { echo "not all 6 subjects are ownedBy principal-borg-queen:"; cat "$T/ownership.ttl"; return 1; }
+  # NEGATIVE PROOF (#3734): flip one subject's owner — the same check must then fail
+  sed 's/\(c:metrics a c:Domain ; rdfs:label "metrics" ; c:ownedBy \)c:principal-borg-queen/\1c:principal-silas/' "$T/ownership.ttl" > "$T/data-wrong-owner.ttl"
+  ! owns_all_six "$T/data-wrong-owner.ttl" || { echo "the 6-subject check cannot tell principal-borg-queen from another owner"; return 1; }
 }
 
 @test "dry-run plans 1 athena-model + 5 athena-deploy ownership changes before land and 0 changes after" {

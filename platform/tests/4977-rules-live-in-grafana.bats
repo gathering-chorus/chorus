@@ -105,14 +105,34 @@ all_held() { local n=1; for r in $RULES; do echo "$n $r ok 8760h"; n=$((n + 1));
   [[ "$output" == *"REFUSED bedroom-disk-full"* ]] || { echo "$output"; return 1; }
 }
 
-# After the land (borg-prove, the nightly): the live events. A card's werk has not landed yet,
-# so there the seven cannot be held; it says so instead of reading prod.
-@test "after the land: Grafana holds the seven with 8760h (read back by the land, from Loki)" {
-  case "$ROOT" in */chorus-werk/*) skip "after-land check: a card's werk has not landed (#4977 AC6)";; esac
-  local q='{job="platform-chorus"} |= "convergence.call" |= "\"op\":\"alert\""'
-  json="$(curl -sf -m 20 -G "${LOKI_URL:-http://localhost:3102}/loki/api/v1/query_range" \
-    --data-urlencode "query=$q" --data-urlencode "since=720h" --data-urlencode "limit=5000")" \
-    || { echo "Loki unreadable — unmeasured, not held"; return 1; }
-  run verdict <<<"$json"
+# The live check (#5175, Wren 12:32): read Grafana's alert rules DIRECTLY, not Loki's
+# convergence.call events. The Loki form used a 720 h query window; once the land's events aged
+# past it the check went red while Grafana still held the one-year waits. Grafana's provisioning
+# API is live and served on localhost, so this is provable on a card's werk too — no skip. Each
+# rule's notification_settings.repeat_interval is fed to the same verdict() the fixtures prove, so
+# Grafana's "1y" rendering and a literal "8760h" are judged identically (by seconds).
+@test "after the land: Grafana holds the seven with 8760h (read directly from Grafana API)" {
+  json="$(curl -sf -m 20 "${GRAFANA_URL:-http://localhost:3100}/api/v1/provisioning/alert-rules")" \
+    || { echo "Grafana unreadable — unmeasured, not held"; return 1; }
+  printf '%s' "$json" > "$BATS_TEST_TMPDIR/rules.json"
+  # one convergence.call event per rule, carrying the repeat_interval Grafana holds; a rule absent
+  # from Grafana yields no event, so verdict() reports it NEVER LANDED.
+  python3 -c '
+import json, sys
+rules = {r.get("uid"): r for r in json.load(open(sys.argv[1]))}
+vals = []
+for u in sys.argv[2].split():
+    r = rules.get(u)
+    if r is None:
+        continue
+    rep = (r.get("notification_settings") or {}).get("repeat_interval")
+    e = {"event": "convergence.call", "op": "alert", "target": u, "outcome": "ok"}
+    if rep:
+        e["repeat"] = rep
+    vals.append(["1", json.dumps(e)])  # nonzero: verdict() keeps newest by strict ts > 0
+json.dump({"data": {"result": [{"values": vals}]}}, open(sys.argv[3], "w"))
+' "$BATS_TEST_TMPDIR/rules.json" "$RULES" "$BATS_TEST_TMPDIR/events.json"
+  run bash -c "$(declare -f verdict); RULES='$RULES'; verdict < '$BATS_TEST_TMPDIR/events.json'"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(grep -c '^held ' <<<"$output")" -eq 7 ] || { echo "$output"; return 1; }
 }
