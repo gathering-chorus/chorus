@@ -201,12 +201,15 @@ async function cardLinkDead(tab, href, n) {
     const r = await tab.goto(href, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     if (!r || r.status() !== 200) return `#${n}: ${href} answers ${r ? r.status() : 'nothing'}`;
     if (new URL(tab.url()).searchParams.get('card') !== String(n)) return `#${n}: ${href} opens ${tab.url()}, which asks for no such card`;
-    // the board's card drawer writes the card's title, or "Card #<n> not found on board" (read 11-25).
-    // The number alone proves nothing: the drawer prints it for a card that does not exist too.
-    // Wait for its ANSWER, not its first text: the title holds a placeholder while the board looks the
-    // card up. The answer is "not found" in the title, or the card's own status line (#<n> …) under it.
-    await tab.waitForFunction((id) => /not found/i.test(document.getElementById('drawer-card-title')?.textContent || '')
-      || new RegExp(`#${id}\\b`).test(document.getElementById('drawer-card-cws')?.textContent || ''), String(n), { timeout: 30_000 });
+    // The drawer's title starts as "Loading card #<n>..." then settles to the card's real title,
+    // or "Card #<n> not found on board". That settled title IS the board's answer. (#5175: the
+    // pipeline-state line, #drawer-card-cws, is a SECOND fetch gated on a Clearing v2 sign-in the
+    // link-following tab does not hold — it 401s and sits on "Loading pipeline state...", so
+    // waiting on it timed out even after the card's own title had loaded. Wait on the title.)
+    await tab.waitForFunction((id) => {
+      const t = document.getElementById('drawer-card-title')?.textContent || '';
+      return t && !new RegExp(`^\\s*Loading card #${id}\\b`).test(t);
+    }, String(n), { timeout: 30_000 });
     const title = (await tab.evaluate(() => document.getElementById('drawer-card-title').textContent)).replace(/\s+/g, ' ').trim();
     return /not found/i.test(title) ? `#${n}: the board says "${title}"` : null;
   } catch (e) { return `#${n}: the board it opens does not show the card (${String(e.message || e).split('\n')[0]})`; }
@@ -276,6 +279,13 @@ for (const [where, mount] of MOUNTS_5041) {
       expect(faults, `card numbers that do not open their card:\n${faults.join('\n')}`).toEqual([]);
       expect(cards.releases.length, 'the Releases fold lists its cards').toBeGreaterThan(0);
       const tab = await browser.newPage();
+      // #5175 (#5044) — prove the WERK's fix before any deploy: serve the werk's clearing-v2
+      // app.js over the live board (Wren 2026-12-28). The board HTML and /api/cards stay live;
+      // only its client logic is the werk's, so the ?card= deep-link that opens the drawer on
+      // load is this card's app.js. The negative (99999999) runs through the same routed app.js.
+      await tab.route((u) => u.port === String(CLEARING_V2_PORT) && /\/app\.js$/.test(u.pathname),
+        (route) => route.fulfill({ status: 200, contentType: 'application/javascript',
+          body: require('fs').readFileSync(require('path').join(__dirname, '../../directing/clearing-v2/public/app.js'), 'utf8') }));
       const n = drawnAtStart.cards[0].text.slice(1);
       const dead = await cardLinkDead(tab, drawnAtStart.cards[0].href, n);
       // NEGATIVE, on the live board: the same address for a card that does not exist is named dead

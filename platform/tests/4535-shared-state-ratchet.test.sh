@@ -11,14 +11,24 @@
 # Lower RAW_HOME_READS in the same commit that removes some.
 #   RAW_HOME_READS history:
 #    129  2026-10-15  #4535 baseline after the spine, runner bin and mcp-call moved
-RAW_HOME_READS=129
+#    117  2026-12-28  #5175 — regex tightened (.chorus must be a path segment, not a
+#                     hostname; skip comment lines) + aws-wine-diary-backup.sh now
+#                     resolves its bin via CHORUS_BIN, not a raw $HOME/.chorus. A
+#                     ratchet only descends; this locks in the lower true count.
+RAW_HOME_READS=117
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 count() { # dirs... → raw HOME/.chorus lines in non-test source
   local n=0 d
   for d in "$@"; do [ -d "$d" ] || { echo "-1"; return; }; done
-  grep -rEn '(HOME|home_dir|homedir).{0,60}\.chorus|\.chorus.{0,60}(\"HOME\"|\$HOME|homedir)' "$@" --include='*.rs' --include='*.sh' --include='chorus-*' 2>/dev/null \
-    | grep -v -E '(_test\.rs|/tests/)' | wc -l | tr -d ' '
+  # #5175 — ".chorus" must be a real path segment, not a hostname: require the next
+  # char to be a non-letter (so "chorusconsulting.ai" no longer matches, but
+  # ".chorus/", ".chorus\"", ".chorus)" and a line-end ".chorus" still do — we do NOT
+  # miss `.join(".chorus")` reads). Also skip comment lines (# or //). The ratchet
+  # counts real raw HOME/.chorus state reads in code, never prose or URLs.
+  grep -rEn '(HOME|home_dir|homedir).{0,60}\.chorus([^a-z]|$)|\.chorus([^a-z]|$).{0,60}(\"HOME\"|\$HOME|homedir)' "$@" --include='*.rs' --include='*.sh' --include='chorus-*' 2>/dev/null \
+    | grep -v -E '(_test\.rs|/tests/)' \
+    | grep -vE ':[0-9]+:[[:space:]]*(#|//)' | wc -l | tr -d ' '
 }
 check() {
   local n; n=$(count "$@")

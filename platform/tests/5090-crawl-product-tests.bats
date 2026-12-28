@@ -36,14 +36,43 @@ ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
   echo "$output" | grep -q "test result: ok. 2 passed" || return 1
 }
 
+# #5175 — assert the PROPERTY, not a literal call site: main.rs now calls
+# fetch_chorus_tests_body in `?` form (4075), so the old `let body = match ...`
+# literal was stale though the behaviour was intact. Both werk-test readers
+# (main.rs selection, all_scope.rs nightly census) must read /tests ONLY through
+# fetch_chorus_tests_body; a raw HTTP read of a /tests URL that is not that reader
+# is a bypass. (A grep guard: it catches an inline /tests read — the realistic
+# regression and the shape the negative proof plants.)
+tests_read_bypass() {  # files... -> any /tests?… endpoint read not through fetch_chorus_tests_body
+  # the API endpoint is /tests?<query>; requiring the "?" excludes file paths
+  # (platform/tests/…) and map .get("…tests…") lookups, which carry no query. A raw
+  # reader (fetch_json/reqwest/curl) of that endpoint, not the sanctioned
+  # fetch_chorus_tests_body, is a bypass.
+  grep -nE '/tests\?' "$@" 2>/dev/null \
+    | grep -vE '^[^:]*:[0-9]+:[[:space:]]*//' \
+    | grep -vE 'fetch_chorus_tests_body' \
+    | grep -iE 'fetch_json|reqwest|curl' || true   # empty (no bypass) must exit 0, not grep's 1
+}
+
 @test "both werk-test readers (selection and the nightly census) go through the Chorus-only read" {
   M="$ROOT/platform/services/werk-test/src/main.rs"; A="$ROOT/platform/services/werk-test/src/all_scope.rs"
-  grep -q 'let body = match fetch_chorus_tests_body(&endpoint)' "$M" || return 1
-  grep -q 'crate::fetch_chorus_tests_body(&format!("{}/tests?limit=10000", ctx.owlapi))' "$A" || return 1
-  # NEGATIVE PROOF: the unscoped reads they replaced are gone
+  # both readers name the Chorus-only reader (NAME only, robust to the `?` form) — so the
+  # no-bypass assertion below can never pass vacuously (reader removed, no reads left)
+  grep -q 'fetch_chorus_tests_body' "$M" || return 1
+  grep -q 'fetch_chorus_tests_body' "$A" || return 1
+  b="$(tests_read_bypass "$M" "$A")"
+  [ -z "$b" ] || { echo "a /tests read bypasses fetch_chorus_tests_body:"; echo "$b"; return 1; }
+  # the unscoped reads they replaced are gone
   ! grep -q 'fetch_json(&format!("{}/tests?limit=25000"' "$A" || return 1
   ! grep -q 'fn fetch_all_pages' "$M" || return 1
   # one home: both crates include the same rule file
   grep -q 'include!("../../shared/test_row_repo.rs")' "$ROOT/platform/services/chorus-crawl/src/cases.rs" || return 1
   grep -q 'include!("../../shared/test_row_repo.rs")' "$ROOT/platform/services/werk-test/src/run_record.rs" || return 1
+}
+
+@test "NEGATIVE PROOF: a raw /tests read that bypasses fetch_chorus_tests_body is caught" {
+  f="$(mktemp "${BATS_TMPDIR:-/tmp}/5090neg.XXXXXX")"
+  printf '    let planted = curl(&format!("{}/tests?limit=1", ctx.owlapi));\n' > "$f"
+  b="$(tests_read_bypass "$f")"; rm -f "$f"
+  [ -n "$b" ] || { echo "the bypass detector missed a planted raw /tests curl"; return 1; }
 }

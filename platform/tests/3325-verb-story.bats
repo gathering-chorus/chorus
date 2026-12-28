@@ -33,14 +33,18 @@ given_a_card() {
   R="$BATS_TEST_TMPDIR/r"; mkdir -p "$R/origin"
   git -C "$R/origin" init -q -b main
   printf 'base\n' > "$R/origin/f.txt"
-  git -C "$R/origin" add f.txt
+  # #5175 — real repos gitignore build output; without it the werk-build bundle
+  # under target/ (see bundle_head) reads as untracked dirt and teardown refuses
+  # to remove the werk (GENERATED_FILES is empty, so all dirt is "real").
+  printf 'target/\n' > "$R/origin/.gitignore"
+  git -C "$R/origin" add f.txt .gitignore
   git -C "$R/origin" commit -q -m init
   git -C "$R/origin" config receive.denyCurrentBranch ignore
   git clone -q "$R/origin" "$R/home"
   mkdir -p "$R/home/platform/scripts" "$R/board" "$R/gh" "$R/werks" "$R/bin"
   # the stubs, named by their full paths so werk-test sees this suite exercise each one
   cp "$ROOT/platform/tests/fixtures/verb-story/cards" "$ROOT/platform/tests/fixtures/verb-story/chorus-log" "$ROOT/platform/tests/fixtures/verb-story/borg-prove-intake" \
-     "$ROOT/platform/tests/fixtures/verb-story/role-state" "$R/home/platform/scripts/"
+     "$ROOT/platform/tests/fixtures/verb-story/role-state" "$ROOT/platform/tests/fixtures/verb-story/pipeline-start" "$R/home/platform/scripts/"
   cp "$ROOT/platform/tests/fixtures/verb-story/gh" "$ROOT/platform/tests/fixtures/verb-story/werk-deploy" \
      "$ROOT/platform/tests/fixtures/verb-story/chorus-go" "$R/bin/"
   echo "${2:-Next}" > "$R/board/$1"
@@ -65,6 +69,18 @@ a_peer_moves_main() {
 
 board_says() { [ "$(cat "$R/board/$1")" = "$2" ] || { echo "board #$1 says $(cat "$R/board/$1"), want $2"; return 1; }; }
 main_has() { [ "$(git -C "$R/origin" show "main:$1" 2>/dev/null)" = "$2" ] || { echo "main:$1 is not '$2'"; return 1; }; }
+
+# #5175 — the build-once bundle werk-merge requires (head_bundle, #5060). In the real
+# card pipeline werk-build writes it; the story skips build, so this is the hermetic
+# stand-in. These commits add only text files (no rust/ts/product unit), so the honest
+# bundle is EMPTY — just the "# commit" line verify_bundle reads (format from
+# platform/services/shared/build_bundle.rs). A format change reds werk-merge loudly.
+# Only the merge-SUCCEEDS cases call this; the merge-refusal cases stay bundle-free.
+bundle_head() {
+  local werk="$1" c; c="$(git -C "$werk" rev-parse HEAD)"
+  mkdir -p "$werk/target/bundles/$c"
+  printf '# commit\t%s\n' "$c" > "$werk/target/bundles/$c/manifest.tsv"
+}
 
 # The spine holds these events in this order (other events may sit between).
 spine_in_order() {
@@ -93,7 +109,8 @@ spine_in_order() {
   git -C "$R/origin" rev-parse -q --verify refs/heads/kade/9001 >/dev/null || return 1
   ! git -C "$R/origin" cat-file -e main:story.txt 2>/dev/null || return 1
 
-  # When Jeff's go merges it and accepts it
+  # When Jeff's go merges it and accepts it (build-once bundle present, as after werk-build)
+  bundle_head "$R/werks/kade-9001"
   ACCEPTER=jeff run "$BIN/werk-merge" 9001 kade
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   ACCEPTER=jeff run "$BIN/werk-accept" 9001 kade
@@ -140,6 +157,7 @@ spine_in_order() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   # Then push and merge carry the resolution to main
   "$BIN/werk-push" 9003 kade >/dev/null || return 1
+  bundle_head "$R/werks/kade-9003"
   ACCEPTER=jeff "$BIN/werk-merge" 9003 kade >/dev/null || return 1
   main_has f.txt resolved-version
   grep -q '^commit.conflict .*disposition=held' "$SPINE" || { echo "no held event: $(cat "$SPINE")"; return 1; }
@@ -230,6 +248,7 @@ spine_in_order() {
   printf 'x\n' > "$R/werks/kade-9008/story.txt"
   "$BIN/werk-commit" 9008 kade "add" --atomic >/dev/null || return 1
   "$BIN/werk-push" 9008 kade >/dev/null || return 1
+  bundle_head "$R/werks/kade-9008"
   ACCEPTER=jeff "$BIN/werk-merge" 9008 kade >/dev/null || return 1
   ACCEPTER=jeff "$BIN/werk-accept" 9008 kade >/dev/null || return 1
   ACCEPTER=jeff run "$BIN/werk-accept" 9008 kade

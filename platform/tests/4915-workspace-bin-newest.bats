@@ -50,9 +50,15 @@ mk() { mkdir -p "$(dirname "$1")"; printf '#!/bin/sh\n' > "$1"; chmod +x "$1"; t
 
 ALLOWED='platform/tests/4765-agy-build-permissions.bats|platform/tests/4915-verb-drift-retired.bats|platform/tests/4915-workspace-target-paths.bats|platform/tests/4915-workspace-bin-newest.bats|platform/scripts/test-compound-loop.sh'
 crate_own() {  # repo root → "file:line" naming a crate's own target/, under services/, api/ or $CRATE
+  # #5175 — a crate's OWN target means a LOCAL workspace crate. An absolute remote path
+  # such as /opt/wine-diary/api/target is the AWS box's own build (aws-wine-diary-box-image.sh
+  # runs `aws s3 cp` ON the box over SSM), not a workspace read — scope the guard to local
+  # paths by dropping absolute /opt box-paths. Local crate reads (api/target, $CRATE/target,
+  # services/x/target) are unaffected and still caught (the negative proof below proves it).
   (cd "$1" && grep -rnE '(services/[a-z0-9_-]+|/api|\$\{?[Cc][Rr][Aa][Tt][Ee]\}?)/target(/(debug|release)|[}"'"'"' ]|$)' \
      platform/tests platform/scripts skills proving shaping designing directing \
      --include='*.bats' --include='*.sh' --include='*.py' --include='*.plist' --include='*.cjs' 2>/dev/null) \
+    | grep -vE '/opt/[^[:space:]]*/target' \
     | grep -vE "^($ALLOWED):" || true
 }
 

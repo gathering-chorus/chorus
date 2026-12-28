@@ -1,0 +1,13 @@
+#!/bin/sh
+# @domain: cicd — a stub for the verb story (platform/tests/3325-verb-story.bats)
+# #5175 — records its args. The real pipeline-start enqueues a live dagu run of
+# the card pipeline, which a hermetic test must not do. werk-pull calls it on
+# every PUBLIC pull (werk-pull/src/lib.rs:389) as: pipeline-start card <card> <role>.
+# Since #5132 the public entry makes NO worktree; only `werk-pull pull-internal`
+# does the move + worktree (lib.rs:399-405). So this stub stands in for dagu's
+# card pipeline and runs that one step directly. pull() does not re-enqueue
+# (389 is the only pipeline-start caller), so there is no recursion. pull() writes
+# only through CHORUS_HOME's `cards` stub ($BOARD) and CHORUS_WERK_BASE — both $R.
+echo "$@" >> "${CHORUS_HOME}/pipeline-start.calls" 2>/dev/null || true
+[ "$1" = "card" ] && exec "$BIN/werk-pull" pull-internal "$2" "$3"
+exit 0

@@ -6,8 +6,10 @@
 # (sh:inversePath with no sh:class, like Wine Diary's Tasting.ofTasting) is defined by
 # the rdfs:comment of the predicate it inverts, in both.
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
-BIN="$ROOT/target/$(id -un)/release/athena-validate"
-[ -x "$BIN" ] || BIN="$ROOT/target/release/athena-validate"
+# #5175 — resolve through the workspace helper (the newest build wherever it sits),
+# never a fixed target/<profile>/ path (#4915: the pipeline builds to target/<account>).
+. "$ROOT/platform/scripts/lib/workspace-bin.sh"
+BIN="$(workspace_bin "$ROOT" release athena-validate)"
 GEN="${ATHENA_GEN_BIN:-}"
 
 setup_file() {

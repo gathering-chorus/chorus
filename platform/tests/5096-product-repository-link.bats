@@ -7,6 +7,7 @@
 # resolver (crawl-products --root), never a folder named for the product.
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 CP="$ROOT/platform/scripts/crawl-products"
+. "$ROOT/platform/scripts/lib/workspace-bin.sh"  # #5175 — resolve binaries via the helper, not a fixed target/<profile>/
 
 setup() {
   export CHORUS_HOME="$ROOT"
@@ -57,8 +58,7 @@ setup() {
 }
 
 @test "AC1: athena-validate --product and the Atlas name the same linked repo" {
-  BIN="$ROOT/target/$(id -un)/release/athena-validate"
-  [ -x "$BIN" ] || BIN="$ROOT/target/release/athena-validate"
+  BIN="$(workspace_bin "$ROOT" release athena-validate)"  # #5175 — #4915: never a fixed target/<profile>/
   run "$BIN" --product cellar
   ours=$(echo "$output" | awk -F'|' '/^graph-target\|product\|/{print $4}')
   atlas=$(cd "$ROOT/platform/api" && node_modules/.bin/tsx -e "import {crawlProductsRoot} from './src/handlers/class-atlas.ts'; crawlProductsRoot('cellar').then(r => console.log(r))")

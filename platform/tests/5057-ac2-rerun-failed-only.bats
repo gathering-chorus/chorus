@@ -228,6 +228,10 @@ step_world() {
   export CHORUS_WERK_BASE="$T/werks" HOME="$T/h" OWL_API_TESTS="http://127.0.0.1:9/tests" \
     FUSEKI_QUERY="http://127.0.0.1:9/q" ATHENA_MAKE_URL="http://127.0.0.1:9" \
     WERK_STACK_PROBES="x=http://127.0.0.1:9/" WERK_STACK_PROBE_TIMEOUT=1
+  # #5175 — this hermetic world unsets CHORUS_HOME, so werk-test cannot classify the werk
+  # by git_common_dir and refuses "home-unset". The seam stands in for a real run, where
+  # CHORUS_HOME is always set (main.rs: WERK_TEST_KIND only steers the home-unset test path).
+  export WERK_TEST_KIND=chorus
   unset CHORUS_HOME CHORUS_STATE_DIR CHORUS_TRACE_ID WERK_TEST_TREE WERK_TEST_REPLAY
   W="$CHORUS_WERK_BASE/kade-5057"; mkdir -p "$W" "$HOME" "$T/bin"
   git -C "$W" init -q && git -C "$W" config user.email t@t && git -C "$W" config user.name t

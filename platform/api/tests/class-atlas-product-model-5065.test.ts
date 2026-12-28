@@ -12,12 +12,22 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { classAtlasHandler, productAtlas, athenaGenReader } from '../src/handlers/class-atlas';
 
-// the athena-gen of this tree: ATHENA_GEN_BIN, else built here (two jobs, the shared target)
+// #5175 (Jeff 10:20: timeouts are a smell; Wren 12:17/12:22) — resolve the already-built
+// athena-gen through the workspace_bin helper (the one sanctioned resolver, #4915), never a
+// hand-built target/<profile> path (that is what 4915-workspace-target-paths flags) and never a
+// cargo build in the test (the build in beforeAll is what forced the 5-minute jest timeout). The
+// pipeline's build step produces athena-gen before werk-test runs. ATHENA_GEN_BIN overrides. Fail
+// loud if the helper names no existing binary — a test that cannot find the generator is
+// unmeasured, never a silent pass and never a build.
 function athenaGen(): string {
   if (process.env.ATHENA_GEN_BIN) return process.env.ATHENA_GEN_BIN;
   const root = path.resolve(__dirname, '../../..');
-  execFileSync('cargo', ['build', '--offline', '--quiet', '-p', 'athena-gen'], { cwd: root, env: { ...process.env, CARGO_BUILD_JOBS: '2' }, stdio: 'inherit' });
-  return path.join(process.env.CARGO_TARGET_DIR || path.join(root, 'target'), 'debug/athena-gen');
+  const helper = path.join(root, 'platform/scripts/lib/workspace-bin.sh');
+  const bin = execFileSync('bash', ['-c', '. "$1" && workspace_bin "$2" any athena-gen', 'bash', helper, root], { encoding: 'utf8' }).trim();
+  if (!bin || !fs.existsSync(bin)) {
+    throw new Error(`athena-gen is not built (workspace_bin resolved '${bin || 'nothing'}'). Build it (cargo build -p athena-gen) or set ATHENA_GEN_BIN.`);
+  }
+  return bin;
 }
 let BIN = '';
 const MODEL = `
@@ -66,8 +76,6 @@ function recorder(): { res: any; got: { code: number; body: any } } {
   const res: any = { status: (c: number) => { got.code = c; return res; }, json: (b: unknown) => { got.body = b; return res; } };
   return { res, got };
 }
-
-jest.setTimeout(300000);
 
 describe('#5065 AC7 the Class Atlas reads a product from its own model', () => {
   it('shows the product, its domains, classes and rules, from its files', async () => {

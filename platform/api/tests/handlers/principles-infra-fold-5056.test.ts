@@ -103,16 +103,19 @@ describe('#5056 a /domains page whose rows come late, inside a stall, still open
   });
   afterEach(() => setReadTimeoutMs());
 
-  test('rows that come in 4 s (longer than the day\'s 3.7 s stall) → 200, not 502', async () => {
-    setReadTimeoutMs();   // the module's own bound
-    const r = await domainsViewStatus('policies', undefined, 'http://owl.test', lateRows(4000), 1);
+  // #5175 (Jeff 10:20: timeouts are a smell) — the stall and the read bound are parameters, scaled
+  // so the same abort-vs-complete logic the 2026-12 incident exercised proves at the default jest
+  // timeout: rows inside the bound open the page, rows past it are the 502. No raised test timeout.
+  test('rows that arrive inside the read bound (100 ms < 300 ms) → 200, not 502', async () => {
+    setReadTimeoutMs(300);
+    const r = await domainsViewStatus('policies', undefined, 'http://owl.test', lateRows(100), 1);
     expect(r).toEqual({ status: 200 });
-  }, 15_000);
+  });
 
-  test('NEGATIVE: under the old 3 s bound the same late rows are the 502 the run saw', async () => {
-    setReadTimeoutMs(3000);
-    const r = await domainsViewStatus('policies', undefined, 'http://owl.test', lateRows(4000), 1);
+  test('NEGATIVE: rows that arrive past the bound (200 ms > 100 ms) are the 502 the run saw', async () => {
+    setReadTimeoutMs(100);
+    const r = await domainsViewStatus('policies', undefined, 'http://owl.test', lateRows(200), 1);
     expect(r.status).toBe(502);
     expect(r.reason).toMatch(/aborted due to timeout/);
-  }, 15_000);
+  });
 });
