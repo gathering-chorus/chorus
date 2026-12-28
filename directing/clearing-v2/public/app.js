@@ -841,6 +841,17 @@ if (typeof window !== 'undefined' && window.addEventListener) {
   window.addEventListener('DOMContentLoaded', scrollRoomToNewest);
   window.addEventListener('DOMContentLoaded', () => watchRoomScroll());
   window.addEventListener('DOMContentLoaded', () => { if (document.getElementById('rooms-people-row')) setInterval(refreshPeopleRow, 10000); });
+  // #5175 (#5044) — a followed card link lands on /board?card=N. #4581's /N route only
+  // redirects (it sets the URL); nothing read ?card= to open the drawer, so following a card
+  // link showed the board but never the card, and the e2e (and nightly) timed out. Open it on
+  // load. Guarded: only where the board's global openCardDrawer exists, and only for a numeric
+  // id (a non-card id falls through to the drawer's own "not found").
+  window.addEventListener('DOMContentLoaded', () => {
+    try {
+      const id = new URLSearchParams(window.location.search).get('card');
+      if (id && /^\d+$/.test(id) && typeof openCardDrawer === 'function') openCardDrawer(id);
+    } catch {}
+  });
   window.addEventListener('load', scrollRoomToNewest);
   window.addEventListener('load', fitChatToViewport);
   window.addEventListener('resize', fitChatToViewport);
