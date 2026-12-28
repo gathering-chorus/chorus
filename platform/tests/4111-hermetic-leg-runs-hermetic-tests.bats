@@ -77,7 +77,13 @@ PYJ
   g init -q && g add -A && g commit -qm base && g update-ref refs/remotes/origin/main HEAD
   echo 'export const x = 1;' > "$W/platform/api/src/x.ts"
   g add -A && g commit -qm change
-  run env -u CHORUS_HOME -u RUN_INTEGRATION TMPDIR="$BATS_TEST_TMPDIR" CHORUS_CONTEXT=prod \
+  # #5175 — the test unsets CHORUS_HOME for hermeticity (no spine write, no token).
+  # Since #5132 a home-unset run is Refused ("home-unset") before it reaches jest,
+  # which empties the record and reds cases 3/4/5/7. WERK_TEST_KIND=chorus is the
+  # code's own seam (main.rs:432) for "this werk is chorus's" when CHORUS_HOME is
+  # absent. Production never needs it: a real werk-test run has CHORUS_HOME set, so
+  # werk_kind sees a chorus worktree and reaches jest — only this test's unset trips it.
+  run env -u CHORUS_HOME -u RUN_INTEGRATION WERK_TEST_KIND=chorus TMPDIR="$BATS_TEST_TMPDIR" CHORUS_CONTEXT=prod \
     CHORUS_WERK_BASE="$base" \
     OWL_API_TESTS=http://127.0.0.1:9/tests \
     OWL_API_TESTRESULTS_BATCH=http://127.0.0.1:9/results \
