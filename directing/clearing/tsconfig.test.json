@@ -1,5 +1,6 @@
 {
   "//": "#5175 — type-checks src AND tests/. The build tsconfig includes only src/**, and with ts-jest isolatedModules the transform no longer type-checks, so this is where tests/ keep their check. Run by the clearing-typecheck suite (tsc --noEmit).",
+  "@domain": "messages",
   "extends": "./tsconfig",
   "compilerOptions": {
     "noEmit": true,
