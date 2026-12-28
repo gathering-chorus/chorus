@@ -8,9 +8,13 @@
 # dump, asserting >=1 — no non-existent `count` subcommand (wine-diary-api main.rs:615-624 takes only
 # `load <file>` | `dump <file>`). Runs as the pipeline account (jeffbridwell). No secrets printed.
 set -uo pipefail
+# #5175 — this runs unattended (pipeline/cron). Guarantee CHORUS_BIN so the
+# wine-diary-api bin resolves through the team bin dir (chorus-env-setup), not a
+# raw $HOME/.chorus an account that does not own canonical would read empty (#4535).
+[ -n "${CHORUS_BIN:-}" ] || . "$(cd "$(dirname "$0")" && pwd)/chorus-env-setup.sh"
 export AWS_PROFILE="${AWS_PROFILE:-wine-diary-test}" AWS_REGION="${AWS_REGION:-us-east-1}"
 BUCKET="${WD_BUCKET:-wine-diary-test-backups}"
-BIN="${WINE_DIARY_API_BIN:-$HOME/.chorus/bin/wine-diary-api}"
+BIN="${WINE_DIARY_API_BIN:-${CHORUS_BIN:?CHORUS_BIN unset after sourcing chorus-env-setup.sh — cannot resolve wine-diary-api bin}/wine-diary-api}"
 NIGHTLY_DIR="${WINE_DIARY_BACKUP_DIR:-/Users/wine-diary/backups}"
 # the type IRI that marks one bottle in the dump (model NS — the same namespace the restore loads under)
 BOTTLE_TYPE='a <https://jeffbridwell.com/wine-diary#Bottle>'

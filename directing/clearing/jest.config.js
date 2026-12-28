@@ -1,5 +1,12 @@
 module.exports = {
   preset: 'ts-jest',
+  // #5175 — isolatedModules: ts-jest transpiles each test file alone, skipping the
+  // full type-check at transform. That type-check is pure cold-start cost here and
+  // tipped the clearing suites' beforeAll over its 5s hook timeout under the
+  // nightly's parallel load. Type safety for tests/ is NOT lost: the
+  // clearing-typecheck suite runs `tsc --noEmit` over src + tests every run
+  // (tests/clearing-typecheck.bats, tsconfig.test.json), with a negative proof.
+  transform: { '^.+\\.tsx?$': ['ts-jest', { isolatedModules: true }] },
   testEnvironment: 'node',
   testMatch: ['**/tests/**/*.test.ts'],
   moduleFileExtensions: ['ts', 'js', 'json'],
