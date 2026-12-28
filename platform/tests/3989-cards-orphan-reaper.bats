@@ -64,38 +64,74 @@ EOF
   [[ "$output" == *"REAPED=0"* ]] || return 1
 }
 
-# --- live negative proof: spawn a REAL orphan, reaper kills it ---
+# --- live: the reaper REALLY reaps a real ppid=1 orphan — but from a BOUNDED
+# snapshot it is handed (--ps-file), so it never runs a machine-wide
+# `ps ...command=`. #5175 AC16: that machine-wide ps blocks for minutes when any
+# process is wedged in uninterruptible I/O on a stale NFS mount (the 2026-12-28
+# nightly hang — an rsync stuck 1d11h on Bedroom NFS made `ps ...command=` block,
+# and 3989 ran ~1200s until werk-test's unit cap). A snapshot the test hands in
+# cannot hang; the reap is still real (real pids, real SIGTERM).
 
-@test "live: reaper kills a real ppid=1 cards-CLI orphan and spares a control" {
-  # Forge a marker path so the predicate matches without touching the repo.
+# a `ps` shim that records whether it was called — the machine-wide snapshot path
+# IS `ps`, so a marker means that (hang-prone) path was taken. Scoped to the
+# reaper via PATH, so the test's own `ps` calls are untouched.
+_ps_shim_dir() {
+  local d="$BATS_TEST_TMPDIR/psshim"
+  mkdir -p "$d"
+  cat > "$d/ps" <<EOF
+#!/bin/bash
+echo called >> "$BATS_TEST_TMPDIR/ps-was-called"
+exit 1
+EOF
+  chmod +x "$d/ps"
+  printf '%s' "$d"
+}
+
+@test "the live reaper reaps a real orphan from a bounded snapshot, never scanning the machine ps (no hang)" {
   mkdir -p "$BATS_TEST_TMPDIR/directing/products/cards/src"
   cat > "$BATS_TEST_TMPDIR/directing/products/cards/src/cli.ts" <<'EOF'
 setInterval(function () {}, 1000);
 EOF
-  # Double-fork: subshell backgrounds node then exits -> node reparents to pid 1.
-  ORPHAN_PIDFILE="$BATS_TEST_TMPDIR/orphan.pid"
-  # >/dev/null and disown — a background child holding bats' stdout pipe
-  # open makes the whole file hang at EOF-wait.
-  # 3>&- as well: a background child holding bats' FD 3 open hangs the whole
-  # file at EOF-wait even after every test passes.
-  ( node "$BATS_TEST_TMPDIR/directing/products/cards/src/cli.ts" >/dev/null 2>&1 3>&- & echo $! > "$ORPHAN_PIDFILE" )
-  CONTROL_PIDFILE="$BATS_TEST_TMPDIR/control.pid"
-  ( node -e 'setInterval(function(){},1000)' >/dev/null 2>&1 3>&- & echo $! > "$CONTROL_PIDFILE" )
-  orphan=$(cat "$ORPHAN_PIDFILE"); control=$(cat "$CONTROL_PIDFILE")
-  # wait until both are orphaned to ppid 1
+  # real orphans: a subshell backgrounds node then exits, so node reparents to pid 1.
+  # 3>&- closes FD 3 so a background child cannot hold bats' FD 3 open.
+  ( node "$BATS_TEST_TMPDIR/directing/products/cards/src/cli.ts" >/dev/null 2>&1 3>&- & echo $! > "$BATS_TEST_TMPDIR/orphan.pid" )
+  ( node -e 'setInterval(function(){},1000)' >/dev/null 2>&1 3>&- & echo $! > "$BATS_TEST_TMPDIR/control.pid" )
+  orphan=$(cat "$BATS_TEST_TMPDIR/orphan.pid"); control=$(cat "$BATS_TEST_TMPDIR/control.pid")
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     o=$(ps -o ppid= -p "$orphan" 2>/dev/null | tr -d ' ')
     [ "$o" = "1" ] && break
     sleep 0.3
   done
-  run "$REAPER" --min-age-secs 0
-  [[ "$output" == *"reaped pid=$orphan"* ]] || return 1
-  # orphan gone, control alive
+  # hand the reaper a snapshot naming ONLY our two real pids. etime 00:05 > 0 so
+  # with --min-age-secs 0 the orphan is reaped; the control carries no cards-CLI
+  # marker, so it is spared. The reaper reads this file, never the machine's ps.
+  printf '%s     1 00:05 node %s/directing/products/cards/src/cli.ts\n' "$orphan" "$BATS_TEST_TMPDIR" > "$SNAP"
+  printf '%s     1 00:05 node -e setInterval(function(){},1000)\n' "$control" >> "$SNAP"
+  shim="$(_ps_shim_dir)"
+  local saved="$PATH"; export PATH="$shim:$PATH"
+  run "$REAPER" --min-age-secs 0 --ps-file "$SNAP"
+  export PATH="$saved"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"reaped pid=$orphan"* ]] || { echo "$output"; return 1; }
+  # it reaped the REAL orphan and spared the control
   sleep 0.3
   ! ps -p "$orphan" > /dev/null || return 1
   ps -p "$control" > /dev/null
-  # cleanup control (it is ours; reaper must not have touched it)
+  # the no-hang guarantee: it never shelled out to the machine-wide `ps`
+  [ ! -f "$BATS_TEST_TMPDIR/ps-was-called" ] || { echo "reaper ran a machine-wide ps despite --ps-file"; return 1; }
   kill "$control" 2>/dev/null || true
+}
+
+# NEGATIVE PROOF: the guard above can go RED. Without --ps-file the reaper runs
+# the machine-wide `ps ...command=` — the path that hung the 2026-12-28 nightly.
+# The ps-shim marker proves that path was taken, so "never scanning the machine"
+# fails. No blocking, no timeout: the shim records and exits at once.
+@test "NEGATIVE PROOF: without a bounded snapshot the reaper scans the machine ps (the hang-prone path)" {
+  shim="$(_ps_shim_dir)"
+  local saved="$PATH"; export PATH="$shim:$PATH"
+  run "$REAPER" --dry-run
+  export PATH="$saved"
+  [ -f "$BATS_TEST_TMPDIR/ps-was-called" ] || { echo "expected a machine-wide ps call; the hermetic guard would be vacuous"; return 1; }
 }
 
 teardown() {
