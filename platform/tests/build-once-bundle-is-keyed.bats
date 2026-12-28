@@ -12,18 +12,20 @@
 
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 
-# #5175 AC18 — no cargo in this bats. The e2e_build_in_werk integration case runs
-# ONCE, in werk-build/tests/e2e.rs (the Rust lane); this suite also recompiling and
-# re-running it was the duplicate ~1075s/1027s cold compile (dropped on Jeff's yes,
-# 2026-12-28). werk-build is resolved from the pipeline's already-built binary via
-# workspace_bin (same as AC6/AC13 #4915); the test builds nothing. #5091: a suite's
-# cargo is pinned to an isolated suite target anyway, so a build here could never
-# reuse the Rust lane's warm artifacts — resolving the built binary is the fix.
+# #5175 AC18 — the duplicate e2e_build_in_werk compile is dropped (that case runs
+# once, in werk-build/tests/e2e.rs; dropped on Jeff's yes 2026-12-28). werk-build is
+# resolved through workspace_bin_built: it returns the EXISTING account build when
+# warm (the nightly runs on canonical, which already holds target/<account>/debug/
+# werk-build; a card's cicd build is global, #3431), and builds it ONCE into the
+# target only on a cold bare account — so the suite is never all skips. The build is
+# DEBUG (-p werk-build, no --release), never the signed release folder, so it cannot
+# reintroduce the #5091 unsigned-clobber (that was a --release build).
 setup() {
   command -v codesign >/dev/null || skip "no codesign — UNMEASURED here, not green"
   . "$ROOT/platform/scripts/lib/workspace-bin.sh"
-  WB="$(workspace_bin "$ROOT" any werk-build)"
-  [ -x "$WB" ] || skip "werk-build not built — UNMEASURED (workspace_bin found none), not green"
+  WB="$(workspace_bin_built "$ROOT" werk-build werk-build any)" \
+    || skip "werk-build could not be resolved or built (no cargo?) — UNMEASURED, not green"
+  [ -x "$WB" ] || skip "werk-build could not be resolved or built — UNMEASURED, not green"
   B="$(mktemp -d)/bundles/c0ffee"
   mkdir -p "$B/rust" "$B/ts/svc/dist"
   cp /usr/bin/true "$B/rust/widget"
@@ -33,7 +35,10 @@ setup() {
   printf '# commit\tc0ffee\nrust\twidget\t%s\trust/widget\nts\tsvc\t%s\tts/svc/dist\n' "$CD" "$SHA" > "$B/manifest.tsv"
 }
 
-teardown() { [ -n "${B:-}" ] && rm -rf "$(dirname "$(dirname "$B")")"; }
+# return 0 (|| true): when setup skipped before B was set, `[ -n "" ]` is false and
+# a bare teardown would exit 1, which bats reports as the test failing rather than
+# skipping (#5175 — reddened all 5 skips when workspace_bin found no werk-build).
+teardown() { [ -n "${B:-}" ] && rm -rf "$(dirname "$(dirname "$B")")" || true; }
 
 @test "AC1: a bundle whose files match its manifest is read back with every unit" {
   run "$WB" bundle-verify "$B" c0ffee
