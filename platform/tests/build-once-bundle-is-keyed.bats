@@ -11,18 +11,19 @@
 # for a swapped binary, a changed byte, a changed dist file, and a bundle for another commit.
 
 ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
-WB_MANIFEST="$ROOT/platform/services/werk-build/Cargo.toml"
 
-setup_file() {
-  command -v cargo >/dev/null || return 0
-  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/$(id -un)}" cargo build -q --manifest-path "$WB_MANIFEST" >&2
-}
-
+# #5175 AC18 — no cargo in this bats. The e2e_build_in_werk integration case runs
+# ONCE, in werk-build/tests/e2e.rs (the Rust lane); this suite also recompiling and
+# re-running it was the duplicate ~1075s/1027s cold compile (dropped on Jeff's yes,
+# 2026-12-28). werk-build is resolved from the pipeline's already-built binary via
+# workspace_bin (same as AC6/AC13 #4915); the test builds nothing. #5091: a suite's
+# cargo is pinned to an isolated suite target anyway, so a build here could never
+# reuse the Rust lane's warm artifacts — resolving the built binary is the fix.
 setup() {
-  command -v cargo >/dev/null || skip "no cargo — UNMEASURED here, not green"
   command -v codesign >/dev/null || skip "no codesign — UNMEASURED here, not green"
-  WB="${CARGO_TARGET_DIR:-$ROOT/target/$(id -un)}/debug/werk-build"
-  [ -x "$WB" ] || skip "werk-build not built"
+  . "$ROOT/platform/scripts/lib/workspace-bin.sh"
+  WB="$(workspace_bin "$ROOT" any werk-build)"
+  [ -x "$WB" ] || skip "werk-build not built — UNMEASURED (workspace_bin found none), not green"
   B="$(mktemp -d)/bundles/c0ffee"
   mkdir -p "$B/rust" "$B/ts/svc/dist"
   cp /usr/bin/true "$B/rust/widget"
@@ -33,12 +34,6 @@ setup() {
 }
 
 teardown() { [ -n "${B:-}" ] && rm -rf "$(dirname "$(dirname "$B")")"; }
-
-@test "AC1: a werk build writes one bundle keyed by its commit, and the bundle checks" {
-  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/$(id -un)}" run cargo test -q --manifest-path "$WB_MANIFEST" --test e2e e2e_build_in_werk
-  [ "$status" -eq 0 ] || { echo "$output" | tail -20; return 1; }
-  [[ "$output" == *"1 passed"* ]] || { echo "$output" | tail -5; return 1; }
-}
 
 @test "AC1: a bundle whose files match its manifest is read back with every unit" {
   run "$WB" bundle-verify "$B" c0ffee
