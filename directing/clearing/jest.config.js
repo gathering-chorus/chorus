@@ -5,7 +5,7 @@ module.exports = {
   // tipped the clearing suites' beforeAll over its 5s hook timeout under the
   // nightly's parallel load. Type safety for tests/ is NOT lost: the
   // clearing-typecheck suite runs `tsc --noEmit` over src + tests every run
-  // (tests/clearing-typecheck.bats, tsconfig.test.json), with a negative proof.
+  // (tests/clearing-typecheck.bats, tsconfig.typecheck.json), with a negative proof.
   transform: { '^.+\\.tsx?$': ['ts-jest', { isolatedModules: true }] },
   testEnvironment: 'node',
   testMatch: ['**/tests/**/*.test.ts'],

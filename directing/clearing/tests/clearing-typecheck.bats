@@ -7,7 +7,7 @@
 # clearing suites over their 5s hook timeout under the nightly's load. The build
 # tsconfig includes only src/**, so WITHOUT this suite the test files (tests/**)
 # would have no type-check anywhere. This is where tests/ get it back: a full
-# `tsc --noEmit` over src + tests (tsconfig.test.json). Named by domain (clearing),
+# `tsc --noEmit` over src + tests (tsconfig.typecheck.json). Named by domain (clearing),
 # not by card (#5128): one case proves the check, one proves it can fail.
 
 clearing_dir() { cd "${BATS_TEST_DIRNAME}/.." || return 1; }  # directing/clearing
