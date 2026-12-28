@@ -1,3 +1,4 @@
+// @domain: domains — placed by chorus-crawl's domain rules (#5175)
 //! #5081 — `athena-validate --product <name>`: validate a product's OWN model, where it
 //! lives (the product repo, never loaded into Chorus): its designing/data/* rows against
 //! its designing/ontology/*.ttl shapes (Jena `shacl`, the engine the Wine Diary move

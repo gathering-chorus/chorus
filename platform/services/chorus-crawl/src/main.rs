@@ -4253,6 +4253,60 @@ fn batch_bytes(batch: &[String]) -> usize {
     batch.iter().map(|b| b.len()).sum::<usize>() + batch.len().saturating_sub(1)
 }
 
+/// #4334 / #5175 — the per-file drift lines for the declared-domain reconcile.
+/// The DRIFT summary counted ("1 of 2201 carry no @domain header") but never
+/// said WHICH file, which is the gap that walls the fixer. One line per
+/// drifting file, named. `unknown` (a file naming an unlisted domain) is only
+/// reportable when the store's Domain list was read; otherwise it is unmeasured.
+fn undeclared_domain_report(missing: &[String], unknown: &[String], measured: bool) -> Vec<String> {
+    let mut out: Vec<String> = missing
+        .iter()
+        .map(|f| format!("{f} carries no @domain header"))
+        .collect();
+    if measured {
+        out.extend(
+            unknown
+                .iter()
+                .map(|f| format!("{f} names a domain the store does not list")),
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod undeclared_domain_report_5175 {
+    use super::undeclared_domain_report;
+
+    /// NEGATIVE PROOF: before #5175 the reconcile printed only "N of M carry no
+    /// @domain header" — a count that never named the file, so the fixer could
+    /// not find which of 2201 test files to fix. A drifting file must be NAMED.
+    #[test]
+    fn a_missing_file_is_named_not_only_counted() {
+        let r = undeclared_domain_report(&["platform/tests/x.bats".to_string()], &[], true);
+        assert!(
+            r.iter().any(|l| l.contains("platform/tests/x.bats") && l.contains("carries no @domain header")),
+            "a missing file must be named in the output, not only counted: {r:?}"
+        );
+    }
+
+    /// An unlisted-domain file is named — but only when the Domain list was read
+    /// (unmeasured, the unknown half cannot be judged, so it names nothing).
+    #[test]
+    fn an_unknown_domain_file_is_named_only_when_measured() {
+        let unknown = vec!["a.bats".to_string()];
+        assert!(undeclared_domain_report(&[], &unknown, true)
+            .iter()
+            .any(|l| l.contains("a.bats") && l.contains("does not list")));
+        assert!(undeclared_domain_report(&[], &unknown, false).is_empty());
+    }
+
+    /// A clean reconcile names nothing — the lines appear only on real drift.
+    #[test]
+    fn no_drift_names_nothing() {
+        assert!(undeclared_domain_report(&[], &[], true).is_empty());
+    }
+}
+
 /// #4538 — the "test" script of the nearest package.json above `rel`, or None.
 fn package_test_script(root: &str, rel: &str) -> Option<String> {
     let mut dir = std::path::Path::new(rel).parent();
@@ -4352,6 +4406,12 @@ fn print_graph_vs_project(
             None => println!("chorus-crawl: reconcile declared domains: UNMEASURED — the store did not list its Domains; {} of {n} test files carry no @domain header", missing.len()),
             Some(_) if missing.is_empty() && unknown.is_empty() => println!("chorus-crawl: reconcile declared domains: clean — {n} test files, each with an @domain header naming a listed domain"),
             Some(_) => println!("chorus-crawl: reconcile declared domains: DRIFT — {} of {n} test files carry no @domain header, {} name a domain the store does not list", missing.len(), unknown.len()),
+        }
+        // #4334 / #5175 — name the drifting files, not only count them. "1 of
+        // 2201 carry no @domain header" never says WHICH file; a count with no
+        // name is the gap that walls the fixer. Mirror the no_runner naming above.
+        for line in undeclared_domain_report(&missing, &unknown, valid.is_some()) {
+            println!("chorus-crawl: reconcile declared domains: {line}");
         }
         if valid.is_some() {
             missing.extend(unknown);
