@@ -70,6 +70,28 @@ fixture() { # lines of: <ts> <target> <outcome> [repeat]
 
 all_held() { local n=1; for r in $RULES; do echo "$n $r ok 8760h"; n=$((n + 1)); done; }
 
+# The Grafana-JSON adapter (#5175): turn Grafana's /provisioning/alert-rules array into the one
+# convergence.call event per rule that verdict() reads — the rule's notification_settings.repeat_interval
+# becomes the event's repeat; a rule absent from the array yields no event (verdict() → NEVER LANDED).
+# Shared so the live case and its negative proof exercise the SAME adapter (Borg Queen 12-28).
+grafana_json_to_events() { # <rules.json> <events.json>
+  python3 -c '
+import json, sys
+rules = {r.get("uid"): r for r in json.load(open(sys.argv[1]))}
+vals = []
+for u in sys.argv[2].split():
+    r = rules.get(u)
+    if r is None:
+        continue
+    rep = (r.get("notification_settings") or {}).get("repeat_interval")
+    e = {"event": "convergence.call", "op": "alert", "target": u, "outcome": "ok"}
+    if rep:
+        e["repeat"] = rep
+    vals.append(["1", json.dumps(e)])  # nonzero: verdict() keeps newest by strict ts > 0
+json.dump({"data": {"result": [{"values": vals}]}}, open(sys.argv[3], "w"))
+' "$1" "$RULES" "$2"
+}
+
 @test "seven rules each landed with Grafana holding 8760h read as held" {
   run bash -c "$(declare -f verdict event fixture all_held); RULES='$RULES'; all_held | fixture | verdict"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
@@ -115,24 +137,30 @@ all_held() { local n=1; for r in $RULES; do echo "$n $r ok 8760h"; n=$((n + 1));
   json="$(curl -sf -m 20 "${GRAFANA_URL:-http://localhost:3100}/api/v1/provisioning/alert-rules")" \
     || { echo "Grafana unreadable — unmeasured, not held"; return 1; }
   printf '%s' "$json" > "$BATS_TEST_TMPDIR/rules.json"
-  # one convergence.call event per rule, carrying the repeat_interval Grafana holds; a rule absent
-  # from Grafana yields no event, so verdict() reports it NEVER LANDED.
-  python3 -c '
-import json, sys
-rules = {r.get("uid"): r for r in json.load(open(sys.argv[1]))}
-vals = []
-for u in sys.argv[2].split():
-    r = rules.get(u)
-    if r is None:
-        continue
-    rep = (r.get("notification_settings") or {}).get("repeat_interval")
-    e = {"event": "convergence.call", "op": "alert", "target": u, "outcome": "ok"}
-    if rep:
-        e["repeat"] = rep
-    vals.append(["1", json.dumps(e)])  # nonzero: verdict() keeps newest by strict ts > 0
-json.dump({"data": {"result": [{"values": vals}]}}, open(sys.argv[3], "w"))
-' "$BATS_TEST_TMPDIR/rules.json" "$RULES" "$BATS_TEST_TMPDIR/events.json"
+  grafana_json_to_events "$BATS_TEST_TMPDIR/rules.json" "$BATS_TEST_TMPDIR/events.json"
   run bash -c "$(declare -f verdict); RULES='$RULES'; verdict < '$BATS_TEST_TMPDIR/events.json'"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [ "$(grep -c '^held ' <<<"$output")" -eq 7 ] || { echo "$output"; return 1; }
+}
+
+# NEGATIVE PROOF (#5175, Borg Queen 12-28): the Grafana-JSON adapter above can go RED, not only
+# green. A synthetic provisioning JSON stands in for Grafana's API with shacl-above-baseline ABSENT
+# and sensor-run-red holding 4h (not the one-year wait); the SAME adapter + verdict() must name both
+# — the missing rule as NEVER LANDED, the wrong wait as WRONG WAIT. Without this, "read directly from
+# Grafana" would pass vacuously if the adapter dropped a rule or misread the wait.
+@test "a rule missing from Grafana or holding a repeat wait other than 8760h fails" {
+  python3 -c '
+import json, sys
+out = []
+for u in sys.argv[1].split():
+    if u == "shacl-above-baseline": continue  # absent from Grafana → NEVER LANDED
+    rep = "4h" if u == "sensor-run-red" else "1y"  # a wait other than the one year → WRONG WAIT
+    out.append({"uid": u, "notification_settings": {"repeat_interval": rep}})
+json.dump(out, open(sys.argv[2], "w"))
+' "$RULES" "$BATS_TEST_TMPDIR/rules.json"
+  grafana_json_to_events "$BATS_TEST_TMPDIR/rules.json" "$BATS_TEST_TMPDIR/events.json"
+  run bash -c "$(declare -f verdict); RULES='$RULES'; verdict < '$BATS_TEST_TMPDIR/events.json'"
+  [ "$status" -eq 1 ] || { echo "expected red, got:"; echo "$output"; return 1; }
+  [[ "$output" == *"NEVER LANDED shacl-above-baseline"* ]] || { echo "missing rule not named: $output"; return 1; }
+  [[ "$output" == *"WRONG WAIT sensor-run-red"* ]] || { echo "wrong wait not named: $output"; return 1; }
 }
