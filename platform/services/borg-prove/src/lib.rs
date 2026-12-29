@@ -349,9 +349,19 @@ pub fn tsv_value(tsv: &str) -> Option<String> {
 /// the query must match the named case in the named file and NEVER truncate to the file. Pure.
 pub fn test_target_parts(target: &str) -> (String, Option<String>) {
     match target.trim().split_once(char::is_whitespace) {
-        Some((file, case)) if !case.trim().is_empty() => (file.to_string(), Some(case.trim().to_string())),
+        Some((file, case)) if !case.trim().is_empty() => (file.to_string(), Some(unquote(case.trim()).to_string())),
         _ => (target.trim().to_string(), None),
     }
+}
+
+/// #5175 — strip ONE surrounding pair of double quotes. An AC groups a multi-word case in quotes
+/// (`check: test <file> "a b c"`); the quotes are the AC's grouping, not part of the test.case
+/// event's `case` label, so a filter built from the quoted form (`case="\"a b c\""`) never matches
+/// its own event — the way every AC's case read unmeasured on #5175's land. Only a MATCHED leading
+/// + trailing pair is stripped; an interior or unbalanced quote is left for test_match_clauses to
+/// escape, so the query break-out guard still holds. Pure.
+pub fn unquote(s: &str) -> &str {
+    s.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(s)
 }
 
 /// The LogQL label filter + extra line filters for a `test` target's file (+ optional case):
@@ -392,6 +402,38 @@ pub fn test_logql(target: &str, card: u32) -> String {
         // match is the label filter after json, so 45301 never answers for 4530.
         "{{job=\"platform-chorus\", appName=\"chorus-events\"}} |= \"\\\"card_id\\\":{card}\"{line} |~ \"test.case.(passed|failed|skipped)\" | json | event=~\"test.case.(passed|failed|skipped)\" | card_id=\"{card}\"{label}"
     )
+}
+
+/// #5175 — one `test` check may name several tests, joined by ` and test ` (an AC proven by two
+/// cases writes `check: test <f1> "<c1>" and test <f2> "<c2>"`; ac_lines already stripped the
+/// leading `test `, and each ` and test ` split consumes the next one's prefix). One entry per
+/// named test, in order; a single-test target has no separator and returns one entry. Pure.
+pub fn test_targets(target: &str) -> Vec<String> {
+    target.split(" and test ").map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect()
+}
+
+/// #5175 — the combined result of a multi-test `test` check: met only when EVERY named test is.
+/// An `error:` lookup anywhere is the result (can't trust the rest); else a known `fail` anywhere
+/// is the result; else any test with no event keeps the whole check unmeasured (`None` — one
+/// missing test never reads as a pass); else a `skip` anywhere is unmeasured; else `pass`. judge()
+/// reads the single string unchanged (None/`error:`/`skip` → unmeasured, `fail` → not met). Pure.
+pub fn combine_test_seen(seens: &[Seen]) -> Seen {
+    if seens.is_empty() {
+        return None;
+    }
+    if let Some(e) = seens.iter().flatten().find(|v| v.starts_with("error:")) {
+        return Some(e.clone());
+    }
+    if seens.iter().flatten().any(|v| v.as_str() == "fail") {
+        return Some("fail".to_string());
+    }
+    if seens.iter().any(Option::is_none) {
+        return None;
+    }
+    if seens.iter().flatten().any(|v| v.as_str() == "skip") {
+        return Some("skip".to_string());
+    }
+    Some("pass".to_string())
 }
 
 /// #4889 (land 11-05) — the `Created:` time a `cards view` names (RFC3339). No run of a
