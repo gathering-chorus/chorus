@@ -63,6 +63,11 @@ fn probe(c: &Check, base: &str, card: u32) -> Seen {
             // nightly from the land on (#4824).
             // #4889 (land 11-05) — the card's window starts at its creation, never 30 days
             // back, and a Loki answer that is not 200 is an error, not "no result yet".
+            // #5175 — one check may name several tests (` and test `); each is queried and the
+            // check is met only when every one is (combine_test_seen). The main (post-land
+            // nightly) window is capped at 29 days too, via the same window_start #4889 gave the
+            // own query — an uncapped land..now window 429s the moment it exceeds Loki's max
+            // query length, which #4889 proved is read as "no result" and holds a land.
             let loki = env("LOKI_URL", "http://127.0.0.1:3102");
             let url = format!("{loki}/loki/api/v1/query_range");
             let ask = |q: String, start: String| -> Result<Option<(u128, String)>, String> {
@@ -75,15 +80,20 @@ fn probe(c: &Check, base: &str, card: u32) -> Seen {
                 borg_prove::loki_seen(code, body)
             };
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-            let own = match card_view(card).as_deref().and_then(borg_prove::card_created).as_deref().and_then(borg_prove::rfc3339_epoch) {
-                Some(created) => ask(test_logql(&c.target, card), format!("start={}000000000", borg_prove::window_start(created, now))),
-                None => Err(format!("error: #{card}'s Created time is not readable (unmeasured)")),
-            };
-            let main = match land_time(card) {
-                Some(t) => ask(test_logql_main(&c.target), format!("start={t}000000000")),
-                None => Ok(None),
-            };
-            borg_prove::test_seen(own, main)
+            let created = card_view(card).as_deref().and_then(borg_prove::card_created).as_deref().and_then(borg_prove::rfc3339_epoch);
+            let landed = land_time(card);
+            let seens: Vec<Seen> = borg_prove::test_targets(&c.target).into_iter().map(|t| {
+                let own = match created {
+                    Some(cr) => ask(test_logql(&t, card), format!("start={}000000000", borg_prove::window_start(cr, now))),
+                    None => Err(format!("error: #{card}'s Created time is not readable (unmeasured)")),
+                };
+                let main = match landed {
+                    Some(ti) => ask(test_logql_main(&t), format!("start={}000000000", borg_prove::window_start(ti, now))),
+                    None => Ok(None),
+                };
+                borg_prove::test_seen(own, main)
+            }).collect();
+            borg_prove::combine_test_seen(&seens)
         }
         "crawl" => {
             // #4824 — the crawl's row for the class, only once the crawl has reached the land
