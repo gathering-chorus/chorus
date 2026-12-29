@@ -1,0 +1,4 @@
+# #5189 fixture — the Wine Diary nightly (01:00): the cicd-test child on Wine Diary's own checkout, apart from the Chorus nightly.
+step	stepOrder	skillOrder	skill	label	executor	implementedBy	mode	onFail	inputShape	withArgs
+check	1	1	skill-wine-diary-nightly-check	Wine Diary's checkout is clean and at origin/main	deterministic	${CHORUS_HOME}/platform/scripts/tree-on-main	${CHORUS_HOME}/../wine-diary			
+test	2	1	skill-wine-diary-nightly-test	the Wine Diary tests, on its own checkout	pipeline	cicd-test				CARD=wine-diary ROLE=wine-diary-nightly SCOPE=diff WERK=${CHORUS_HOME}/../wine-diary

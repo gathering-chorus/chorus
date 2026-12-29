@@ -69,6 +69,10 @@ queues:
     # (scripts/wine-diary-image-land) only enqueues it, and the land finishes without waiting.
     - name: wine-diary-image
       max_concurrency: 1
+    # #5189 — the Wine Diary nightly (made by chorus-make from the graph, 01:00), one at a time:
+    # Wine Diary's own tests on its own checkout, never inside the Chorus nightly (Jeff 12-29).
+    - name: wine-diary-nightly
+      max_concurrency: 1
     # #4577 — pairs (made by chorus-make). A pair run spends most of its life
     # waiting on its navigator's green, so several run at once; its tests run
     # as a cicd-test sub-run and its hand-off is enqueued on werk.

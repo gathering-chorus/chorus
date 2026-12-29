@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# @domain: tests
+# tree-on-main <tree> — #5189 (Kade 08:57): a product's own nightly runs werk-test on the product's
+# own checkout with an empty diff, which means "every suite". A checkout with commits of its own or
+# uncommitted edits would give a diff, and the run would quietly narrow to the suites that diff
+# touches. So the nightly asks first: is the tree clean and exactly at origin/main? If not, it says
+# why and exits 1, and the run is red by name, never a narrowed green. Read only: it changes nothing.
+set -uo pipefail
+tree="${1:?usage: tree-on-main <tree>}"
+say(){ echo "tree-on-main $tree: $*"; }
+git -C "$tree" rev-parse --git-dir >/dev/null 2>&1 || { say "not a git checkout"; exit 1; }
+head="$(git -C "$tree" rev-parse HEAD 2>/dev/null)" || { say "no HEAD"; exit 1; }
+main="$(git -C "$tree" rev-parse --verify -q origin/main)" || { say "no origin/main"; exit 1; }
+dirty="$(git -C "$tree" status --porcelain --untracked-files=no)"
+[ -z "$dirty" ] || { say "uncommitted changes, so the nightly would not test main: $(echo "$dirty" | head -3 | tr '\n' ' ')"; exit 1; }
+[ "$head" = "$main" ] || { say "HEAD ${head:0:9} is not origin/main ${main:0:9}, so the nightly would test a diff, not main"; exit 1; }
+say "clean, at origin/main ${main:0:9}"

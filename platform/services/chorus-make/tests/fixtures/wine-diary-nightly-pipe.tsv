@@ -1,0 +1,3 @@
+queue	wine-diary-nightly
+schedule	0 1 * * *
+params	CARD ROLE

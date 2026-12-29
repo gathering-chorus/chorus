@@ -117,6 +117,91 @@ pub fn repository_names(body: &str) -> Vec<String> {
     }).collect()
 }
 
+/// #5189 — a git remote as one comparable string: no scheme, no `user@`, the ssh `host:owner/repo`
+/// form as `host/owner/repo`, no trailing `/` or `.git`, lower case.
+pub fn normalize_remote(remote: &str) -> String {
+    let mut s = remote.trim().to_lowercase();
+    for scheme in ["https://", "http://", "ssh://", "git://"] {
+        if let Some(rest) = s.strip_prefix(scheme) {
+            s = rest.to_string();
+        }
+    }
+    if let Some(at) = s.find('@') {
+        if s[..at].find('/').is_none() {
+            s = s[at + 1..].to_string();
+        }
+    }
+    // ssh form: the first ':' before any '/' separates the host from the path
+    if let Some(colon) = s.find(':') {
+        if s[..colon].find('/').is_none() {
+            s.replace_range(colon..=colon, "/");
+        }
+    }
+    let s = s.trim_end_matches('/');
+    s.strip_suffix(".git").unwrap_or(s).to_string()
+}
+
+/// #5189 — the Repository row whose repoRemote is `remote`, from a door `/code/repositories` list
+/// body; None when no row holds it (an empty remote matches nothing).
+pub fn repo_by_remote(remote: &str, body: &str) -> Option<String> {
+    let want = normalize_remote(remote);
+    if want.is_empty() {
+        return None;
+    }
+    let field = |obj: &str, key: &str| -> Option<String> {
+        let i = obj.find(&format!("\"{key}\""))?;
+        let t = obj[i + key.len() + 2..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        Some(t[..t.find('"')?].to_string())
+    };
+    body.split('{').skip(1).find_map(|obj| {
+        let name = field(obj, "name")?;
+        let r = field(obj, "repoRemote")?;
+        (!r.is_empty() && normalize_remote(&r) == want)
+            .then(|| name.strip_prefix("repository-").unwrap_or(&name).to_string())
+    })
+}
+
+/// The door's `/code/repositories` list body (CHORUS_REPOSITORIES_URL: the tests' seam, a file://).
+fn repositories_body() -> Result<String, String> {
+    let url = std::env::var("CHORUS_REPOSITORIES_URL").ok().filter(|u| !u.is_empty())
+        .unwrap_or_else(|| "http://localhost:3360/code/repositories?limit=1000".into());
+    let o = std::process::Command::new("curl").args(["-sf", "--max-time", "10", &url])
+        .output().map_err(|e| e.to_string())?;
+    if !o.status.success() {
+        return Err(format!("curl exit {:?}", o.status.code()));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// #5189 AC2 (Jeff 12-29: Wine Diary has its own nightly, never inside Chorus's) — a tree werk-test
+/// was pointed at (WERK_TEST_TREE: a product's own nightly, on the product's own checkout) is no
+/// card's werk. Chorus's checkout is Chorus; any other tree is the repository whose repoRemote its
+/// git remote carries, or refused by name. Only werk-test sets WERK_TEST_TREE, so the verbs that
+/// write (build, demo, deploy) never act on a checkout this way.
+fn tree_kind_by_remote(tree: &std::path::Path, same_as_home: Option<bool>) -> WerkKind {
+    match same_as_home {
+        None => return WerkKind::Refused("werk-unreadable: git cannot read the tree or the chorus repo as a repo".into()),
+        Some(true) => return WerkKind::Chorus,
+        Some(false) => {}
+    }
+    let remote = std::process::Command::new("git").arg("-C").arg(tree).args(["remote", "get-url", "origin"]).output()
+        .ok().filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if remote.is_empty() {
+        return WerkKind::Refused(format!("tree-no-remote: {} has no origin remote, so no repository is assumed", tree.display()));
+    }
+    // said as normalized (no user@ part), so a remote carrying a credential is never echoed
+    let shown = normalize_remote(&remote);
+    match repositories_body() {
+        Err(e) => WerkKind::Refused(format!("door-unreadable: cannot read the Repository rows ({e}); {shown} is not assumed")),
+        Ok(body) => match repo_by_remote(&remote, &body) {
+            Some(name) => WerkKind::Target(name),
+            None => WerkKind::Refused(format!("tree-remote-no-row: no Repository row has the remote {shown}")),
+        },
+    }
+}
+
 /// Which werk this is, against the chorus repo at `home`: its card's label, read with the board
 /// CLI, and the Repository rows, read from the door (localhost:3360).
 pub fn werk_kind(werk: &std::path::Path, home: &std::path::Path) -> WerkKind {
@@ -124,6 +209,10 @@ pub fn werk_kind(werk: &std::path::Path, home: &std::path::Path) -> WerkKind {
         (Some(w), Some(h)) => Some(w == h),
         _ => None,
     };
+    // #5189 — the tree werk-test was pointed at is told by its remote, not by a card
+    if std::env::var("WERK_TEST_TREE").ok().filter(|t| !t.is_empty()).is_some_and(|t| std::path::Path::new(&t) == werk) {
+        return tree_kind_by_remote(werk, same);
+    }
     // a worktree of chorus is chorus (werk-pull makes a labelled card's werk in its own repo), so
     // the board is asked only about a werk that is not chorus's
     let label = match card_of_werk(werk) {
@@ -140,15 +229,5 @@ pub fn werk_kind(werk: &std::path::Path, home: &std::path::Path) -> WerkKind {
             }
         }
     };
-    classify_werk(same, label, || {
-        // CHORUS_REPOSITORIES_URL: the tests' seam for the door (a file:// list body)
-        let url = std::env::var("CHORUS_REPOSITORIES_URL").ok().filter(|u| !u.is_empty())
-            .unwrap_or_else(|| "http://localhost:3360/code/repositories?limit=1000".into());
-        let o = std::process::Command::new("curl").args(["-sf", "--max-time", "10", &url])
-            .output().map_err(|e| e.to_string())?;
-        if !o.status.success() {
-            return Err(format!("curl exit {:?}", o.status.code()));
-        }
-        Ok(repository_names(&String::from_utf8_lossy(&o.stdout)))
-    })
+    classify_werk(same, label, || repositories_body().map(|b| repository_names(&b)))
 }

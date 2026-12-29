@@ -8,7 +8,7 @@
 setup() {
   ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
   F="$ROOT/platform/services/chorus-make/tests/fixtures"
-  KNOWN=cicd,cicd-test,nightly,athena,pair,demo,card
+  KNOWN=cicd,cicd-test,nightly,athena,pair,demo,card,wine-diary-nightly
   CM="$BATS_TEST_TMPDIR/target/debug/chorus-make"
   CARGO_TARGET_DIR="$BATS_TEST_TMPDIR/target" cargo build -q \
     --manifest-path "$ROOT/platform/services/chorus-make/Cargo.toml" >/dev/null
@@ -92,4 +92,19 @@ setup() {
   [ "$status" -eq 0 ]
   run "$CM" check-straight clearing-evaluate "$F/clearing-evaluate-rows.tsv" "$F/clearing-evaluate-pipe.tsv" "$KNOWN_CLEARING" "$ROOT/platform/pipelines/clearing-evaluate.yaml"
   [ "$status" -eq 0 ]
+}
+
+# #5189 AC2 (Jeff 12-29: "I don't want the wine diary nightly to run inside a chorus") — Wine Diary's
+# own nightly is its own generated pipeline, on its own 01:00 schedule and queue, and the Chorus
+# nightly names no Wine Diary tree. NEGATIVE PROOF: a hand edit to the file is caught as drift.
+@test "wine_diary_nightly_has_its_own_schedule_and_result" {
+  run "$CM" check-straight wine-diary-nightly "$F/wine-diary-nightly-rows.tsv" "$F/wine-diary-nightly-pipe.tsv" "$KNOWN" "$ROOT/platform/pipelines/wine-diary-nightly.yaml"
+  [ "$status" -eq 0 ]
+  grep -q '^schedule: "0 1 \* \* \*"$' "$ROOT/platform/pipelines/wine-diary-nightly.yaml"
+  grep -q '^queue: wine-diary-nightly$' "$ROOT/platform/pipelines/wine-diary-nightly.yaml"
+  grep -q 'name: wine-diary-nightly' "$ROOT/platform/config/dagu.yaml"
+  ! grep -qi 'wine-diary' "$ROOT/platform/pipelines/nightly.yaml" || return 1
+  sed 's/0 1 \* \* \*/0 3 * * */' "$ROOT/platform/pipelines/wine-diary-nightly.yaml" > "$BATS_TEST_TMPDIR/edited.yaml"
+  run "$CM" check-straight wine-diary-nightly "$F/wine-diary-nightly-rows.tsv" "$F/wine-diary-nightly-pipe.tsv" "$KNOWN" "$BATS_TEST_TMPDIR/edited.yaml"
+  [ "$status" -ne 0 ]
 }

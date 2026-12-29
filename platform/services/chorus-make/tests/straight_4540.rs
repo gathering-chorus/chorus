@@ -118,3 +118,35 @@ fn the_pipeline_rows_run_fields_read_from_the_store() {
     assert_eq!(chorus_make::pipe_tsv_from_sparql("?queue\t?schedule\t?params\t?traceParam\t?onAbort\t?onExit\n\t\t\t\t\t\n"), "");
     assert_eq!(chorus_make::labels_from_sparql("?label\n\"cicd\"\n\"cicd-test\"\n"), vec!["cicd", "cicd-test"]);
 }
+
+/// #5189 AC2 — a pipeline that names a WERK param points werk-test at that tree
+/// (WERK_TEST_TREE, werk-test main.rs: empty means the card's own werk), so the
+/// Wine Diary nightly runs werk-test on Wine Diary's own checkout, apart from the
+/// Chorus nightly. NEGATIVE PROOF: a pipeline without WERK gets no such line.
+#[test]
+fn a_werk_param_points_werk_test_at_that_tree_5189() {
+    let with_werk = fixture("cicd-test-pipe.tsv");
+    let base = with_werk.replace("params\tCARD ROLE SCOPE TRACE WERK", "params\tCARD ROLE SCOPE TRACE");
+    assert_ne!(base, with_werk, "the fixture names cicd-test's params, WERK among them");
+    let out = generate_straight("cicd-test", &parse_pipe(&with_werk).unwrap(), &rows("cicd-test-rows.tsv"), &known()).unwrap();
+    assert!(out.contains("  - WERK_TEST_TREE: ${WERK}\n"), "{out}");
+    assert!(out.contains("  - WERK: \"\"\n"), "{out}");
+    let without = generate_straight("cicd-test", &parse_pipe(&base).unwrap(), &rows("cicd-test-rows.tsv"), &known()).unwrap();
+    assert!(!without.contains("WERK_TEST_TREE"), "{without}");
+}
+
+/// #5189 AC2 — the Wine Diary nightly: its own schedule and queue, the cicd-test child on Wine
+/// Diary's own checkout, with a card and role of its own (a scheduled run has none to pass on).
+/// NEGATIVE PROOF: the Chorus nightly still passes its parent's CARD and ROLE and names no tree.
+#[test]
+fn the_wine_diary_nightly_runs_on_its_own_checkout_apart_from_chorus_5189() {
+    let known: Vec<String> = known().into_iter().chain(["wine-diary-nightly".to_string()]).collect();
+    let wd = generate_straight("wine-diary-nightly", &parse_pipe(&fixture("wine-diary-nightly-pipe.tsv")).unwrap(), &rows("wine-diary-nightly-rows.tsv"), &known).unwrap();
+    assert_eq!(wd, fixture("wine-diary-nightly-golden.yaml"));
+    assert!(wd.contains("schedule: \"0 1 * * *\"\nqueue: wine-diary-nightly\n"), "{wd}");
+    assert!(wd.contains("params: \"TRACE=${CHORUS_TRACE_ID} CARD=wine-diary ROLE=wine-diary-nightly SCOPE=diff WERK=${CHORUS_HOME}/../wine-diary\""), "{wd}");
+    assert!(!wd.contains("CARD=${CARD}"), "its own card, never the parent's empty one: {wd}");
+    let chorus = generate_straight("nightly", &parse_pipe(&fixture("nightly-pipe.tsv")).unwrap(), &rows("nightly-rows.tsv"), &known).unwrap();
+    assert!(chorus.contains("CARD=${CARD} ROLE=${ROLE} TRACE=${CHORUS_TRACE_ID} SCOPE=all\""), "{chorus}");
+    assert!(!chorus.contains("WERK=") && !chorus.contains("WERK_TEST_TREE"), "{chorus}");
+}

@@ -544,7 +544,10 @@ fn command_step(out: &mut String, rows: &[Row], r: &Row, prev: &[String], before
         let enqueue = r.with_args.split_whitespace().any(|p| p == "enqueue=true");
         let from_werk = r.with_args.split_whitespace().any(|p| p == FROM_WERK);
         let queued = r.with_args.split_whitespace().any(|p| p == QUEUED);
-        let mut params = vec!["CARD=${CARD}".to_string(), "ROLE=${ROLE}".to_string()];
+        // #5189 — a step that names its own CARD= or ROLE= (a scheduled product nightly has no card
+        // or role of its own) passes that, never the parent's empty one beside it
+        let own = |k: &str| r.with_args.split_whitespace().any(|p| p.starts_with(&format!("{k}=")));
+        let mut params: Vec<String> = ["CARD", "ROLE"].iter().filter(|k| !own(k)).map(|k| format!("{k}=${{{k}}}")).collect();
         if !enqueue {
             params.push("TRACE=${CHORUS_TRACE_ID}".to_string());
         }
@@ -568,7 +571,8 @@ fn command_step(out: &mut String, rows: &[Row], r: &Row, prev: &[String], before
             // shared/target_werk.rs), never a file in the werk; a werk that cannot be told
             // refuses. A chorus card never runs a script from its werk (Wren 12:02). Only dagu's
             // own variables appear: dagu expands $NAME in a command itself.
-            let rest: Vec<&str> = params.iter().skip(2).map(String::as_str).collect();
+            let rest: Vec<&str> = params.iter().map(String::as_str)
+                .filter(|p| *p != "CARD=${CARD}" && *p != "ROLE=${ROLE}").collect();
             out.push_str(&format!(
                 "    command: {}\n",
                 quote(&format!(
@@ -879,6 +883,11 @@ pub fn generate_straight(pipeline: &str, pipe: &Pipe, rows: &[Row], known: &[Str
     // main's werk-test knows no steps, so a card that adds a step could not
     // test itself. #5006 — only the card's own test and demo DAGs get it.
     out.push_str(slots_for(pipeline).straight_env());
+    // #5189 — a WERK param points werk-test at that tree (empty = the card's werk), so a
+    // product's own nightly runs on its own checkout, never inside the Chorus nightly
+    if pipe.params.iter().any(|p| p == "WERK") {
+        out.push_str("  - WERK_TEST_TREE: ${WERK}\n");
+    }
     out.push_str("handler_on:\n");
     // Who hears a failure: a child (it takes its trace from a parent) says
     // nothing — the parent owns failure, so the card is nudged once (Silas

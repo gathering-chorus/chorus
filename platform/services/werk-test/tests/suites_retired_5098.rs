@@ -11,7 +11,7 @@
 #[path = "../../shared/target_werk.rs"]
 #[allow(dead_code)]
 mod target_werk;
-use target_werk::{card_of_werk, classify_werk, repo_label, repository_names, werk_kind, WerkKind};
+use target_werk::{card_of_werk, classify_werk, normalize_remote, repo_by_remote, repo_label, repository_names, werk_kind, WerkKind};
 use std::path::Path;
 
 fn repos() -> Result<Vec<String>, String> {
@@ -137,5 +137,59 @@ fn negative_proof_werk_kind_refuses_a_label_with_no_repository_row_end_to_end_50
     assert!(out.starts_with("refused repo-label-no-row") && out.contains("atlas"), "{out}");
     // and the same werk with a label the door knows is that target: the refusal is the row's
     assert_eq!(run("wine-diary"), (Some(0), "target wine-diary".to_string()));
+    let _ = std::fs::remove_dir_all(&t);
+}
+
+/// #5189 AC2 — a product's own nightly points werk-test at the product's own checkout
+/// (WERK_TEST_TREE), which is no card's werk: the tree is that product when its git remote
+/// is a Repository row's repoRemote (identity in the model, not a folder name), compared
+/// the way git writes remotes. NEGATIVE PROOF: a remote no row holds names no repo.
+#[test]
+fn a_tree_is_the_repository_whose_remote_it_carries_5189() {
+    let body = r#"{"data": [{"name": "chorus", "repoRemote": "https://github.com/gathering-chorus/chorus.git"}, {"name": "repo", "repoRemote": ""}, {"name": "wine-diary", "repoRemote": "https://github.com/WJeffBridwell/wine-diary.git"}]}"#;
+    for r in ["https://github.com/WJeffBridwell/wine-diary.git", "git@github.com:WJeffBridwell/wine-diary.git",
+              "https://github.com/wjeffbridwell/wine-diary/", "ssh://git@github.com/WJeffBridwell/wine-diary"] {
+        assert_eq!(repo_by_remote(r, body).as_deref(), Some("wine-diary"), "{r} -> {}", normalize_remote(r));
+    }
+    assert_eq!(repo_by_remote("https://github.com/someone/else.git", body), None);
+    assert_eq!(repo_by_remote("", body), None, "an empty remote never matches an empty repoRemote");
+}
+
+/// #5189 AC2 — end to end through the built binary: a tree named after no card, whose remote is
+/// wine-diary's, is Target(wine-diary) when werk-test was pointed at it (WERK_TEST_TREE).
+/// NEGATIVE PROOFS: the same tree without WERK_TEST_TREE still refuses (no other verb gains it);
+/// a tree whose remote no row holds refuses by name.
+#[test]
+fn a_tree_werk_test_was_pointed_at_is_its_remote_s_repository_end_to_end_5189() {
+    let t = std::env::temp_dir().join(format!("wt-5189-tree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&t);
+    let (home, tree) = (t.join("chorus"), t.join("wine-diary"));
+    for d in [&home, &tree] {
+        std::fs::create_dir_all(d).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(d).args(["init", "-q"]).status().unwrap().success());
+    }
+    std::fs::write(t.join("repos.json"), r#"{"data": [{"name": "chorus", "repoRemote": "https://github.com/gathering-chorus/chorus.git"}, {"name": "wine-diary", "repoRemote": "https://github.com/WJeffBridwell/wine-diary.git"}]}"#).unwrap();
+    let set_remote = |url: &str| {
+        let _ = std::process::Command::new("git").arg("-C").arg(&tree).args(["remote", "remove", "origin"]).status();
+        assert!(std::process::Command::new("git").arg("-C").arg(&tree).args(["remote", "add", "origin", url]).status().unwrap().success());
+    };
+    let run = |pointed: bool| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_werk-test"));
+        c.args(["werk-kind"]).arg(&tree).env("CHORUS_HOME", &home)
+            .env("CHORUS_REPOSITORIES_URL", format!("file://{}", t.join("repos.json").display()))
+            .env("CHORUS_CARDS_BIN", "/nonexistent");
+        if pointed { c.env("WERK_TEST_TREE", &tree); } else { c.env_remove("WERK_TEST_TREE"); }
+        let o = c.output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    set_remote("git@github.com:WJeffBridwell/wine-diary.git");
+    assert_eq!(run(true), (Some(0), "target wine-diary".to_string()));
+    let (code, out) = run(false);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.starts_with("refused"), "{out}");
+    set_remote("https://github.com/someone/else.git");
+    let (code, out) = run(true);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.starts_with("refused tree-remote-no-row") && out.contains("someone/else"), "{out}");
     let _ = std::fs::remove_dir_all(&t);
 }
