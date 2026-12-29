@@ -26,23 +26,24 @@ setup() {
   git -C "$T" -c user.email=t@t -c user.name=t commit -q --allow-empty -m local
   run "$ROOT/platform/scripts/tree-on-main" "$T"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"is not origin/main"* ]] || return 1
+  [[ "$output" == *"has commits origin/main"* ]] || return 1
 }
 
-@test "a tree behind origin/main fails by name after the fetch" {
+@test "a clean tree behind origin/main is fast-forwarded to it and passes" {
   git clone -q "$BATS_TEST_TMPDIR/origin.git" "$BATS_TEST_TMPDIR/other"
   git -C "$BATS_TEST_TMPDIR/other" -c user.email=t@t -c user.name=t commit -q --allow-empty -m newer
   git -C "$BATS_TEST_TMPDIR/other" push -q origin HEAD:main
   run "$ROOT/platform/scripts/tree-on-main" "$T"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"is not origin/main"* ]] || return 1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"fast-forwarded"* ]] || return 1
+  [ "$(git -C "$T" rev-parse HEAD)" = "$(git -C "$BATS_TEST_TMPDIR/other" rev-parse HEAD)" ]
 }
 
-@test "an untracked file fails by name" {
+@test "an untracked file is left alone and does not fail the tree" {
   echo x > "$T/stray"
   run "$ROOT/platform/scripts/tree-on-main" "$T"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"uncommitted or untracked"* ]] || return 1
+  [ "$status" -eq 0 ]
+  [ -f "$T/stray" ]
 }
 
 @test "a fetch that cannot reach origin fails by name, never a stale green" {
@@ -56,5 +57,5 @@ setup() {
   echo x > "$T/f"; git -C "$T" add f
   run "$ROOT/platform/scripts/tree-on-main" "$T"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"uncommitted or untracked"* ]] || return 1
+  [[ "$output" == *"uncommitted changes"* ]] || return 1
 }

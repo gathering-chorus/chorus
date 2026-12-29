@@ -60,7 +60,8 @@ fn chorus_suites_that_run_product_suites(tests_dir: &std::path::Path) -> Vec<Str
         let entries = std::fs::read_dir(&d).unwrap_or_else(|e| panic!("cannot read {}: {e}", d.display()));
         for e in entries.flatten() {
             let p = e.path();
-            if p.is_dir() { dirs.push(p); continue; }
+            // file_type does not follow symlinks, so a linked folder is never walked twice
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) { dirs.push(p); continue; }
             let name = p.strip_prefix(tests_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
             let is_suite = name.ends_with(".bats") || name.ends_with(".sh") || name.ends_with(".bash");
             if is_suite && std::fs::read_to_string(&p).unwrap_or_default().contains("registry-suites") {

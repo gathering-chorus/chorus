@@ -25,9 +25,10 @@ while time.time() < end: s.handle_request()
   for _ in $(seq 1 50); do [ -s "$PORT_FILE" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
   printf '#!/usr/bin/env bash\necho "to=$1 alert=${OPS_ALERT:-} msg=$2" >> %s/sent\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/nudge"
   printf '#!/usr/bin/env bash\necho "failed at skill-werk-test-run: 2 suites red"\n' > "$BATS_TEST_TMPDIR/why"
-  chmod +x "$BATS_TEST_TMPDIR/nudge" "$BATS_TEST_TMPDIR/why"
+  printf '#!/usr/bin/env bash\necho "$*" >> %s/spine\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/log"
+  chmod +x "$BATS_TEST_TMPDIR/nudge" "$BATS_TEST_TMPDIR/why" "$BATS_TEST_TMPDIR/log"
   export OWL_URL="http://127.0.0.1:$(cat "$PORT_FILE")" PRODUCT_NIGHTLY_NUDGE="$BATS_TEST_TMPDIR/nudge" \
-    PRODUCT_NIGHTLY_WHY="$BATS_TEST_TMPDIR/why" DAG_RUN_STEP_NAME=onExit
+    PRODUCT_NIGHTLY_WHY="$BATS_TEST_TMPDIR/why" PRODUCT_NIGHTLY_LOG="$BATS_TEST_TMPDIR/log" DAG_RUN_STEP_NAME=onExit
 }
 
 teardown() {
@@ -47,11 +48,26 @@ teardown() {
   grep -q '^to=silas alert=run-finished-pass msg=wine-diary nightly passed · dagu r2$' "$BATS_TEST_TMPDIR/sent"
 }
 
-@test "an owner the door cannot read fails loud and sends nothing" {
-  DAG_RUN_STATUS=failed run "$SCRIPT" atlas atlas-nightly r3
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"names no owner the door can read; nobody was told"* ]] || return 1
+@test "an owner the door cannot read is loud and on the spine, and never turns the run's result" {
+  DAG_RUN_STATUS=succeeded run "$SCRIPT" atlas atlas-nightly r3
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"names no owner the door can read, so nobody was told"* ]] || return 1
+  grep -q '^run.wake.failed system product=atlas dag=atlas-nightly to=none status=succeeded run=r3 ' "$BATS_TEST_TMPDIR/spine"
   [ ! -f "$BATS_TEST_TMPDIR/sent" ]
+}
+
+@test "a wake the nudge refuses is loud and on the spine, and never turns the run's result" {
+  printf '#!/usr/bin/env bash\necho "refused: word cap" >&2; exit 1\n' > "$BATS_TEST_TMPDIR/nudge"
+  DAG_RUN_STATUS=succeeded run "$SCRIPT" wine-diary wine-diary-nightly r5
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"the wake to silas did not go out: refused: word cap"* ]] || return 1
+  grep -q 'to=silas status=succeeded run=r5 reason=refused: word cap' "$BATS_TEST_TMPDIR/spine"
+}
+
+@test "a status other than passed or failed is said as it is" {
+  DAG_RUN_STATUS=cancelled run "$SCRIPT" wine-diary wine-diary-nightly r6
+  [ "$status" -eq 0 ]
+  grep -q '^to=silas alert= msg=wine-diary nightly cancelled · dagu r6$' "$BATS_TEST_TMPDIR/sent"
 }
 
 @test "a call that is not dagu's exit handler sends nothing" {

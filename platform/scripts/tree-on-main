@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
 # @domain: tests
 # tree-on-main <tree> — #5189 (Kade 08:57): a product's own nightly runs werk-test on the product's
-# own checkout with an empty diff, which means "every suite". A checkout with commits of its own,
-# uncommitted or untracked files, or one behind origin/main would test something other than main:
-# the run would narrow to a diff, or test old code. So the nightly asks first. It fetches main, then
-# requires a clean tree exactly at origin/main. If not, it says why and exits 1, and the run is red
-# by name, never a narrowed or stale green. It changes no file in the tree (a fetch updates refs only).
+# own checkout with an empty diff, which means "every suite". A checkout with commits of its own or
+# uncommitted edits would narrow the run to a diff; one behind origin/main would test old code. So
+# the nightly asks first: it fetches main and, when the tree is clean and only behind, fast-forwards
+# it (the checkout tracks main, as Chorus's canonical does). A tree with commits or edits of its own
+# is never touched: the check says why and exits 1, and the run is red by name, never a narrowed or
+# stale green. Untracked files are left alone (the diff and the suite list read tracked files only).
 set -uo pipefail
 tree="${1:?usage: tree-on-main <tree>}"
 say(){ echo "tree-on-main $tree: $*"; }
 err="$(mktemp)"; trap 'rm -f "$err"' EXIT
 git -C "$tree" rev-parse --git-dir >/dev/null 2>"$err" || { say "git cannot read it as a checkout: $(head -c 200 "$err")"; exit 1; }
-git -C "$tree" fetch -q origin main 2>"$err" || { say "could not fetch origin main, so main may be stale: $(head -c 200 "$err")"; exit 1; }
+git -C "$tree" fetch -q origin +refs/heads/main:refs/remotes/origin/main 2>"$err" || { say "could not fetch origin main, so main may be stale: $(head -c 200 "$err")"; exit 1; }
 head="$(git -C "$tree" rev-parse HEAD 2>"$err")" || { say "no HEAD: $(head -c 200 "$err")"; exit 1; }
 main="$(git -C "$tree" rev-parse --verify -q origin/main)" || { say "no origin/main"; exit 1; }
-dirty="$(git -C "$tree" status --porcelain 2>"$err")" || { say "git status failed, so the tree's state is unknown: $(head -c 200 "$err")"; exit 1; }
-[ -z "$dirty" ] || { say "uncommitted or untracked files, so the nightly would not test main: $(echo "$dirty" | head -3 | tr '\n' ' ')"; exit 1; }
-[ "$head" = "$main" ] || { say "HEAD ${head:0:9} is not origin/main ${main:0:9}, so the nightly would not test main"; exit 1; }
+dirty="$(git -C "$tree" status --porcelain --untracked-files=no 2>"$err")" || { say "git status failed, so the tree's state is unknown: $(head -c 200 "$err")"; exit 1; }
+[ -z "$dirty" ] || { say "uncommitted changes, so the nightly would not test main: $(echo "$dirty" | head -3 | tr '\n' ' ')"; exit 1; }
+if [ "$head" != "$main" ]; then
+  # only behind: bring it to main; any commit of its own: never touched
+  git -C "$tree" merge-base --is-ancestor "$head" "$main" 2>/dev/null \
+    || { say "HEAD ${head:0:9} has commits origin/main ${main:0:9} does not, so the nightly would not test main"; exit 1; }
+  git -C "$tree" merge -q --ff-only "$main" 2>"$err" || { say "could not fast-forward to origin/main ${main:0:9}: $(head -c 200 "$err")"; exit 1; }
+  say "fast-forwarded ${head:0:9} to origin/main ${main:0:9}"
+fi
 say "clean, at origin/main ${main:0:9}"
