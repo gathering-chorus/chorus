@@ -10,7 +10,10 @@ setup() {
   T="$BATS_TEST_TMPDIR/tree"
   git init -q -b main "$T"
   git -C "$T" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
-  git -C "$T" update-ref refs/remotes/origin/main HEAD
+  # origin is a bare repo holding the same main, so the fetch is real and offline
+  git clone -q --bare "$T" "$BATS_TEST_TMPDIR/origin.git"
+  git -C "$T" remote add origin "$BATS_TEST_TMPDIR/origin.git"
+  git -C "$T" fetch -q origin main
 }
 
 @test "a clean tree at origin/main passes" {
@@ -26,9 +29,32 @@ setup() {
   [[ "$output" == *"is not origin/main"* ]] || return 1
 }
 
+@test "a tree behind origin/main fails by name after the fetch" {
+  git clone -q "$BATS_TEST_TMPDIR/origin.git" "$BATS_TEST_TMPDIR/other"
+  git -C "$BATS_TEST_TMPDIR/other" -c user.email=t@t -c user.name=t commit -q --allow-empty -m newer
+  git -C "$BATS_TEST_TMPDIR/other" push -q origin HEAD:main
+  run "$ROOT/platform/scripts/tree-on-main" "$T"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"is not origin/main"* ]] || return 1
+}
+
+@test "an untracked file fails by name" {
+  echo x > "$T/stray"
+  run "$ROOT/platform/scripts/tree-on-main" "$T"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"uncommitted or untracked"* ]] || return 1
+}
+
+@test "a fetch that cannot reach origin fails by name, never a stale green" {
+  git -C "$T" remote set-url origin "$BATS_TEST_TMPDIR/nowhere.git"
+  run "$ROOT/platform/scripts/tree-on-main" "$T"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not fetch origin main"* ]] || return 1
+}
+
 @test "an uncommitted edit fails by name" {
   echo x > "$T/f"; git -C "$T" add f
   run "$ROOT/platform/scripts/tree-on-main" "$T"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"uncommitted changes"* ]] || return 1
+  [[ "$output" == *"uncommitted or untracked"* ]] || return 1
 }

@@ -56,6 +56,7 @@ PIPELINES = [
     {"name": "wine-diary-nightly", "label": "wine-diary-nightly", "automates": "value-stream-werk",
      "pipelineStatus": "operating", "runQueue": "wine-diary-nightly", "runSchedule": "0 1 * * *",
      "runParams": "CARD ROLE",
+     "onExitRun": "${CHORUS_HOME}/platform/scripts/product-nightly-finished wine-diary ${DAG_NAME} ${DAG_RUN_ID}",
      "hasStep": ["pipeline-step-wine-diary-nightly-check", "pipeline-step-wine-diary-nightly-test"],
      "ownedBy": OWNER},
 ]

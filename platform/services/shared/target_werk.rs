@@ -176,8 +176,9 @@ fn repositories_body() -> Result<String, String> {
 /// #5189 AC2 (Jeff 12-29: Wine Diary has its own nightly, never inside Chorus's) — a tree werk-test
 /// was pointed at (WERK_TEST_TREE: a product's own nightly, on the product's own checkout) is no
 /// card's werk. Chorus's checkout is Chorus; any other tree is the repository whose repoRemote its
-/// git remote carries, or refused by name. Only werk-test sets WERK_TEST_TREE, so the verbs that
-/// write (build, demo, deploy) never act on a checkout this way.
+/// git remote carries, or refused by name. Only the cicd-test run a WERK param starts sets
+/// WERK_TEST_TREE, and only for that exact tree, so the verbs that write (build, demo, deploy) never
+/// act on a checkout this way.
 fn tree_kind_by_remote(tree: &std::path::Path, same_as_home: Option<bool>) -> WerkKind {
     match same_as_home {
         None => return WerkKind::Refused("werk-unreadable: git cannot read the tree or the chorus repo as a repo".into()),

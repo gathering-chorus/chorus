@@ -884,7 +884,8 @@ pub fn generate_straight(pipeline: &str, pipe: &Pipe, rows: &[Row], known: &[Str
     // test itself. #5006 — only the card's own test and demo DAGs get it.
     out.push_str(slots_for(pipeline).straight_env());
     // #5189 — a WERK param points werk-test at that tree (empty = the card's werk), so a
-    // product's own nightly runs on its own checkout, never inside the Chorus nightly
+    // product's own nightly runs on its own checkout, never inside the Chorus nightly. Every process
+    // the run starts inherits it; werk_kind (target_werk.rs) acts on it only for that exact tree.
     if pipe.params.iter().any(|p| p == "WERK") {
         out.push_str("  - WERK_TEST_TREE: ${WERK}\n");
     }

@@ -187,6 +187,16 @@ fn a_tree_werk_test_was_pointed_at_is_its_remote_s_repository_end_to_end_5189() 
     let (code, out) = run(false);
     assert_eq!(code, Some(2), "{out}");
     assert!(out.starts_with("refused"), "{out}");
+    // NEGATIVE PROOF (the quality review's mutant): pointed at ANOTHER tree, this one is not told
+    // by its remote; it goes the card way and refuses, so dropping the `== werk` test fails here
+    let other = t.join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_werk-test")).args(["werk-kind"]).arg(&tree)
+        .env("CHORUS_HOME", &home).env("WERK_TEST_TREE", &other)
+        .env("CHORUS_REPOSITORIES_URL", format!("file://{}", t.join("repos.json").display()))
+        .env("CHORUS_CARDS_BIN", "/nonexistent").output().unwrap();
+    assert_eq!(o.status.code(), Some(2), "{}", String::from_utf8_lossy(&o.stdout));
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("target wine-diary"), "{}", String::from_utf8_lossy(&o.stdout));
     set_remote("https://github.com/someone/else.git");
     let (code, out) = run(true);
     assert_eq!(code, Some(2), "{out}");

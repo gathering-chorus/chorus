@@ -17,7 +17,7 @@ env:
   - CHORUS_USE_SLOT: "0"
 handler_on:
   exit:
-    command: '${CHORUS_HOME}/platform/scripts/run-finished ${CARD} ${ROLE} ${DAG_NAME} ${DAG_RUN_ID}'
+    command: "${CHORUS_HOME}/platform/scripts/product-nightly-finished wine-diary ${DAG_NAME} ${DAG_RUN_ID}"
 steps:
   - name: skill-wine-diary-nightly-check
     description: "Wine Diary's checkout is clean and at origin/main"

@@ -23,10 +23,15 @@ open(sys.argv[2], "w").write(str(s.server_address[1]))
 s.timeout, end = 1, time.time() + 20
 while time.time() < end: s.handle_request()
 ' "$D" "$PORT_FILE" >/dev/null 2>&1 3>&- &
+  SERVER_PID=$!
   for _ in $(seq 1 50); do [ -s "$PORT_FILE" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
   printf '#!/usr/bin/env bash\necho "$*" >> %s/calls\ncase "$2" in athena-add) echo "runner athena-add → 201";; *) echo "runner athena-set → 200";; esac\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/runner"
   chmod +x "$BATS_TEST_TMPDIR/runner"
   export OWL_URL="http://127.0.0.1:$(cat "$PORT_FILE")" CHORUS_RUNNER="$BATS_TEST_TMPDIR/runner"
+}
+
+teardown() {
+  kill "$SERVER_PID" 2>/dev/null || true
 }
 
 @test "a dry run lists the seven rows to add and the remote to change, and writes nothing" {
@@ -48,13 +53,16 @@ while time.time() < end: s.handle_request()
 
 @test "the plan's rows are the ones the chorus-make fixtures generate the pipeline from" {
   check() { python3 - "$PLAN" "$1" "$2" <<'PY'
-import importlib.machinery, sys
-m = importlib.machinery.SourceFileLoader("plan", sys.argv[1]).load_module()
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("plan", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("plan", loader))
+loader.exec_module(m)
 pipe = dict(l.split("\t", 1) for l in open(sys.argv[3]).read().splitlines() if "\t" in l)
 rows = {l.split("\t")[0]: l.split("\t") for l in open(sys.argv[2]).read().splitlines() if l and not l.startswith(("#", "step\t"))}
 p = m.PIPELINES[0]
 bad = []
-for k, f in (("runQueue", "queue"), ("runSchedule", "schedule"), ("runParams", "params")):
+for k, f in (("runQueue", "queue"), ("runSchedule", "schedule"), ("runParams", "params"), ("onExitRun", "onExit")):
     if p[k] != pipe[f]: bad.append(f"{f}: plan {p[k]!r}, fixture {pipe[f]!r}")
 sk = {s["name"]: s for s in m.SKILLS}
 ss = {s["name"]: s for s in m.STEPSKILLS}

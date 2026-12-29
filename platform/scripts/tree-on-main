@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # @domain: tests
 # tree-on-main <tree> — #5189 (Kade 08:57): a product's own nightly runs werk-test on the product's
-# own checkout with an empty diff, which means "every suite". A checkout with commits of its own or
-# uncommitted edits would give a diff, and the run would quietly narrow to the suites that diff
-# touches. So the nightly asks first: is the tree clean and exactly at origin/main? If not, it says
-# why and exits 1, and the run is red by name, never a narrowed green. Read only: it changes nothing.
+# own checkout with an empty diff, which means "every suite". A checkout with commits of its own,
+# uncommitted or untracked files, or one behind origin/main would test something other than main:
+# the run would narrow to a diff, or test old code. So the nightly asks first. It fetches main, then
+# requires a clean tree exactly at origin/main. If not, it says why and exits 1, and the run is red
+# by name, never a narrowed or stale green. It changes no file in the tree (a fetch updates refs only).
 set -uo pipefail
 tree="${1:?usage: tree-on-main <tree>}"
 say(){ echo "tree-on-main $tree: $*"; }
-git -C "$tree" rev-parse --git-dir >/dev/null 2>&1 || { say "not a git checkout"; exit 1; }
-head="$(git -C "$tree" rev-parse HEAD 2>/dev/null)" || { say "no HEAD"; exit 1; }
+err="$(mktemp)"; trap 'rm -f "$err"' EXIT
+git -C "$tree" rev-parse --git-dir >/dev/null 2>"$err" || { say "git cannot read it as a checkout: $(head -c 200 "$err")"; exit 1; }
+git -C "$tree" fetch -q origin main 2>"$err" || { say "could not fetch origin main, so main may be stale: $(head -c 200 "$err")"; exit 1; }
+head="$(git -C "$tree" rev-parse HEAD 2>"$err")" || { say "no HEAD: $(head -c 200 "$err")"; exit 1; }
 main="$(git -C "$tree" rev-parse --verify -q origin/main)" || { say "no origin/main"; exit 1; }
-dirty="$(git -C "$tree" status --porcelain --untracked-files=no)"
-[ -z "$dirty" ] || { say "uncommitted changes, so the nightly would not test main: $(echo "$dirty" | head -3 | tr '\n' ' ')"; exit 1; }
-[ "$head" = "$main" ] || { say "HEAD ${head:0:9} is not origin/main ${main:0:9}, so the nightly would test a diff, not main"; exit 1; }
+dirty="$(git -C "$tree" status --porcelain 2>"$err")" || { say "git status failed, so the tree's state is unknown: $(head -c 200 "$err")"; exit 1; }
+[ -z "$dirty" ] || { say "uncommitted or untracked files, so the nightly would not test main: $(echo "$dirty" | head -3 | tr '\n' ' ')"; exit 1; }
+[ "$head" = "$main" ] || { say "HEAD ${head:0:9} is not origin/main ${main:0:9}, so the nightly would not test main"; exit 1; }
 say "clean, at origin/main ${main:0:9}"

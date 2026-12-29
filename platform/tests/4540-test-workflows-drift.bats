@@ -103,6 +103,9 @@ setup() {
   grep -q '^schedule: "0 1 \* \* \*"$' "$ROOT/platform/pipelines/wine-diary-nightly.yaml"
   grep -q '^queue: wine-diary-nightly$' "$ROOT/platform/pipelines/wine-diary-nightly.yaml"
   grep -q 'name: wine-diary-nightly' "$ROOT/platform/config/dagu.yaml"
+  # its own result: the run's finish wake goes to the product's owner, never run-finished's card owner
+  grep -q "command: \"\${CHORUS_HOME}/platform/scripts/product-nightly-finished wine-diary \${DAG_NAME} \${DAG_RUN_ID}\"" "$ROOT/platform/pipelines/wine-diary-nightly.yaml"
+  ! grep -q 'run-finished' "$ROOT/platform/pipelines/wine-diary-nightly.yaml" || return 1
   ! grep -qi 'wine-diary' "$ROOT/platform/pipelines/nightly.yaml" || return 1
   sed 's/0 1 \* \* \*/0 3 * * */' "$ROOT/platform/pipelines/wine-diary-nightly.yaml" > "$BATS_TEST_TMPDIR/edited.yaml"
   run "$CM" check-straight wine-diary-nightly "$F/wine-diary-nightly-rows.tsv" "$F/wine-diary-nightly-pipe.tsv" "$KNOWN" "$BATS_TEST_TMPDIR/edited.yaml"
