@@ -1,0 +1,4 @@
+queue	wine-diary-nightly
+schedule	0 1 * * *
+params	CARD ROLE
+onExit	${CHORUS_HOME}/platform/scripts/product-nightly-finished wine-diary ${DAG_NAME} ${DAG_RUN_ID}

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# @domain: pipelines
+# product-nightly-finished PRODUCT DAG RUN_ID — #5189 (code review C1): a product's own nightly
+# (wine-diary-nightly) runs on a schedule with no card and no role, so run-finished, which wakes a
+# card's owner, refuses it and nobody hears the result. This is that run's one finish wake: the
+# product's owner (its Product row's ownedBy) is told the result, the same way run-finished tells a
+# card's owner. A pass is recorded quietly under the run-finished-pass Alert row (Jeff 11-14: a pass is
+# not an alert); a failure always wakes, with the run's own words. Only dagu's exit handler calls it.
+# A wake that cannot go out is loud (stderr and a run.wake.failed spine event) but never turns the
+# run's own result: dagu marks a run failed when its exit handler fails, so this always exits 0, as
+# run-finished does.
+# Seams (tests): OWL_URL (the door), PRODUCT_NIGHTLY_NUDGE (ops-nudge), PRODUCT_NIGHTLY_WHY (the why),
+# PRODUCT_NIGHTLY_LOG (chorus-log).
+set -uo pipefail
+PRODUCT="${1:-}"; DAG="${2:-}"; RUN="${3:-}"
+[ -n "$PRODUCT" ] && [ -n "$DAG" ] || { echo "usage: product-nightly-finished PRODUCT DAG RUN_ID" >&2; exit 1; }
+if [ "${DAG_RUN_STEP_NAME:-}" != "onExit" ]; then
+  echo "product-nightly-finished: refused — not an exit handler (step ${DAG_RUN_STEP_NAME:-unset})" >&2
+  exit 2
+fi
+S="$(cd "$(dirname "$0")" && pwd)"
+DOOR="${OWL_URL:-http://localhost:3360}"
+NUDGE="${PRODUCT_NIGHTLY_NUDGE:-$S/ops-nudge}"
+LOG="${PRODUCT_NIGHTLY_LOG:-$S/chorus-log}"
+wake_failed(){ # <to> <reason>
+  echo "product-nightly-finished: $PRODUCT nightly $STATUS — the wake to ${1:-nobody} did not go out: $2 · dagu $RUN" >&2
+  bash "$LOG" run.wake.failed system "product=$PRODUCT" "dag=$DAG" "to=${1:-none}" "status=$STATUS" "run=$RUN" "reason=$(printf '%s' "$2" | head -1 | cut -c1-160)" >/dev/null 2>&1 || true
+  exit 0
+}
+STATUS="${DAG_RUN_STATUS:-unknown}"
+owner="$(curl -sf --max-time 10 "$DOOR/products/products/$PRODUCT" 2>/dev/null \
+  | python3 -c 'import sys,json; o=(json.load(sys.stdin).get("links") or {}).get("ownedBy",""); print(str(o).split(":")[-1].removeprefix("principal-"))' 2>/dev/null)"
+# never a silent finish: an owner the door cannot give is said, on the spine too
+[ -n "$owner" ] || wake_failed "" "its Product row names no owner the door can read, so nobody was told"
+why() {
+  if [ -n "${PRODUCT_NIGHTLY_WHY:-}" ]; then "$PRODUCT_NIGHTLY_WHY" --why "$DAG" "$RUN" 2>/dev/null && return; fi
+  python3 "$S/chorus-werk-status" --why "$DAG" "$RUN" 2>/dev/null || echo "$DAG $STATUS"
+}
+OPS_ALERT=""
+case "$STATUS" in
+  succeeded) OPS_ALERT="run-finished-pass"; MSG="$PRODUCT nightly passed · dagu $RUN" ;;
+  failed) MSG="$(printf '%s nightly failed\n```\n%s · dagu %s\n```' "$PRODUCT" "$(why)" "$RUN")" ;;
+  *) MSG="$PRODUCT nightly $STATUS · dagu $RUN" ;;
+esac
+err="$(env -u CHORUS_ROLE CHORUS_NUDGE_WAKE=run-finished OPS_ALERT="$OPS_ALERT" bash "$NUDGE" "$owner" "$MSG" 2>&1 >/dev/null)" \
+  || wake_failed "$owner" "$err"
+echo "product-nightly-finished: $PRODUCT nightly $STATUS — told $owner"
