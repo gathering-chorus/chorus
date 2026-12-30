@@ -77,3 +77,33 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"15 checks, 0 above baseline, 0 could not run"* ]] || { echo "$output"; return 1; }
 }
+
+# #5191 AC4 — the graduation check lists the urn:gathering: graphs with `GRAPH ?g { }`, never by scanning
+# every triple (`GRAPH ?g { ?s ?p ?o }`): the scan ran past 120 s on the live store, was cut off, and the
+# policy went unmeasured (red on main, 12-30). Both forms return the same graphs, so the count cannot
+# tell them apart; the query's shape can.
+graduation_lists_graphs() {
+  python3 - "$1" <<'PY'
+import json, re, sys
+spec = next(r["checkSpec"] for r in json.load(open(sys.argv[1])) if r["name"] == "prod-private-by-default-graduation")
+scan = re.search(r"GRAPH \?g \{\s*\?s \?p \?o\s*\}", spec)
+listing = re.search(r"GRAPH \?g \{\s*\}", spec)
+print("lists" if listing and not scan else "scans")
+PY
+}
+
+@test "AC4: the graduation check lists graphs without scanning their triples" {
+  [ "$(graduation_lists_graphs "$CHECKS")" = lists ] || return 1
+}
+
+@test "AC4 NEGATIVE: a graduation check that scans every triple is caught" {
+  python3 - "$CHECKS" "$T/slow.json" <<'PY'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+for r in rows:
+    if r["name"] == "prod-private-by-default-graduation":
+        r["checkSpec"] = r["checkSpec"].replace("GRAPH ?g { }", "GRAPH ?g { ?s ?p ?o }")
+json.dump(rows, open(sys.argv[2], "w"))
+PY
+  [ "$(graduation_lists_graphs "$T/slow.json")" = scans ] || return 1
+}

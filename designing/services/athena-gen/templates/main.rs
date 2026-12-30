@@ -658,12 +658,7 @@ fn main() {
         let check = |f: &drops::DropFile| if s.bytes_dir.is_empty() { Err("server.bytes_dir is not set".to_string()) }
             else { bytes::check_drop_file(&f.dir, &f.sha, &f.media_type, &f.body) };
         // kept as an upload is: the bytes, then the drop's owner recorded as an uploader of them
-        let put = |f: &drops::DropFile| {
-            let dir = std::path::Path::new(&s.bytes_dir).join(&f.dir);
-            let new = bytes::put(&dir, &f.sha, &f.media_type, &f.body)?;
-            bytes::add_owner(&dir, &f.sha, &f.owner)?;
-            Ok(new)
-        };
+        let put = |f: &drops::DropFile| bytes::put_drop_file(&s.bytes_dir, &f.dir, &f.sha, &f.media_type, &f.owner, &f.body);
         let files = drops::FileStore { check: &check, put: &put };
         let lines = drops::load_at_start_with(&s.store_kind, &s.store_path, &dd, Some(&files));
         for (level, line) in &lines {
