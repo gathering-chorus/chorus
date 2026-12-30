@@ -333,7 +333,7 @@ fn a_drop_stores_the_files_it_carries_and_a_bad_file_refuses_the_drop() {
     store_with_old(&s);
     let d = t.join("data-drops");
     fs::create_dir_all(&d).unwrap();
-    fs::write(d.join("1-photos.trig"), format!("# drop-file bottles/photos cafe image/jpeg cafe\n{NEW}")).unwrap();
+    fs::write(d.join("1-photos.trig"), format!("# drop-file bottles/photos cafe image/jpeg diary-test cafe\n{NEW}")).unwrap();
     let out = drops::load_at_start_with("embedded", &s, &d, Some(&files));
     assert!(d.join("loaded/1-photos.trig").exists(), "the drop did not load: {out:?}");
     assert_eq!(*kept.borrow(), vec![("bottles/photos".to_string(), "cafe".to_string(), vec![0xca, 0xfe])], "{out:?}");
@@ -342,14 +342,25 @@ fn a_drop_stores_the_files_it_carries_and_a_bad_file_refuses_the_drop() {
     // NEGATIVE PROOF: one line whose bytes are not its sha refuses the drop; nothing kept, store unchanged
     kept.borrow_mut().clear();
     let before = store::Embedded::open(&s).unwrap().quads().unwrap();
-    fs::write(d.join("2-bad.trig"), "# drop-file bottles/photos beef image/jpeg cafe\n<urn:g> { <urn:x:bad> <urn:x:p> \"no\" . }\n").unwrap();
+    fs::write(d.join("2-bad.trig"), "# drop-file bottles/photos beef image/jpeg diary-test cafe\n<urn:g> { <urn:x:bad> <urn:x:p> \"no\" . }\n").unwrap();
     let out = drops::load_at_start_with("embedded", &s, &d, Some(&files));
     assert!(d.join("refused/2-bad.trig").exists(), "a drop with a bad file was not refused: {out:?}");
     assert!(kept.borrow().is_empty(), "a refused drop's file was kept");
     assert_eq!(store::Embedded::open(&s).unwrap().quads().unwrap(), before, "a refused drop changed the store");
 
+    // NEGATIVE PROOF: a file that cannot be kept refuses its drop BEFORE the swap — the store is
+    // unchanged, so its rows never go live without the file
+    let failing = |_: &drops::DropFile| -> Result<bool, String> { Err("disk full".into()) };
+    let failing_files = drops::FileStore { check: &check, put: &failing };
+    fs::write(d.join("4-cannot-keep.trig"), format!("# drop-file bottles/photos cafe image/jpeg diary-test cafe\n<urn:g> {{ <urn:x:late> <urn:x:p> \"no\" . }}\n")).unwrap();
+    let before = store::Embedded::open(&s).unwrap().quads().unwrap();
+    let out = drops::load_at_start_with("embedded", &s, &d, Some(&failing_files));
+    assert!(d.join("refused/4-cannot-keep.trig").exists(), "a drop whose file could not be kept loaded: {out:?}");
+    assert!(out.iter().any(|(_, m)| m.contains("could not be kept")), "{out:?}");
+    assert_eq!(store::Embedded::open(&s).unwrap().quads().unwrap(), before, "rows went live without their file");
+
     // a product that keeps no files refuses a drop that carries one
-    fs::write(d.join("3-nofiles.trig"), format!("# drop-file bottles/photos cafe image/jpeg cafe\n{NEW}")).unwrap();
+    fs::write(d.join("3-nofiles.trig"), format!("# drop-file bottles/photos cafe image/jpeg diary-test cafe\n{NEW}")).unwrap();
     let out = load_at_start("embedded", &s, &d);
     assert!(d.join("refused/3-nofiles.trig").exists(), "{out:?}");
     let _ = fs::remove_dir_all(&t);

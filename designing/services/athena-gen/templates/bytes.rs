@@ -76,7 +76,12 @@ pub fn sha256_hex(body: &[u8]) -> String {
 /// #5191 — a file a data drop carries is kept only as an upload would be: under a byte operation the
 /// model declares, in a media type it takes, within its size, and hashing to the sha it is named by.
 pub fn check_drop_file(dir: &str, sha: &str, media_type: &str, body: &[u8]) -> Result<(), String> {
-    let Some(op) = BYTE_OPS.iter().find(|o| format!("{}/{}", o.domain, o.segment) == dir) else {
+    check_drop_file_in(BYTE_OPS, dir, sha, media_type, body)
+}
+
+/// The check over given byte operations (the model's, or a test's own).
+pub fn check_drop_file_in(ops: &[ByteOpDef], dir: &str, sha: &str, media_type: &str, body: &[u8]) -> Result<(), String> {
+    let Some(op) = ops.iter().find(|o| format!("{}/{}", o.domain, o.segment) == dir) else {
         return Err(format!("'{dir}' is not a byte operation the model declares"));
     };
     if !op.media_types.contains(&media_type) { return Err(format!("{dir} does not take {media_type}")); }
@@ -290,6 +295,21 @@ pub fn serve_as(principal: &str, ctx: &crate::Ctx, root: &str, op: &ByteOpDef, s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #5191 — a data drop's file is kept only as an upload would be. NEGATIVE PROOF: bytes that do
+    /// not hash to the sha, a type the operation does not take, an operation the model does not
+    /// declare, and an oversized file are each refused.
+    #[test]
+    fn a_drop_file_is_checked_as_an_upload_is() {
+        let ops = [ByteOpDef { domain: "d", segment: "photos", media_types: &["image/jpeg"], max_bytes: 4 }];
+        let body = b"abc";
+        let sha = sha256_hex(body);
+        assert_eq!(check_drop_file_in(&ops, "d/photos", &sha, "image/jpeg", body), Ok(()));
+        assert!(check_drop_file_in(&ops, "d/photos", &sha256_hex(b"abd"), "image/jpeg", body).unwrap_err().contains("do not hash"));
+        assert!(check_drop_file_in(&ops, "d/photos", &sha, "image/png", body).unwrap_err().contains("does not take"));
+        assert!(check_drop_file_in(&ops, "d/other", &sha, "image/jpeg", body).unwrap_err().contains("not a byte operation"));
+        assert!(check_drop_file_in(&ops, "d/photos", &sha256_hex(b"abcde"), "image/jpeg", b"abcde").unwrap_err().contains("over"));
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("bytes-5069-{}-{name}", std::process::id()));

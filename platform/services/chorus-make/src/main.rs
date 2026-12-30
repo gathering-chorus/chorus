@@ -88,7 +88,11 @@ fn main() {
                     for e in errs { eprintln!("chorus-make: {e}"); }
                     exit(1)
                 });
-                let known = chorus_make::labels_from_sparql(&sparql(chorus_make::PIPELINES_QUERY));
+                let mut known = chorus_make::labels_from_sparql(&sparql(chorus_make::PIPELINES_QUERY));
+                // #5191 — and the pipelines kept as files, from the repo root (cwd) or CHORUS_HOME
+                let dir = if std::path::Path::new("platform/pipelines").is_dir() { "platform/pipelines".into() }
+                    else { format!("{}/platform/pipelines", std::env::var("CHORUS_HOME").unwrap_or_default()) };
+                known.extend(chorus_make::pipeline_files(std::path::Path::new(&dir)));
                 match chorus_make::generate_straight(&a[2], &pipe, &rows, &known) {
                     Ok(t) => print!("{t}"),
                     Err(errs) => { for e in errs { eprintln!("chorus-make: refused: {e}"); } exit(1) }
