@@ -904,6 +904,43 @@ pub fn install_pending(inst: &Installer) -> Vec<String> {
     out
 }
 
+// ---- #5193 — RELOAD (bootout+bootstrap) on each release so macOS re-records the launch ----
+// constraint around the new binary.
+//
+// A product's LaunchDaemon gets a macOS-inferred launch constraint (a "managed LWCR") solidified
+// around the binary it first launched. A `kickstart` restart reuses that constraint, so a new
+// release — a new cdhash — is refused at launch (amfid -423, OS_REASON_CODESIGNING, Launch
+// Constraint Violation): the binary never binds, the installer's health check times out, and it
+// rolls back to the old one (seen #5068, #5190). A full `bootout` then `bootstrap` makes macOS
+// re-infer the constraint around the binary now in place, so the new release launches — ad-hoc
+// signing kept, no certificate needed. Proven on Library 2026-12-30: the ad-hoc binary 5eec793
+// that a kickstart refused launched cleanly after a reload.
+//
+// The reload needs the system domain (root). The product account runs it through a narrow sudoers
+// rule scoped to a root-owned reload script for THIS product's daemon only (Jeff's one root step,
+// replacing the old kickstart rule). install-product-installer stages that script.
+
+/// The root-owned reload script the installer's restart runs: bootout then bootstrap of THIS
+/// product's daemon only, nothing else — so the sudoers grant stays as narrow as the old kickstart
+/// one. Pure (returns the script text install-product-installer writes).
+pub fn reload_script(label: &str, plist: &str) -> String {
+    format!("#!/bin/sh\n\
+             # chorus #5193 — reload {label} so macOS re-records its launch constraint for the new\n\
+             # binary (a plain restart reuses the old one and refuses a new release). Scoped to this\n\
+             # daemon only; installed root-owned, run by the product account via a sudoers rule.\n\
+             /bin/launchctl bootout system/{label} 2>/dev/null || true\n\
+             exec /bin/launchctl bootstrap system {plist}\n")
+}
+
+/// Does a restart actually RELOAD `label` (bootout then bootstrap of that daemon), rather than only
+/// kickstart it? A kickstart reuses the locked launch constraint, so a new release is refused —
+/// a restart that only kickstarts is not the fix. Pure — the gate's check over the reload script.
+pub fn reloads_the_daemon(script: &str, label: &str) -> bool {
+    script.contains(&format!("bootout system/{label}"))
+        && script.contains("bootstrap system ")
+        && !script.contains("kickstart")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
