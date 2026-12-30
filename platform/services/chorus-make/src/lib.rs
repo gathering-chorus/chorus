@@ -1079,6 +1079,17 @@ SELECT ?queue ?schedule ?params ?traceParam ?onAbort ?onExit ?onFailure WHERE {
 "#;
 
 /// Every Pipeline the graph holds, by label (a `pipeline` step may call only these).
+/// #5191 — the pipelines kept as files (`<dir>/<name>.yaml`), by name. A pipeline the graph holds no
+/// row for (cicd-test, nightly: their homes are elsewhere) still exists to be called, so `graph <name>`
+/// for a pipeline that calls one (wine-diary-nightly calls cicd-test) counts these as known too.
+pub fn pipeline_files(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".yaml")).map(String::from))
+        .collect();
+    v.sort();
+    v
+}
+
 pub const PIPELINES_QUERY: &str = r#"PREFIX chorus: <https://jeffbridwell.com/chorus#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 SELECT ?label WHERE { GRAPH ?g { ?p a chorus:Pipeline ; rdfs:label ?label } }

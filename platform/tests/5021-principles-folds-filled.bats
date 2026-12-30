@@ -18,7 +18,7 @@ COUNT="$ROOT/platform/scripts/policy-count"
 serve() {
   local port i
   port="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
-  python3 -m http.server "$port" --bind 127.0.0.1 --directory "$1" >/dev/null 2>&1 &
+  python3 -u -m http.server "$port" --bind 127.0.0.1 --directory "$1" >/dev/null 2>"$BATS_TEST_TMPDIR/served.log" &
   PID=$!
   for i in $(seq 1 40); do curl -sf "http://127.0.0.1:$port/owl/v1/domains/domains/${2:-y}" >/dev/null && break; sleep 0.25; done
   export CHORUS_API="http://127.0.0.1:$port"
@@ -150,4 +150,26 @@ PY2
   serve "$t" principles
   run "$COUNT" domain-folds-filled principles
   [ "$output" = "principles: Decisions is empty and the Domain row gives no foldNote for it" ] || { echo "$output"; return 1; }
+}
+
+# #5191 AC3 — the Code fold asks the door for ONE domain's files (`hasDomain=<d>&limit=1`), never the
+# whole list: /owl/code/files has no paging and ~10k rows took 22-60 s, past the 60 s cap, so every
+# card's demo left the policy unmeasured. The stub logs each request it served.
+code_reads() { grep -o 'GET /owl/code/files[^ ]*' "$BATS_TEST_TMPDIR/served.log" | sort -u; }
+
+@test "AC3: the Code fold reads one domain's files, never the whole list" {
+  serve "$(principles_page)" principles
+  run "$COUNT" domain-folds-filled principles
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(code_reads)" = "GET /owl/code/files?hasDomain=principles&limit=1" ] || { code_reads; return 1; }
+}
+
+@test "AC3 NEGATIVE: a counter that reads the whole list is caught" {
+  local old="$BATS_TEST_TMPDIR/policy-count-old"
+  sed 's|/owl/code/files?hasDomain={urllib.parse.quote(domain)}\&limit=1|/owl/code/files?limit=20000|' "$COUNT" > "$old"
+  ! grep -q 'hasDomain=' "$old" || return 1
+  serve "$(principles_page)" principles
+  run python3 "$old" domain-folds-filled principles
+  [ "$(code_reads)" = "GET /owl/code/files?limit=20000" ] || { code_reads; return 1; }
+  [ "$(code_reads)" != "GET /owl/code/files?hasDomain=principles&limit=1" ] || return 1
 }

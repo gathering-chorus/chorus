@@ -95,7 +95,7 @@
   "status": "ratchet",
   "baseline": "20",
   "checkKind": "sparql",
-  "checkSpec": "PREFIX jb: <https://jeffbridwell.com/ontology#>\nSELECT DISTINCT ?g WHERE {\n  GRAPH ?g { ?s ?p ?o }\n  FILTER(STRSTARTS(STR(?g), \"urn:gathering:\") && !STRSTARTS(STR(?g), \"urn:gathering:icd\"))\n  FILTER NOT EXISTS { GRAPH ?g { ?x jb:hasVisibility ?v } }\n}",
+  "checkSpec": "PREFIX jb: <https://jeffbridwell.com/ontology#>\nSELECT ?g WHERE {\n  GRAPH ?g { }\n  FILTER(STRSTARTS(STR(?g), \"urn:gathering:\") && !STRSTARTS(STR(?g), \"urn:gathering:icd\"))\n  FILTER NOT EXISTS { GRAPH ?g { ?x jb:hasVisibility ?v } }\n}",
   "violationFixture": "platform/tests/fixtures/4964/prod-private-by-default-graduation.trig"
  },
  {

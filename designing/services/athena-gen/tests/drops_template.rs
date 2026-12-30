@@ -313,3 +313,75 @@ fn a_live_store_that_opens_but_fails_to_read_stops_and_never_deletes_prev() {
     assert!(d.join("1-data.trig").exists(), "a drop was consumed behind a stopped API: {out:?}");
     let _ = fs::remove_dir_all(&t);
 }
+
+/// #5191 AC1 — a drop's `# drop-file` lines are checked before any row loads and kept once the store
+/// is swapped in. NEGATIVE PROOF: a line the product's check refuses (here: bytes that do not match
+/// the sha it names) refuses the WHOLE drop — no file kept, the store exactly as it was.
+#[test]
+fn a_drop_stores_the_files_it_carries_and_a_bad_file_refuses_the_drop() {
+    use std::cell::RefCell;
+    // a stand-in for the product's check (bytes::check_drop_file): the sha must be the bytes' hex
+    // a stand-in for the product's check (bytes::check_drop_file, tested in bytes.rs): the one
+    // declared operation is bottles/photos, and the sha must be the bytes' hex
+    let check = |f: &drops::DropFile| -> Result<(), String> {
+        if f.dir != "bottles/photos" { return Err(format!("'{}' is not a byte operation the model declares", f.dir)) }
+        if f.sha == f.body.iter().map(|b| format!("{b:02x}")).collect::<String>() { Ok(()) } else { Err("the bytes do not hash to the sha".into()) }
+    };
+    let kept: RefCell<Vec<(String, String, Vec<u8>)>> = RefCell::new(Vec::new());
+    let put = |f: &drops::DropFile| -> Result<bool, String> { kept.borrow_mut().push((f.dir.clone(), f.sha.clone(), f.body.clone())); Ok(true) };
+    let files = drops::FileStore { check: &check, put: &put };
+
+    let t = tmp("files");
+    let s = t.join("store").to_string_lossy().into_owned();
+    store_with_old(&s);
+    let d = t.join("data-drops");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("1-photos.trig"), format!("# drop-file bottles/photos cafe image/jpeg diary-test cafe\n{NEW}")).unwrap();
+    let out = drops::load_at_start_with("embedded", &s, &d, Some(&files));
+    assert!(d.join("loaded/1-photos.trig").exists(), "the drop did not load: {out:?}");
+    assert_eq!(*kept.borrow(), vec![("bottles/photos".to_string(), "cafe".to_string(), vec![0xca, 0xfe])], "{out:?}");
+    assert!(out.iter().any(|(l, m)| *l == "info" && m.contains("1 file(s) are kept")), "{out:?}");
+
+    // NEGATIVE PROOF: one line whose bytes are not its sha refuses the drop; nothing kept, store unchanged
+    kept.borrow_mut().clear();
+    let before = store::Embedded::open(&s).unwrap().quads().unwrap();
+    fs::write(d.join("2-bad.trig"), "# drop-file bottles/photos beef image/jpeg diary-test cafe\n<urn:g> { <urn:x:bad> <urn:x:p> \"no\" . }\n").unwrap();
+    let out = drops::load_at_start_with("embedded", &s, &d, Some(&files));
+    assert!(d.join("refused/2-bad.trig").exists(), "a drop with a bad file was not refused: {out:?}");
+    assert!(kept.borrow().is_empty(), "a refused drop's file was kept");
+    assert_eq!(store::Embedded::open(&s).unwrap().quads().unwrap(), before, "a refused drop changed the store");
+
+    // NEGATIVE PROOF: a file that cannot be kept refuses its drop BEFORE the swap — the store is
+    // unchanged, so its rows never go live without the file
+    let failing = |_: &drops::DropFile| -> Result<bool, String> { Err("disk full".into()) };
+    let failing_files = drops::FileStore { check: &check, put: &failing };
+    fs::write(d.join("4-cannot-keep.trig"), format!("# drop-file bottles/photos cafe image/jpeg diary-test cafe\n<urn:g> {{ <urn:x:late> <urn:x:p> \"no\" . }}\n")).unwrap();
+    let before = store::Embedded::open(&s).unwrap().quads().unwrap();
+    let out = drops::load_at_start_with("embedded", &s, &d, Some(&failing_files));
+    assert!(d.join("refused/4-cannot-keep.trig").exists(), "a drop whose file could not be kept loaded: {out:?}");
+    assert!(out.iter().any(|(_, m)| m.contains("could not be kept")), "{out:?}");
+    assert_eq!(store::Embedded::open(&s).unwrap().quads().unwrap(), before, "rows went live without their file");
+
+    // NEGATIVE PROOF: a line naming an operation the model does not declare refuses the drop, store unchanged
+    kept.borrow_mut().clear();
+    let before = store::Embedded::open(&s).unwrap().quads().unwrap();
+    fs::write(d.join("5-undeclared.trig"), format!("# drop-file bottles/secrets cafe image/jpeg diary-test cafe\n<urn:g> {{ <urn:x:sneak> <urn:x:p> \"no\" . }}\n")).unwrap();
+    let out = drops::load_at_start_with("embedded", &s, &d, Some(&files));
+    assert!(d.join("refused/5-undeclared.trig").exists(), "a drop naming an undeclared operation loaded: {out:?}");
+    assert!(kept.borrow().is_empty(), "an undeclared operation's file was kept");
+    assert_eq!(store::Embedded::open(&s).unwrap().quads().unwrap(), before, "a refused drop changed the store");
+
+    // two drops waiting at once: each file is kept exactly once (the per-drop slice), never twice
+    kept.borrow_mut().clear();
+    fs::write(d.join("6-a.trig"), format!("# drop-file bottles/photos 0a image/jpeg diary-test 0a\n<urn:g> {{ <urn:x:a> <urn:x:p> \"a\" . }}\n")).unwrap();
+    fs::write(d.join("7-b.trig"), format!("# drop-file bottles/photos 0b image/jpeg diary-test 0b\n<urn:g> {{ <urn:x:b> <urn:x:p> \"b\" . }}\n")).unwrap();
+    let out = drops::load_at_start_with("embedded", &s, &d, Some(&files));
+    let shas: Vec<String> = kept.borrow().iter().map(|(_, sha, _)| sha.clone()).collect();
+    assert_eq!(shas, vec!["0a".to_string(), "0b".to_string()], "each drop's file kept once: {out:?}");
+
+    // a product that keeps no files refuses a drop that carries one
+    fs::write(d.join("3-nofiles.trig"), format!("# drop-file bottles/photos cafe image/jpeg diary-test cafe\n{NEW}")).unwrap();
+    let out = load_at_start("embedded", &s, &d);
+    assert!(d.join("refused/3-nofiles.trig").exists(), "{out:?}");
+    let _ = fs::remove_dir_all(&t);
+}

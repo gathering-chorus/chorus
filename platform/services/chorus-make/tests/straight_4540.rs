@@ -150,3 +150,23 @@ fn the_wine_diary_nightly_runs_on_its_own_checkout_apart_from_chorus_5189() {
     assert!(chorus.contains("CARD=${CARD} ROLE=${ROLE} TRACE=${CHORUS_TRACE_ID} SCOPE=all\""), "{chorus}");
     assert!(!chorus.contains("WERK=") && !chorus.contains("WERK_TEST_TREE"), "{chorus}");
 }
+
+/// #5191 — `graph wine-diary-nightly` calls cicd-test, which the graph holds no Pipeline row for (its
+/// home is its file); a pipeline kept as a file counts as known, so the call is not refused.
+/// NEGATIVE PROOF: with no such file, the same call is refused by name.
+#[test]
+fn a_pipeline_kept_as_a_file_counts_as_known() {
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("pipes-5191-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pipe = parse_pipe(&fixture("wine-diary-nightly-pipe.tsv")).unwrap();
+    let rows = rows("wine-diary-nightly-rows.tsv");
+    let refused = generate_straight("wine-diary-nightly", &pipe, &rows, &chorus_make::pipeline_files(&dir)).unwrap_err();
+    assert!(refused.iter().any(|e| e.contains("calls pipeline 'cicd-test', which the graph does not hold")), "{refused:?}");
+    std::fs::write(dir.join("cicd-test.yaml"), "steps: []\n").unwrap();
+    std::fs::write(dir.join("notes.txt"), "not a pipeline").unwrap();
+    assert_eq!(chorus_make::pipeline_files(&dir), vec!["cicd-test".to_string()]);
+    assert_eq!(generate_straight("wine-diary-nightly", &pipe, &rows, &chorus_make::pipeline_files(&dir)).unwrap(),
+        fixture("wine-diary-nightly-golden.yaml"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -73,6 +73,32 @@ pub fn sha256_hex(body: &[u8]) -> String {
     Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// #5191 — a file a data drop carries is kept only as an upload would be: under a byte operation the
+/// model declares, in a media type it takes, within its size, and hashing to the sha it is named by.
+pub fn check_drop_file(dir: &str, sha: &str, media_type: &str, body: &[u8]) -> Result<(), String> {
+    check_drop_file_in(BYTE_OPS, dir, sha, media_type, body)
+}
+
+/// #5191 — keep a data drop's checked file as an upload is kept: the bytes under `<root>/<dir>`, then
+/// `owner` recorded as an uploader of them. Ok(false): the bytes were already kept.
+pub fn put_drop_file(root: &str, dir: &str, sha: &str, media_type: &str, owner: &str, body: &[u8]) -> Result<bool, String> {
+    let d = Path::new(root).join(dir);
+    let new = put(&d, sha, media_type, body)?;
+    add_owner(&d, sha, owner)?;
+    Ok(new)
+}
+
+/// The check over given byte operations (the model's, or a test's own).
+pub fn check_drop_file_in(ops: &[ByteOpDef], dir: &str, sha: &str, media_type: &str, body: &[u8]) -> Result<(), String> {
+    let Some(op) = ops.iter().find(|o| format!("{}/{}", o.domain, o.segment) == dir) else {
+        return Err(format!("'{dir}' is not a byte operation the model declares"));
+    };
+    if !op.media_types.contains(&media_type) { return Err(format!("{dir} does not take {media_type}")); }
+    if body.len() as u64 > op.max_bytes { return Err(format!("{} bytes, over {dir}'s {}", body.len(), op.max_bytes)); }
+    if !valid_sha(sha) || sha256_hex(body) != sha { return Err("the bytes do not hash to the sha the line names".into()); }
+    Ok(())
+}
+
 fn op_dir(root: &str, op: &ByteOpDef) -> PathBuf {
     Path::new(root).join(op.domain).join(op.segment)
 }
@@ -278,6 +304,35 @@ pub fn serve_as(principal: &str, ctx: &crate::Ctx, root: &str, op: &ByteOpDef, s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #5191 — a data drop's file is kept only as an upload would be. NEGATIVE PROOF: bytes that do
+    /// not hash to the sha, a type the operation does not take, an operation the model does not
+    /// declare, and an oversized file are each refused.
+    #[test]
+    fn a_drop_file_is_kept_with_its_uploader() {
+        let root = tmp("drop-file");
+        let body = b"abc";
+        let sha = sha256_hex(body);
+        assert_eq!(put_drop_file(root.to_str().unwrap(), "d/photos", &sha, "image/jpeg", "diary-test", body), Ok(true));
+        let dir = root.join("d/photos");
+        assert_eq!(get(&dir, &sha).unwrap().map(|(t, b)| (t, b)), Some(("image/jpeg".to_string(), body.to_vec())));
+        assert_eq!(owners(&dir, &sha).unwrap(), Some(vec!["diary-test".to_string()]));
+        // a second drop of the same bytes by another owner adds them as an uploader, rewrites nothing
+        assert_eq!(put_drop_file(root.to_str().unwrap(), "d/photos", &sha, "image/jpeg", "jeff", body), Ok(false));
+        assert_eq!(owners(&dir, &sha).unwrap(), Some(vec!["diary-test".to_string(), "jeff".to_string()]));
+    }
+
+    #[test]
+    fn a_drop_file_is_checked_as_an_upload_is() {
+        let ops = [ByteOpDef { domain: "d", segment: "photos", media_types: &["image/jpeg"], max_bytes: 4 }];
+        let body = b"abc";
+        let sha = sha256_hex(body);
+        assert_eq!(check_drop_file_in(&ops, "d/photos", &sha, "image/jpeg", body), Ok(()));
+        assert!(check_drop_file_in(&ops, "d/photos", &sha256_hex(b"abd"), "image/jpeg", body).unwrap_err().contains("do not hash"));
+        assert!(check_drop_file_in(&ops, "d/photos", &sha, "image/png", body).unwrap_err().contains("does not take"));
+        assert!(check_drop_file_in(&ops, "d/other", &sha, "image/jpeg", body).unwrap_err().contains("not a byte operation"));
+        assert!(check_drop_file_in(&ops, "d/photos", &sha256_hex(b"abcde"), "image/jpeg", b"abcde").unwrap_err().contains("over"));
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("bytes-5069-{}-{name}", std::process::id()));

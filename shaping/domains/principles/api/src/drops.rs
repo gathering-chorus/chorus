@@ -147,12 +147,65 @@ fn store_state(path: &Path) -> StoreState {
     }
 }
 
+/// #5191 (Jeff 12-30, the Chorus half of #5190) — a drop carries the files its rows name, so a row
+/// never points at a file that never shipped (the Wine Diary's release drop had label photo rows and
+/// no photos: 404 on Library and on the AWS copy). One TriG comment line per file, which TriG skips:
+/// `# drop-file <domain>/<segment> <sha256> <media type> <owner> <hex of the bytes>` — the owner is
+/// the principal (as `principal-<owner>` names it) recorded as the file's uploader, as an upload is.
+pub const FILE_LINE: &str = "# drop-file ";
+
+/// One file a drop carries, as its line names it (checked by the product's `FileStore::check`).
+#[derive(Debug, PartialEq)]
+pub struct DropFile { pub dir: String, pub sha: String, pub media_type: String, pub owner: String, pub body: Vec<u8> }
+
+/// How the product checks and keeps a drop's files: `check` before any row loads, `put` once the
+/// drop's rows load into the side copy and BEFORE the swap (Ok(false): already kept). A refusal from
+/// either refuses the drop and the store is unchanged, so rows never go live without their files; a
+/// file kept for a drop that is then refused stays as an unnamed file (files are kept by their sha).
+pub struct FileStore<'a> {
+    pub check: &'a dyn Fn(&DropFile) -> Result<(), String>,
+    pub put: &'a dyn Fn(&DropFile) -> Result<bool, String>,
+}
+
+/// The file lines in a drop's text; a line that is not five fields ending in hex bytes refuses the drop.
+pub fn files_of(trig: &[u8]) -> Result<Vec<DropFile>, String> {
+    let mut out = Vec::new();
+    for line in String::from_utf8_lossy(trig).lines().filter_map(|l| l.strip_prefix(FILE_LINE)) {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let [dir, sha, media_type, owner, hex] = parts[..] else { return Err(format!("a drop-file line needs 5 fields, got {}", parts.len())) };
+        if owner.is_empty() || !owner.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            return Err(format!("drop-file {sha}: '{owner}' is not an owner name"));
+        }
+        let body = unhex(hex).ok_or_else(|| format!("drop-file {sha}: the bytes are not hex"))?;
+        out.push(DropFile { dir: dir.into(), sha: sha.into(), media_type: media_type.into(), owner: owner.into(), body });
+    }
+    Ok(out)
+}
+
+fn unhex(h: &str) -> Option<Vec<u8>> {
+    if h.len() % 2 != 0 { return None }
+    (0..h.len()).step_by(2).map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok()).collect()
+}
+
+fn put_files(files: &FileStore, carried: &[DropFile]) -> Result<usize, String> {
+    let mut new = 0;
+    for f in carried {
+        if (files.put)(f).map_err(|m| format!("drop-file {}: could not be kept: {m}", f.sha))? { new += 1 }
+    }
+    Ok(new)
+}
+
 /// Load every waiting drop into the store at `store_path` (embedded stores only), all or none.
 /// A loaded drop moves to loaded/, a refused one to refused/ and then gets its `.why`. A drop whose
 /// move fails, or that waits behind a store that is not embedded, stays waiting and is named in a
 /// warn line. An "error" line (the previous store could not be put back) means the API must not
 /// start: opening the store then would build an empty one at the live path.
 pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line> {
+    load_at_start_with(store_kind, store_path, dir, None)
+}
+
+/// `load_at_start` for a product that keeps files: each drop's file lines are checked and kept by `files`.
+pub fn load_at_start_with(store_kind: &str, store_path: &str, dir: &Path, files: Option<&FileStore>) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
     let store_path = match store_path.trim_end_matches('/') { "" => store_path, p => p };
     let live = Path::new(store_path);
@@ -173,14 +226,25 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
         return out;
     }
     let _ = fs::remove_dir_all(&side);
-    let loaded = (|| -> Result<(), (Option<PathBuf>, String)> {
+    let mut kept = 0;
+    let loaded = (|| -> Result<Vec<DropFile>, (Option<PathBuf>, String)> {
         if live.exists() { copy_dir(live, &side).map_err(|e| (None, e))?; }
         let e = crate::store::Embedded::open(&side.to_string_lossy()).map_err(|m| (None, m))?;
+        let mut carried = Vec::new();
         for d in &drops {
+            let before = carried.len();
             let bytes = fs::read(d).map_err(|x| (Some(d.clone()), format!("read: {x}")))?;
+            // #5191 — a file line that fails its check refuses its drop before any row of it loads
+            for f in files_of(&bytes).map_err(|m| (Some(d.clone()), m))? {
+                match files { Some(fs_) => (fs_.check)(&f), None => Err("this product keeps no files, so a drop may not carry one".into()) }
+                    .map_err(|m| (Some(d.clone()), format!("drop-file {}: {m}", f.sha)))?;
+                carried.push(f);
+            }
             e.load_trig(&bytes).map_err(|m| (Some(d.clone()), m))?;
+            // #5191 — this drop's files are kept before the swap: a failure refuses it, store unchanged
+            if let Some(fs_) = files { kept += put_files(fs_, &carried[before..]).map_err(|m| (Some(d.clone()), m))?; }
         }
-        Ok(())
+        Ok(carried)
     })();
     let names = |v: &[PathBuf]| v.iter().filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>().join(", ");
     // the move first, the reason after: a drop that could not move stays waiting with no `.why`
@@ -198,7 +262,7 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
         out.push(("warn", format!("data drops refused but could not be moved to refused/, so they wait for the next start: {}", names(&stuck))));
     };
     match loaded {
-        Ok(()) => {
+        Ok(carried) => {
             // the empty-live-over-real-`.prev` recovery happens at the top (and the CLI path) in
             // `ensure_live_present`, before the side copy is built — so here live already holds the
             // restored data and this swap never deletes a `.prev` that is the only copy (#5166).
@@ -228,6 +292,7 @@ pub fn load_at_start(store_kind: &str, store_path: &str, dir: &Path) -> Vec<Line
             let _ = fs::remove_dir_all(&prev);
             let stuck: Vec<PathBuf> = drops.iter().filter(|d| !move_into(d, &dir.join("loaded"))).cloned().collect();
             out.push(("info", format!("{} data drop(s) loaded and swapped in whole: {}", drops.len(), names(&drops))));
+            if !carried.is_empty() { out.push(("info", format!("the drops' {} file(s) are kept ({kept} new)", carried.len()))); }
             if !stuck.is_empty() {
                 out.push(("warn", format!("data drops loaded but could not be moved to loaded/ (loading them again adds nothing new): {}", names(&stuck))));
             }
