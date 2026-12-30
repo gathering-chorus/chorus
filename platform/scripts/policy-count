@@ -787,7 +787,9 @@ def domain_folds_filled(domain):
         "Dependencies": bool((direct.get("consumes") or []) + (direct.get("consumedBy") or [])),
         "API Contract": any(map(_on(domain), _rows(api_json("/owl/code/endpoints?limit=5000"), "items"))),
         "UI Pages": any(map(_on(domain), _rows(api_json("/owl/code/pages?limit=5000"), "items"))),
-        "Code": any(map(_on(domain), _rows(api_json("/owl/code/files?limit=20000"), "items"))),
+        # #5191 — the door filters by domain: one row answers "any code here", where reading all
+        # ~10k files (no paging, 22-60 s) ran past the 60 s cap and left the policy unmeasured
+        "Code": any(map(_on(domain), _rows(api_json(f"/owl/code/files?hasDomain={urllib.parse.quote(domain)}&limit=1"), "items"))),
         "Tests": bool(_rows(api_json(d + "/tests"), "tests")),
         "Pipeline": bool(_rows(api_json(d + "/pipeline"), "stages")),
         "Releases": bool(_rows(api_json(d + "/releases"), "releases")),
