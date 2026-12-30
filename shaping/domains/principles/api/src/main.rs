@@ -650,7 +650,12 @@ fn main() {
     // #5155 AC2 — waiting data drops (the product installer's, data-drops/) load into a side copy of
     // the store, swapped in whole, before anything opens it for serving (see drops.rs)
     if let Some(dd) = drops::dir() {
-        let lines = drops::load_at_start(&s.store_kind, &s.store_path, &dd);
+        // #5191 — a drop's files are checked and kept as uploads are, under server.bytes_dir
+        let check = |f: &drops::DropFile| if s.bytes_dir.is_empty() { Err("server.bytes_dir is not set".to_string()) }
+            else { bytes::check_drop_file(&f.dir, &f.sha, &f.media_type, &f.body) };
+        let put = |f: &drops::DropFile| bytes::put(&std::path::Path::new(&s.bytes_dir).join(&f.dir), &f.sha, &f.media_type, &f.body);
+        let files = drops::FileStore { check: &check, put: &put };
+        let lines = drops::load_at_start_with(&s.store_kind, &s.store_path, &dd, Some(&files));
         for (level, line) in &lines {
             reqlog::log(level, "api.data.drops", &format!("{PRODUCT}-api: {line}"));
         }

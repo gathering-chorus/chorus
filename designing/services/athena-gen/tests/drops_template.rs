@@ -313,3 +313,44 @@ fn a_live_store_that_opens_but_fails_to_read_stops_and_never_deletes_prev() {
     assert!(d.join("1-data.trig").exists(), "a drop was consumed behind a stopped API: {out:?}");
     let _ = fs::remove_dir_all(&t);
 }
+
+/// #5191 AC1 — a drop's `# drop-file` lines are checked before any row loads and kept once the store
+/// is swapped in. NEGATIVE PROOF: a line the product's check refuses (here: bytes that do not match
+/// the sha it names) refuses the WHOLE drop — no file kept, the store exactly as it was.
+#[test]
+fn a_drop_stores_the_files_it_carries_and_a_bad_file_refuses_the_drop() {
+    use std::cell::RefCell;
+    // a stand-in for the product's check (bytes::check_drop_file): the sha must be the bytes' hex
+    let check = |f: &drops::DropFile| -> Result<(), String> {
+        if f.sha == f.body.iter().map(|b| format!("{b:02x}")).collect::<String>() { Ok(()) } else { Err("the bytes do not hash to the sha".into()) }
+    };
+    let kept: RefCell<Vec<(String, String, Vec<u8>)>> = RefCell::new(Vec::new());
+    let put = |f: &drops::DropFile| -> Result<bool, String> { kept.borrow_mut().push((f.dir.clone(), f.sha.clone(), f.body.clone())); Ok(true) };
+    let files = drops::FileStore { check: &check, put: &put };
+
+    let t = tmp("files");
+    let s = t.join("store").to_string_lossy().into_owned();
+    store_with_old(&s);
+    let d = t.join("data-drops");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("1-photos.trig"), format!("# drop-file bottles/photos cafe image/jpeg cafe\n{NEW}")).unwrap();
+    let out = drops::load_at_start_with("embedded", &s, &d, Some(&files));
+    assert!(d.join("loaded/1-photos.trig").exists(), "the drop did not load: {out:?}");
+    assert_eq!(*kept.borrow(), vec![("bottles/photos".to_string(), "cafe".to_string(), vec![0xca, 0xfe])], "{out:?}");
+    assert!(out.iter().any(|(l, m)| *l == "info" && m.contains("1 file(s) are kept")), "{out:?}");
+
+    // NEGATIVE PROOF: one line whose bytes are not its sha refuses the drop; nothing kept, store unchanged
+    kept.borrow_mut().clear();
+    let before = store::Embedded::open(&s).unwrap().quads().unwrap();
+    fs::write(d.join("2-bad.trig"), "# drop-file bottles/photos beef image/jpeg cafe\n<urn:g> { <urn:x:bad> <urn:x:p> \"no\" . }\n").unwrap();
+    let out = drops::load_at_start_with("embedded", &s, &d, Some(&files));
+    assert!(d.join("refused/2-bad.trig").exists(), "a drop with a bad file was not refused: {out:?}");
+    assert!(kept.borrow().is_empty(), "a refused drop's file was kept");
+    assert_eq!(store::Embedded::open(&s).unwrap().quads().unwrap(), before, "a refused drop changed the store");
+
+    // a product that keeps no files refuses a drop that carries one
+    fs::write(d.join("3-nofiles.trig"), format!("# drop-file bottles/photos cafe image/jpeg cafe\n{NEW}")).unwrap();
+    let out = load_at_start("embedded", &s, &d);
+    assert!(d.join("refused/3-nofiles.trig").exists(), "{out:?}");
+    let _ = fs::remove_dir_all(&t);
+}

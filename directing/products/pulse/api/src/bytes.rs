@@ -73,6 +73,18 @@ pub fn sha256_hex(body: &[u8]) -> String {
     Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// #5191 — a file a data drop carries is kept only as an upload would be: under a byte operation the
+/// model declares, in a media type it takes, within its size, and hashing to the sha it is named by.
+pub fn check_drop_file(dir: &str, sha: &str, media_type: &str, body: &[u8]) -> Result<(), String> {
+    let Some(op) = BYTE_OPS.iter().find(|o| format!("{}/{}", o.domain, o.segment) == dir) else {
+        return Err(format!("'{dir}' is not a byte operation the model declares"));
+    };
+    if !op.media_types.contains(&media_type) { return Err(format!("{dir} does not take {media_type}")); }
+    if body.len() as u64 > op.max_bytes { return Err(format!("{} bytes, over {dir}'s {}", body.len(), op.max_bytes)); }
+    if !valid_sha(sha) || sha256_hex(body) != sha { return Err("the bytes do not hash to the sha the line names".into()); }
+    Ok(())
+}
+
 fn op_dir(root: &str, op: &ByteOpDef) -> PathBuf {
     Path::new(root).join(op.domain).join(op.segment)
 }
