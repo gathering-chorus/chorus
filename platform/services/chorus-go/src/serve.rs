@@ -10,6 +10,8 @@ use std::process::Command;
 
 const PAGE: &str = include_str!("page.html");
 const OPS_PAGE: &str = include_str!("ops.html");
+// #5150 — the wake link's page: opening it starts nothing; only its passkey-signed tap does.
+const WAKE_PAGE: &str = include_str!("wake.html");
 
 /// #5123 R5 — the operations page's state, read on every request and never cached: Library's running
 /// release (from its installer, aws-wine-diary-release.sh), the parity record the pipeline's live arm
@@ -238,6 +240,7 @@ pub fn handle(store: &Store, mut s: TcpStream) -> Result<(), String> {
         // #5123 R5 — the Wine Diary operations page: Library and AWS side by side, read live
         ("GET", "/go/ops/wine-diary") => return reply(&mut s, 200, "text/html; charset=utf-8", OPS_PAGE),
         ("GET", "/go/api/ops/wine-diary") => Ok(ops_status(store)),
+        ("GET", "/go/wake/wine-diary") => return reply(&mut s, 200, "text/html; charset=utf-8", WAKE_PAGE),
         // #5123 R2 — start/stop the AWS box, signed by Jeff's passkey like a go, one op per challenge
         ("POST", "/go/api/box/challenge") => {
             let op = field(&json_body(), "op");
