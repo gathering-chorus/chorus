@@ -56,3 +56,14 @@ variable "vpc_id" {
   description = "VPC whose default security group the box uses (#5115 launches on the default SG; AC1 adopts it to no-change). Supplied live from the instance's VpcId."
   type        = string
 }
+
+# #5150 AC4 — diary-test's shared sign-in (moved here from its own file: every file must belong to a unit)
+variable "diary_test_hash_param" {
+  type    = string
+  default = "/wine-diary/diary-test/password-hash"
+}
+variable "bot_role_name" {
+  type        = string
+  default     = "wine-diary-test-bot-role" # the ASSUMED ROLE Jeff's AWS_PROFILE uses (the denial principal)
+  description = "IAM role Jeff's set-password profile assumes. Managed OUTSIDE this module; aws_iam_role_policy attaches to it by name."
+}

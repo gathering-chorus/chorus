@@ -119,8 +119,12 @@ tf_routes_wake() { # cf_dir
 }
 # #5150 AC4 (Jeff 12-31 09:04): the shared sign-in's grants are scoped to its ONE parameter, never wider.
 @test "diary-test's shared sign-in grants name only its one parameter" {
-  TF="${BATS_TEST_DIRNAME}/../terraform/wine-diary/iam-diary-test-hash.tf"
-  [ -f "$TF" ] || { echo "no grant file at $TF"; return 1; }
+  TF="${BATS_TEST_DIRNAME}/../terraform/wine-diary/main.tf"
+  [ -f "$TF" ] || { echo "no terraform at $TF"; return 1; }
+  # only the two diary-test grant blocks, so other grants in the file are not counted
+  awk '/^resource "aws_iam_role_policy" "(instance_diary_test_hash_read|bot_diary_test_hash_put)"/{on=1} on&&/^}/{print; on=0} on' "$TF" > "$BATS_TEST_TMPDIR/grants.tf"
+  grep -c '^resource ' "$BATS_TEST_TMPDIR/grants.tf" | grep -qx 2 || { echo "the two diary-test grants are not both in $TF"; return 1; }
+  TF="$BATS_TEST_TMPDIR/grants.tf"
   scoped() { grep -E 'Resource *= *"arn:aws:ssm' "$1" | grep -vc 'parameter\${var.diary_test_hash_param}"' || true; }
   [ "$(scoped "$TF")" = 0 ] || { echo "an ssm grant names something other than the one parameter"; return 1; }
   grep -c 'kms:ViaService' "$TF" | grep -qx 2 || { echo "a kms grant is not limited to ssm"; return 1; }
