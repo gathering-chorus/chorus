@@ -14,11 +14,14 @@ export function signedInVerdict(f) {
   if (f.errorText) why.push(`the page shows an error: ${String(f.errorText).slice(0, 120)}`);
   if (!f.signedIn) why.push('not signed in');
   if (!(f.bottleCount > 0)) why.push('no bottles on the page (a blank page)');
-  if (!(f.imagesTotal > 0)) why.push('no label photo on the page');
-  else if (f.imagesLoaded !== f.imagesTotal) why.push(`${f.imagesTotal - f.imagesLoaded} of ${f.imagesTotal} label photos did not load`);
+  // #5150 (Silas 12-31): imagesTotal/imagesLoaded are the photos ON SCREEN — the diary lazy-loads a row's
+  // thumbnail only as it nears the viewport (main.ts nearScreen), so off-screen rows among 1000 are not meant to load.
+  if (!(f.imagesTotal > 0)) why.push('no label photo on screen');
+  else if (f.imagesLoaded !== f.imagesTotal) why.push(`${f.imagesTotal - f.imagesLoaded} of ${f.imagesTotal} on-screen label photos did not load`);
   // #5151 (Jeff 12-21 12:15 and 18:04): the banner must clear, and the person's name must save and read back
   if (f.msgText === 'Signing you in…') why.push('stuck on "Signing you in…"');
-  if (!f.nameSaved) why.push(f.nameTried ? 'the name did not save and read back' : 'no way to save a name was offered');
+  // #5150 (Silas 12-31): a name is offered to SET only when none is set; an already-set name is success.
+  if (!f.nameAlreadySet && !f.nameSaved) why.push(f.nameTried ? 'the name did not save and read back' : 'no way to save a name was offered');
   // #5153 AC1 (#5149 run 2 read "Wine Diary ⋯" with 0 bottles while the API had 9): a list that never
   // drew within the wait is its own red, named as a timeout, never read as an empty diary
   if (f.bottlesAppeared === false) why.push(`the bottles did not appear within ${f.readyWaitSecs || '?'} s (timed out waiting; the page was still loading or blank)`);
@@ -106,7 +109,9 @@ async function main() {
     }
     await page.waitForTimeout(2000);
     const facts = await page.evaluate(() => {
-      const imgs = [...document.querySelectorAll('img')].filter((i) => i.closest('[data-bottle], .bottle, li'));
+      // #5150 (Silas 12-31): only the label photos ON SCREEN; off-screen rows (of 1000) lazy-load as they near the viewport.
+      const onScreen = (el) => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < (window.innerHeight || document.documentElement.clientHeight); };
+      const imgs = [...document.querySelectorAll('img')].filter((i) => i.closest('[data-bottle], .bottle, li') && onScreen(i));
       return {
         url: location.href,
         // run 22: no password box was read as signed in while the page still offered "Sign in"
@@ -125,8 +130,16 @@ async function main() {
     // #5151: what a person sees in the message line, then save a name the way a person does and read it back
     facts.msgText = await page.locator('#msg').textContent().then((t) => (t || '').trim(), () => '');
     facts.nameTried = false; facts.nameSaved = false;
+    // #5150 (Silas 12-31): read the name the member already has (the page's own "who am I"); an already-set
+    // name is success, and the set-a-name form is expected only when none is set.
+    const existingName = await page.evaluate(async (b) => {
+      const tok = sessionStorage.getItem('wd.token'); if (!tok) return '';
+      const r = await fetch(new URL('wine-diary-access/members', b), { headers: { Authorization: 'Bearer ' + tok } });
+      const d = await r.json().catch(() => ({})); return (((d.me || {}).label) || '').trim();
+    }, base).catch(() => '');
+    facts.nameAlreadySet = !!existingName;
     const nameForm = page.locator('#name-form');
-    if (await nameForm.count()) try {
+    if (!facts.nameAlreadySet && await nameForm.count()) try {
       const name = `Probe ${Date.now() % 100000}`;
       facts.nameTried = true;
       await nameForm.locator('input[name=label]').fill(name);

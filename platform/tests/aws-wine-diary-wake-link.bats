@@ -89,3 +89,37 @@ tf_routes_wake() { # cf_dir
   [ "$status" -ne 0 ] || { echo "a worker without the wake route passed: $output"; return 1; }
   [[ "$output" == *"asleep link gets no wake page"* ]] || { echo "$output"; return 1; }
 }
+# #5150 AC4 (Silas): diary-test's box-only sign-in must stay the SAME across a box stop/start — a start
+# sets it only when none is kept. boxpw keeps the password in a pwfile on the persistent data volume and
+# reuses it; a deploy/restart reseeds the store, so the kept password is re-hashed into the fresh account.
+@test "diary-test's sign-in survives a box restart" {
+  # the AC check must never pass by skipping: no bcryptjs is a red, not a skip (#3734)
+  BC="${WD_BCRYPTJS:-$HOME/CascadeProjects/shared-security/node_modules/bcryptjs}"
+  [ -d "$BC" ] || { echo "bcryptjs not found at $BC (set WD_BCRYPTJS)"; return 1; }
+  ACC="${WD_ACCOUNTS:-${BATS_TEST_DIRNAME}/../scripts/aws-wine-diary-accounts.sh}"
+  ISS="https://wine-diary-id.chorusconsulting.ai/"
+  seed() {  # a freshly reseeded account with a placeholder hash — what a deploy/restart's wipe+reseed leaves
+    mkdir -p "$T/box/.internal/accounts/data"
+    printf '{"id":"a9","password":{"l1":{"email":"dt@x","password":"$2a$10$OLDHASHOLDHASHOLDHASHOLDHASHOLDHASHOLDHASHOLDHASHOLDH","verified":true}},"webIdLink":{"w":{"webId":"%sdiary-test/profile/card#me"}}}' "$ISS" > "$T/box/.internal/accounts/data/a9\$.json"
+  }
+  # first start: no kept pw -> mint and persist
+  seed
+  run env WD_BCRYPTJS="$BC" bash "$ACC" boxpw "$T/box" diary-test "$T/dt.pw"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  pw1="$(cat "$T/dt.pw")"; [ -n "$pw1" ] || return 1
+  # a stop/start reseeds the store (fresh account, placeholder hash) but keeps dt.pw on the data volume
+  seed
+  run env WD_BCRYPTJS="$BC" bash "$ACC" boxpw "$T/box" diary-test "$T/dt.pw"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  # unchanged across the restart, and the reseeded account authenticates the SAME password
+  [ "$(cat "$T/dt.pw")" = "$pw1" ] || { echo "sign-in changed across restart: $(cat "$T/dt.pw") != $pw1"; return 1; }
+  node -e "const b=require(process.argv[1]);const d=require(process.argv[2]);process.exit(b.compareSync(process.argv[3], d.password.l1.password)?0:1)" \
+    "$BC" "$T/box/.internal/accounts/data/a9\$.json" "$pw1" || { echo "the kept password does not sign in after the restart"; return 1; }
+  # NEGATIVE PROOF: a boxpw that MINTS a fresh password every start is caught (its sign-in changes across a restart)
+  mintly="$T/accounts-mint.sh"
+  sed -E 's/if \[ -s "\$pwfile" \]; then/if false; then/' "$ACC" > "$mintly"
+  grep -q 'if false; then' "$mintly" || { echo "could not build the mint-each-start variant"; return 1; }
+  seed; env WD_BCRYPTJS="$BC" bash "$mintly" boxpw "$T/box" diary-test "$T/m.pw" >/dev/null; a="$(cat "$T/m.pw")"
+  seed; env WD_BCRYPTJS="$BC" bash "$mintly" boxpw "$T/box" diary-test "$T/m.pw" >/dev/null; b="$(cat "$T/m.pw")"
+  [ "$a" != "$b" ] || { echo "the mint-each-start variant kept the sign-in — the case cannot catch AC4's violation"; return 1; }
+}

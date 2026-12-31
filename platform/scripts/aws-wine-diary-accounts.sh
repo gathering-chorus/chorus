@@ -68,7 +68,16 @@ case "${1:-}" in
     data="${2:?boxpw <css-data-dir> <member> <pwfile>}"; member="${3:?}"; pwfile="${4:?}"
     f=$(grep -rlF "/${member}/profile/card#me" "$data/.internal/accounts/data" 2>/dev/null | head -1)
     [ -n "$f" ] || { echo "accounts: no copied account for $member"; exit 1; }
-    pw=$(openssl rand -hex 24) || exit 1
+    # #5150 AC4 (Jeff 12-30 "can user / password not change on every start"): the sign-in must stay the
+    # SAME across box stop/start. The pwfile lives on the persistent data volume (never the image or boot
+    # script), so a kept one survives a restart. Reuse it when kept; MINT only when none is kept. The store
+    # is wiped and reseeded on each deploy, so the kept password is re-hashed into the fresh account below
+    # either way — what must not change across a start is the password itself.
+    if [ -s "$pwfile" ]; then
+      pw=$(cat "$pwfile") || exit 1
+    else
+      pw=$(openssl rand -hex 24) || exit 1
+    fi
     bc="${WD_BCRYPTJS:-$(npm root -g 2>/dev/null)/@solid/community-server/node_modules/bcryptjs}"
     hash=$(PW="$pw" node -e "process.stdout.write(require(process.argv[1]).hashSync(process.env.PW, 10))" "$bc") \
       && [ -n "$hash" ] || { echo "accounts: could not hash the box-only password"; exit 1; }

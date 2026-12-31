@@ -38,7 +38,7 @@ GOOD='{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorT
 
 @test "R1 NEGATIVE PROOF: a label photo that did not load (the blank-photo bug) is red, counted" {
   run verdict '{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":1,"errorText":""}'
-  [ "$status" -eq 1 ] && [[ "$output" == *"2 of 3 label photos did not load"* ]] || { echo "$output"; return 1; }
+  [ "$status" -eq 1 ] && [[ "$output" == *"2 of 3 on-screen label photos did not load"* ]] || { echo "$output"; return 1; }
 }
 
 @test "R1 NEGATIVE PROOF: no facts at all is never green" {
@@ -72,4 +72,12 @@ GOOD='{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorT
   [ "$status" -ne 0 ] || { echo "$output"; return 1; }
   run verdict '{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorText":"","msgText":"","nameTried":false,"nameSaved":false}'
   [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+}
+
+@test "#5150: a signed-in member who already has a name is green without a save-a-name offer" {
+  run verdict '{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorText":"","msgText":"","nameAlreadySet":true,"nameTried":false,"nameSaved":false}'
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  # NEGATIVE PROOF: no name set and none offered stays red (the live-run AC1 cause)
+  run verdict '{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorText":"","msgText":"","nameAlreadySet":false,"nameTried":false,"nameSaved":false}'
+  [ "$status" -ne 0 ] && [[ "$output" == *"no way to save a name"* ]] || { echo "$output"; return 1; }
 }
