@@ -61,28 +61,22 @@ case "${1:-}" in
     echo "accounts: loaded $(find "$data" -name '*.json' | wc -l | tr -d ' ') json files, 0 naming Library's issuer"
     ;;
   boxpw)
-    # #5151 (Silas 18:15): BOX ONLY, after load. Give one copied Library account a box-only password, so
-    # the pipeline can sign in as a real copied account (aws-probe is box-made and never goes through the
-    # copy). The password is generated on the box, kept in <pwfile> at 0600, hashed into the box copy of
-    # the account only; never in the pack, never back to Library. Prints the account's email only.
-    data="${2:?boxpw <css-data-dir> <member> <pwfile>}"; member="${3:?}"; pwfile="${4:?}"
+    # #5150 AC4 (Jeff 12-31): diary-test's ONE stable sign-in is the SAME on Library and the box. Its
+    # bcrypt HASH is the single source in SSM (set by Jeff's Library script, hidden prompt). The box writes
+    # THAT SAME hash into its own copy of the account, so the sign-in matches Library. No plaintext ever
+    # reaches the box; no role can read the value (SSM holds the hash, the box decrypts via its scoped role).
+    data="${2:?boxpw <css-data-dir> <member> [ssm-param]}"; member="${3:?}"
+    param="${4:-/wine-diary/diary-test/password-hash}"
     f=$(grep -rlF "/${member}/profile/card#me" "$data/.internal/accounts/data" 2>/dev/null | head -1)
     [ -n "$f" ] || { echo "accounts: no copied account for $member"; exit 1; }
-    # #5150 AC4 (Jeff 12-30 "can user / password not change on every start"): the sign-in must stay the
-    # SAME across box stop/start. The pwfile lives on the persistent data volume (never the image or boot
-    # script), so a kept one survives a restart. Reuse it when kept; MINT only when none is kept. The store
-    # is wiped and reseeded on each deploy, so the kept password is re-hashed into the fresh account below
-    # either way — what must not change across a start is the password itself.
-    if [ -s "$pwfile" ]; then
-      pw=$(cat "$pwfile") || exit 1
-    else
-      pw=$(openssl rand -hex 24) || exit 1
-    fi
-    bc="${WD_BCRYPTJS:-$(npm root -g 2>/dev/null)/@solid/community-server/node_modules/bcryptjs}"
-    hash=$(PW="$pw" node -e "process.stdout.write(require(process.argv[1]).hashSync(process.env.PW, 10))" "$bc") \
-      && [ -n "$hash" ] || { echo "accounts: could not hash the box-only password"; exit 1; }
-    email=$(HASH="$hash" python3 -I - "$f" <<'PY'
-import json, os, sys
+    # the shared hash comes from SSM (WD_HASH_CMD is the test seam); it is NEVER minted on the box
+    if [ -n "${WD_HASH_CMD:-}" ]; then hash=$($WD_HASH_CMD)
+    # on the box the instance role answers (no profile); a profile is used only when one is named
+    else hash=$(aws ${AWS_PROFILE:+--profile "$AWS_PROFILE"} --region "${AWS_REGION:-us-east-1}" \
+                 ssm get-parameter --name "$param" --with-decryption --query Parameter.Value --output text); fi
+    case "$hash" in '$2'*) : ;; *) echo "accounts: $param did not return a bcrypt hash"; exit 1 ;; esac
+    email=$(HASH="$hash" python3 -I - "$f" <<'PYY'
+import json, os, sys, shutil, tempfile
 p = sys.argv[1]; d = json.load(open(p)); n = 0; email = ''
 def walk(o):
     global n, email
@@ -94,11 +88,17 @@ def walk(o):
         for v in o: walk(v)
 walk(d)
 if n != 1: sys.exit(f'expected one password login, found {n}')
-json.dump(d, open(p, 'w')); print(email)
-PY
-) || { echo "accounts: could not set the box-only password"; exit 1; }
-    ( umask 077; printf '%s' "$pw" > "$pwfile"; printf '%s' "$email" > "${pwfile%.pw}.email" ) && chmod 600 "$pwfile" "${pwfile%.pw}.email"
-    echo "accounts: box-only sign-in set for $member ($email)"
+shutil.copy2(p, p + '.bak')
+dirn = os.path.dirname(p) or '.'; fd, tmp = tempfile.mkstemp(dir=dirn)
+try:
+    with os.fdopen(fd, 'w') as fh: json.dump(d, fh)
+    os.chmod(tmp, os.stat(p).st_mode & 0o777); os.replace(tmp, p)
+except Exception:
+    os.unlink(tmp); raise
+print(email)
+PYY
+) || { echo "accounts: could not set $member's sign-in from SSM"; exit 1; }
+    echo "accounts: $member sign-in set from SSM $param ($email)"
     ;;
   *) echo "usage: $0 {pack <css-dir> <out.tgz> | load <in.tgz> <css-data-dir> <home-issuer> <box-issuer>}"; exit 2 ;;
 esac

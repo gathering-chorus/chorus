@@ -33,14 +33,19 @@ const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/
 const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
 const post = async (path, body) => (await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
 const say = (t, bad) => { $("msg").textContent = t; $("msg").className = bad ? "bad" : ""; };
-async function follow() {
+// #5150 (review): the follow ends — opened, failed, or given up after LOOKS tries (about 6 minutes),
+// and a look that cannot reach the go server says so instead of waiting in silence.
+const LOOKS = 36;
+async function follow(n = 1) {
   try {
     const v = await (await fetch("/go/api/ops/wine-diary")).json();
     const op = v.last_op || {};
     if (op.op === "up" && op.state === "ok") { say("Awake. Opening your diary…"); location.href = back; return; }
     if (op.op === "up" && (op.state === "failed" || op.state === "stuck")) { say(`The wake failed: ${op.detail || op.state}`, true); $("wake").disabled = false; return; }
-  } catch (e) { /* the next look tries again */ }
-  setTimeout(follow, 10000);
+    say("This page opens your diary when it is ready.");
+  } catch (e) { say("Could not check on the wake just now; trying again…", true); }
+  if (n >= LOOKS) { say("The diary did not wake in time. Try Wake it up again.", true); $("wake").disabled = false; return; }
+  setTimeout(() => follow(n + 1), 10000);
 }
 $("wake").onclick = async () => {
   $("wake").disabled = true; say("Waiting for Face ID…");

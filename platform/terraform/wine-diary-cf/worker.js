@@ -18,12 +18,14 @@
 const HIDDEN_HOST = "wine-diary-aws.chorusconsulting.ai";
 const PREFIX = "/wine-diary-aws";
 const ID = PREFIX + "/id";
-// #5150 — when the box is asleep its tunnel is gone and Cloudflare answers 530 (or a 52x/502-504).
+// #5150 — when the box is asleep its tunnel is gone and Cloudflare answers 530 (or 521-523).
 // A person opening the diary then gets the wake page instead of an error. The page only LINKS to the
 // wake page on the go server, where a signed-in Jeff confirms with his passkey; this worker never
 // starts the box itself, so an unconfirmed visit never wakes it.
 const WAKE = "https://lightlifeurbangardens.com/go/wake/wine-diary";
-const ASLEEP = new Set([502, 503, 504, 521, 522, 523, 530]);
+// #5150 (review): only the tunnel-gone answers mean asleep. 502-504 can come from an AWAKE box mid-restart,
+// and must keep their own answer.
+const ASLEEP = new Set([521, 522, 523, 530]);
 
 export function wakePage(back) {
   const href = WAKE + "?back=" + encodeURIComponent(back);

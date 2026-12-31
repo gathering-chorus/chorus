@@ -38,7 +38,7 @@ GOOD='{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":3,"errorT
 
 @test "R1 NEGATIVE PROOF: a label photo that did not load (the blank-photo bug) is red, counted" {
   run verdict '{"signedIn":true,"bottleCount":11,"imagesTotal":3,"imagesLoaded":1,"errorText":""}'
-  [ "$status" -eq 1 ] && [[ "$output" == *"2 of 3 on-screen label photos did not load"* ]] || { echo "$output"; return 1; }
+  [ "$status" -eq 1 ] && [[ "$output" == *"2 of 3 label photos did not load"* ]] || { echo "$output"; return 1; }
 }
 
 @test "R1 NEGATIVE PROOF: no facts at all is never green" {
