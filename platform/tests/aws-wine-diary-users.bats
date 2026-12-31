@@ -106,20 +106,25 @@ teardown() { rm -rf "$W"; }
   grep -q -- '--sse AES256' "$SHARE" || return 1
 }
 
-@test "#5151 boxpw gives one copied account a box-only password that signs in, kept private, never in the pack" {
-  BC="${WD_BCRYPTJS:-$HOME/CascadeProjects/shared-security/node_modules/bcryptjs}"
-  [ -d "$BC" ] || skip "bcryptjs not installed here"
+@test "#5151/#5150 boxpw sets a copied account's sign-in from the shared SSM hash, never a minted one" {
+  # #5150 AC4 (Jeff 12-31): diary-test's sign-in is ONE hash kept in SSM; boxpw writes that hash into the
+  # box copy of the account. WD_HASH_CMD stands in for the SSM read; no password is minted or kept on the box.
   mkdir -p "$W/box/.internal/accounts/data"
   printf '{"id":"a9","password":{"l1":{"email":"dt@x","password":"$2a$10$OLDHASHOLDHASHOLDHASHOLDHASHOLDHASHOLDHASHOLDHASHOLDH","verified":true}},"webIdLink":{"w":{"webId":"%sdiary-test/profile/card#me"}}}' "$BOX_ISS" > "$W/box/.internal/accounts/data/a9\$.json"
-  run env WD_BCRYPTJS="$BC" bash "$ACC" boxpw "$W/box" diary-test "$W/dt.pw"
+  SHARED='$2a$10$SHAREDHASHSHAREDHASHSHAREDHASHSHAREDHASHSHAREDHASHSHAR'
+  printf "#!/bin/sh\nprintf '%%s' '%s'\n" "$SHARED" > "$W/hash.sh"; chmod +x "$W/hash.sh"
+  run env WD_HASH_CMD="$W/hash.sh" bash "$ACC" boxpw "$W/box" diary-test
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"dt@x"* ]] || { echo "$output"; return 1; }
-  [ "$(stat -f %Lp "$W/dt.pw" 2>/dev/null || stat -c %a "$W/dt.pw")" = 600 ] || return 1
-  [ "$(cat "$W/dt.email")" = "dt@x" ] || return 1
-  # the new hash verifies the generated password; the old hash is gone
-  node -e "const b=require(process.argv[1]);const d=require(process.argv[2]);process.exit(b.compareSync(require('fs').readFileSync(process.argv[3],'utf8'), d.password.l1.password)?0:1)" "$BC" "$W/box/.internal/accounts/data/a9\$.json" "$W/dt.pw" || return 1
+  grep -qF "$SHARED" "$W/box/.internal/accounts/data/a9\$.json" || { echo "the shared hash was not written"; return 1; }
   ! grep -q OLDHASH "$W/box/.internal/accounts/data/a9\$.json" || return 1
+  [ ! -e "$W/dt.pw" ] || { echo "a password file was kept on the box"; return 1; }
+  # NEGATIVE PROOF: an SSM answer that is not a bcrypt hash is refused, and the account is left alone
+  printf '#!/bin/sh\nprintf "plaintext"\n' > "$W/bad.sh"; chmod +x "$W/bad.sh"
+  run env WD_HASH_CMD="$W/bad.sh" bash "$ACC" boxpw "$W/box" diary-test
+  [ "$status" -ne 0 ] || { echo "a non-hash was accepted"; return 1; }
+  grep -qF "$SHARED" "$W/box/.internal/accounts/data/a9\$.json" || return 1
   # NEGATIVE PROOF: no such member is a failure, never a silent pass
-  run env WD_BCRYPTJS="$BC" bash "$ACC" boxpw "$W/box" nobody "$W/nb.pw"
+  run env WD_HASH_CMD="$W/hash.sh" bash "$ACC" boxpw "$W/box" nobody
   [ "$status" -ne 0 ] || return 1
 }
