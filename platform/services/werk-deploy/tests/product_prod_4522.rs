@@ -261,15 +261,15 @@ fn an_installer_without_its_commands_refuses_to_run_4522() {
 
 /// Every name seen at inbox/'s top level while `f` runs, polled as fast as the loop goes.
 /// inbox/ changing is what wakes the installer (launchd WatchPaths on inbox/).
-fn inbox_snapshots_during(inbox: &Path, f: impl FnOnce()) -> Vec<std::collections::BTreeSet<String>> {
+fn inbox_names_during(inbox: &Path, f: impl FnOnce()) -> std::collections::BTreeSet<String> {
     let stop = Arc::new(AtomicBool::new(false));
     let (s2, dir) = (stop.clone(), inbox.to_path_buf());
     let started = Arc::new(AtomicBool::new(false));
     let st2 = started.clone();
     let h = std::thread::spawn(move || {
-        let mut seen = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
         loop {
-            seen.push(fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect());
+            for e in fs::read_dir(&dir).into_iter().flatten().flatten() { seen.insert(e.file_name().to_string_lossy().into_owned()); }
             st2.store(true, Ordering::SeqCst);
             if s2.load(Ordering::SeqCst) { break; }
         }
@@ -281,9 +281,6 @@ fn inbox_snapshots_during(inbox: &Path, f: impl FnOnce()) -> Vec<std::collection
     h.join().unwrap()
 }
 
-fn inbox_names_during(inbox: &Path, f: impl FnOnce()) -> std::collections::BTreeSet<String> {
-    inbox_snapshots_during(inbox, f).into_iter().flatten().collect()
-}
 
 /// #5197 AC1 (12-31: drop 15:00:17, installed 15:03:42, deploy-prod gave up at 15:02) — a drop's
 /// files are written whole outside inbox/ and only then moved into inbox/, so inbox/ never
@@ -322,16 +319,18 @@ fn inbox_watch_wakes_on_a_whole_drop_only_5197() {
     assert_eq!(names.len(), 2, "inbox/ holds only the drop's whole files, no staging folder: {names:?}");
     assert!(seen.iter().all(|n| n.starts_with("1-abc.")), "nothing but the drop's own files ever showed in inbox/: {seen:?}");
 
-    // #5197 review: the next drop, with this one answered (receipted). inbox/ must not change before the
-    // new manifest is there: the answered files stay until the new drop is whole, then they are cleared
+    // #5197 review: the next drop, with this one answered (receipted). inbox/ must not change until the new
+    // drop is whole, so the answered files are cleared only AFTER it is placed. Deterministic proof: a drop
+    // that fails before it is placed (its binary cannot be read) leaves inbox/ exactly as it was; clearing
+    // first (the original bug) would already have removed the answered files and woken the installer.
     fs::create_dir_all(root.join("receipts")).unwrap();
     fs::write(root.join("receipts/1-abc.installed"), "installed\n").unwrap();
-    let snaps = inbox_snapshots_during(&inbox, || stage_release(root.to_str().unwrap(), "2-abc", big.to_str().unwrap(), &r).unwrap());
-    for s in &snaps {
-        assert!(s.contains("2-abc.tsv") || s.contains("1-abc.tsv"),
-            "inbox/ changed (the answered drop was cleared) before the new drop was whole: an early wake ({s:?})");
-    }
-    let after: Vec<String> = fs::read_dir(&inbox).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    assert!(after.iter().all(|n| n.starts_with("2-abc.")) && after.len() == 2, "the answered drop is cleared after, the new one kept: {after:?}");
+    let names = |d: &Path| -> std::collections::BTreeSet<String> { fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect() };
+    let before = names(&inbox);
+    assert!(stage_release(root.to_str().unwrap(), "2-abc", t.join("no-such-binary").to_str().unwrap(), &r).is_err());
+    assert_eq!(names(&inbox), before, "a drop that never reached inbox/ still changed it (cleared the answered drop first): an early wake");
+    stage_release(root.to_str().unwrap(), "2-abc", big.to_str().unwrap(), &r).unwrap();
+    let after = names(&inbox);
+    assert!(after.iter().all(|n| n.starts_with("2-abc.")) && after.len() == 2, "the answered drop is cleared once the new one is placed: {after:?}");
     let _ = fs::remove_dir_all(&t);
 }

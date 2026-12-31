@@ -129,14 +129,8 @@ fn place_drop(inbox: &Path, files: &[(PathBuf, &[u8], u32)]) -> R<()> {
             write_whole(&s, bytes, *mode)?;
             staged.push((s, dest));
         }
-        let mut placed: Vec<&PathBuf> = Vec::new();
         for (s, dest) in staged {
-            if let Err(e) = fs::rename(&s, dest) {
-                // a drop that stops partway leaves nothing behind in inbox/: no orphan .bin without its manifest
-                for p in placed { let _ = fs::remove_file(p); }
-                return Err(format!("rename {} -> {}: {e}", s.display(), dest.display()));
-            }
-            placed.push(dest);
+            fs::rename(&s, dest).map_err(|e| format!("rename {} -> {}: {e}", s.display(), dest.display()))?;
         }
         Ok(())
     })();
@@ -181,20 +175,19 @@ pub fn stage_release_with_page(root: &str, id: &str, src_binary: &str, page_tar:
     if let Some(p) = &page { files.push((inbox_file(root, id, "page.tar"), p, 0o644)); }
     files.push((inbox_file(root, id, "tsv"), tsv.as_bytes(), 0o644));
     place_drop(&inbox, &files)?;
-    clear_answered(root, &inbox, id);
+    clear_answered(root, &inbox);
     Ok(())
 }
 
 /// Answered releases are cleared from inbox/ (Chorus owns those files) — AFTER the new drop is in
 /// place (#5197 review): clearing first changed inbox/ and woke the installer before the drop existed.
 /// A wake these removals cause afterwards is harmless: a receipted release is never acted on twice.
-/// The drop just placed (`keep`) is never cleared, even if the installer has already answered it.
-fn clear_answered(root: &str, inbox: &Path, keep: &str) {
+fn clear_answered(root: &str, inbox: &Path) {
     for e in fs::read_dir(inbox).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if let Some(old) = name.strip_suffix(".tsv").or_else(|| name.strip_suffix(".bin")).or_else(|| name.strip_suffix(".page.tar"))
             .or_else(|| name.strip_suffix(".data.trig")) {
-            if old != keep && has_receipt(root, old) { let _ = fs::remove_file(e.path()); }
+            if has_receipt(root, old) { let _ = fs::remove_file(e.path()); }
         }
     }
 }
