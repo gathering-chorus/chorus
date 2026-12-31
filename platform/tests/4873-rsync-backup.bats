@@ -60,3 +60,14 @@ run_backup() {
   [ "$status" -eq 1 ] || { echo "$output"; return 1; }
   [[ "$output" == *"FAIL: dot-chorus"* ]] || return 1
 }
+
+# #5197 — the card werks under chorus-werk/ carry nested build caches no target/* exclude reaches
+@test "chorus-werk-excluded" {
+  mkdir -p "$T/home/CascadeProjects/chorus-werk/wren-1/target/jeffbridwell/gen-check/build/debug"
+  echo big > "$T/home/CascadeProjects/chorus-werk/wren-1/target/jeffbridwell/gen-check/build/debug/lib.rlib"
+  echo src > "$T/home/CascadeProjects/chorus-werk/wren-1/README"
+  run_backup
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ -f "$T/dest/b/CascadeProjects/CascadeProjects/p/src/main.rs" ] || return 1
+  [ ! -e "$T/dest/b/CascadeProjects/CascadeProjects/chorus-werk" ] || { find "$T/dest" -path '*chorus-werk*' | head; return 1; }
+}

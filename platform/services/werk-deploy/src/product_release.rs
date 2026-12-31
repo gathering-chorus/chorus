@@ -100,6 +100,40 @@ fn has_receipt(root: &str, id: &str) -> bool {
 }
 
 /// Write `text` to `path` through a dot-named file renamed in whole.
+/// #5197 — write every file of one drop whole OUTSIDE inbox/, then move them into inbox/ in order,
+/// the manifest (`.tsv`) last. The installer is woken by any change under inbox/ (launchd WatchPaths;
+/// Silas measured 12-31 that a write in a sub-folder of inbox/ wakes it too). Writing a 19 MB
+/// `.bin.part` straight into inbox/ woke it before the manifest existed; it found nothing whole,
+/// exited, and the rest of the drop did not wake it again for minutes (12-31: drop 15:00:17,
+/// installed 15:03:42, deploy gave up at 15:02). Now inbox/ changes only in the final burst of
+/// renames, so the one wake finds the drop whole. The staging folder is the deployer's own temp
+/// folder; it must share inbox/'s filesystem so each move is a rename, and a different one is refused.
+fn place_drop(inbox: &Path, files: &[(PathBuf, &[u8], u32)]) -> R<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let staging = std::env::temp_dir().join(format!("chorus-drop-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&staging).map_err(|e| format!("create {}: {e}", staging.display()))?;
+    let placed = (|| -> R<()> {
+        let dev = |p: &Path| fs::metadata(p).map(|m| m.dev()).map_err(|e| format!("stat {}: {e}", p.display()));
+        if dev(&staging)? != dev(inbox)? {
+            return Err(format!("{} is not on {}'s filesystem: a drop must be moved in by rename, never copied", staging.display(), inbox.display()));
+        }
+        let mut staged = Vec::new();
+        for (dest, bytes, mode) in files {
+            let name = dest.file_name().ok_or_else(|| format!("{} has no file name", dest.display()))?;
+            let s = staging.join(name);
+            write_whole(&s, bytes, *mode)?;
+            staged.push((s, dest));
+        }
+        for (s, dest) in staged {
+            fs::rename(&s, dest).map_err(|e| format!("rename {} -> {}: {e}", s.display(), dest.display()))?;
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&staging);
+    placed
+}
+
 fn write_whole(path: &Path, bytes: &[u8], mode: u32) -> R<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let part = path.with_file_name(format!(".{name}.part"));
@@ -138,12 +172,12 @@ pub fn stage_release_with_page(root: &str, id: &str, src_binary: &str, page_tar:
         }
     }
     let bytes = fs::read(src_binary).map_err(|e| format!("read {src_binary}: {e}"))?;
-    write_whole(&inbox_file(root, id, "bin"), &bytes, 0o755)?;
-    if let Some(tar) = page_tar {
-        let page = fs::read(tar).map_err(|e| format!("read {tar}: {e}"))?;
-        write_whole(&inbox_file(root, id, "page.tar"), &page, 0o644)?;
-    }
-    write_whole(&inbox_file(root, id, "tsv"), release_tsv(r).as_bytes(), 0o644)
+    let page = match page_tar { Some(tar) => Some(fs::read(tar).map_err(|e| format!("read {tar}: {e}"))?), None => None };
+    let tsv = release_tsv(r);
+    let mut files: Vec<(PathBuf, &[u8], u32)> = vec![(inbox_file(root, id, "bin"), &bytes, 0o755)];
+    if let Some(p) = &page { files.push((inbox_file(root, id, "page.tar"), p, 0o644)); }
+    files.push((inbox_file(root, id, "tsv"), tsv.as_bytes(), 0o644));
+    place_drop(&inbox, &files)
 }
 
 /// #5078 AC2 — a release that shipped a page is green only when the receipt names the same page
@@ -722,8 +756,8 @@ pub fn stage_data(root: &str, id: &str, src: &str, card: u64) -> R<String> {
     }
     let sha = crate::file_sha256(src).ok_or_else(|| format!("could not read or hash {src}"))?;
     let bytes = fs::read(src).map_err(|e| format!("read {src}: {e}"))?;
-    write_whole(&inbox_file(root, id, "data.trig"), &bytes, 0o644)?;
-    write_whole(&inbox_file(root, id, "tsv"), data_tsv(&sha, card).as_bytes(), 0o644)?;
+    let tsv = data_tsv(&sha, card);
+    place_drop(&inbox, &[(inbox_file(root, id, "data.trig"), &bytes, 0o644), (inbox_file(root, id, "tsv"), tsv.as_bytes(), 0o644)])?;
     Ok(sha)
 }
 

@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use werk_deploy::product_release::{ship_release, Release};
+use werk_deploy::product_release::{ship_release, stage_release, Release};
 use werk_deploy::{bundle_commit, deploy, signed_cdhash, write_bundle, BuiltUnit};
 
 static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -256,5 +256,56 @@ fn an_installer_without_its_commands_refuses_to_run_4522() {
         .env_remove("PRODUCT_RESTART").env_remove("PRODUCT_HEALTH").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("PRODUCT_RESTART is not set"));
+    let _ = fs::remove_dir_all(&t);
+}
+
+/// Every name seen at inbox/'s top level while `f` runs, polled as fast as the loop goes.
+/// inbox/ changing is what wakes the installer (launchd WatchPaths on inbox/).
+fn inbox_names_during(inbox: &Path, f: impl FnOnce()) -> std::collections::BTreeSet<String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (s2, dir) = (stop.clone(), inbox.to_path_buf());
+    let h = std::thread::spawn(move || {
+        let mut seen = std::collections::BTreeSet::new();
+        while !s2.load(Ordering::SeqCst) {
+            for e in fs::read_dir(&dir).into_iter().flatten().flatten() { seen.insert(e.file_name().to_string_lossy().into_owned()); }
+        }
+        seen
+    });
+    f();
+    stop.store(true, Ordering::SeqCst);
+    h.join().unwrap()
+}
+
+/// #5197 AC1 (12-31: drop 15:00:17, installed 15:03:42, deploy-prod gave up at 15:02) — a drop's
+/// files are written whole outside inbox/ and only then moved into inbox/, so inbox/ never
+/// shows a half-written file. A `.bin.part` written straight into inbox/ woke the installer
+/// before the manifest existed; it found nothing whole and exited, and the drop sat for minutes.
+#[test]
+fn inbox_watch_wakes_on_a_whole_drop_only_5197() {
+    let t = tmp("5197");
+    let root = t.join("acct");
+    let inbox = root.join("inbox");
+    fs::create_dir_all(&inbox).unwrap();
+    let big = t.join("api");
+    fs::write(&big, vec![7u8; 64 << 20]).unwrap();   // 64 MB: a write long enough for the poll to see
+    let r = Release { binary: API.into(), cdhash: "abc".into(), commit: "0123456789abcdef".into(), card: 5197, page: None };
+
+    // NEGATIVE PROOF: the poll does see a half-written file written straight into inbox/ (the old drop)
+    let seen = inbox_names_during(&inbox, || {
+        fs::write(inbox.join(".old.bin.part"), fs::read(&big).unwrap()).unwrap();
+        fs::rename(inbox.join(".old.bin.part"), inbox.join("old.bin")).unwrap();
+    });
+    assert!(seen.iter().any(|n| n.ends_with(".part")), "the check cannot see a .part in inbox/: it would pass on anything ({seen:?})");
+    fs::remove_file(inbox.join("old.bin")).unwrap();
+
+    // the drop: inbox/ shows only whole files, the manifest among them, and nothing is left staged
+    let seen = inbox_names_during(&inbox, || stage_release(root.to_str().unwrap(), "1-abc", big.to_str().unwrap(), &r).unwrap());
+    let parts: Vec<&String> = seen.iter().filter(|n| n.ends_with(".part")).collect();
+    assert!(parts.is_empty(), "a half-written file reached inbox/ and would wake the installer early: {parts:?}");
+    for f in ["1-abc.bin", "1-abc.tsv"] { assert!(inbox.join(f).is_file(), "{f} placed in inbox/"); }
+    assert_eq!(fs::read(inbox.join("1-abc.bin")).unwrap().len(), 64 << 20, "the binary arrives whole");
+    let names: Vec<String> = fs::read_dir(&inbox).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names.len(), 2, "inbox/ holds only the drop's whole files, no staging folder: {names:?}");
+    assert!(seen.iter().all(|n| n.starts_with("1-abc.")), "nothing but the drop's own files ever showed in inbox/: {seen:?}");
     let _ = fs::remove_dir_all(&t);
 }
