@@ -68,6 +68,8 @@ $sudo_cmd /bin/chmod 755 "$reload"
 [ "$testmode" = 1 ] || $sudo_cmd /usr/sbin/chown root:wheel "$reload"
 
 # the narrow sudoers rule: write a TEMP (sudoers.d skips dotted names), validate, then move it live
+# record whether the live reload rule already exists, so a failed RERUN never deletes a working grant (#5193 run 4 code red)
+rule_preexisted=0; if $sudo_cmd /bin/test -f "$new_rule"; then rule_preexisted=1; fi
 tmp_rule="${sudoers_dir}/.${product}-reload.tmp"
 printf '%s ALL=(root) NOPASSWD: %s\n' "$product" "$reload" | $sudo_cmd /usr/bin/tee "$tmp_rule" >/dev/null
 $sudo_cmd /bin/chmod 440 "$tmp_rule"
@@ -83,21 +85,24 @@ $sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '/usr/bin/
   || $sudo_cmd "$plistbuddy" -c "Add :EnvironmentVariables:PRODUCT_RESTART string '/usr/bin/sudo -n ${reload}'" "$inst_plist"
 
 # reload the installer so it re-reads PRODUCT_RESTART (env is read at load), and VERIFY it loaded;
-# bootstrap failure is caught (not swallowed), and on any failure we restore what we read and the old rule
-if [ "$testmode" = 0 ]; then
-  $sudo_cmd "$launchctl" bootout "system/${inst_label}" 2>/dev/null || true
-  sleep 1
-  boot_ok=1; $sudo_cmd "$launchctl" bootstrap system "$inst_plist" || boot_ok=0
-  if [ "$boot_ok" = 0 ] || ! $sudo_cmd "$launchctl" print "system/${inst_label}" >/dev/null 2>&1; then
-    echo "install-product-installer: ${inst_label} did not load after the PRODUCT_RESTART edit; restoring" >&2
-    if [ -n "$orig_restart" ]; then
-      $sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '${orig_restart}'" "$inst_plist"
-    fi
-    $sudo_cmd "$launchctl" bootout "system/${inst_label}" 2>/dev/null || true; sleep 1
-    $sudo_cmd "$launchctl" bootstrap system "$inst_plist" || true
-    $sudo_cmd rm -f "$new_rule"
-    exit 1
+# bootstrap failure is caught (not swallowed), and on any failure we restore what we read and the old rule.
+# #5193 run 4 arch/quality red: this block used to be gated on `[ "$testmode" = 0 ]`, so the restore path
+# and boot_ok never ran under test and had no negative proof (#3734). It now runs through the seams in
+# every mode — in testmode $sudo_cmd is empty and $launchctl/$plistbuddy/$visudo are the test's stubs, so
+# a stub that fails bootstrap drives boot_ok=0 and exercises the restore + rule-removal path.
+$sudo_cmd "$launchctl" bootout "system/${inst_label}" 2>/dev/null || true
+[ "$testmode" = 1 ] || sleep 1
+boot_ok=1; $sudo_cmd "$launchctl" bootstrap system "$inst_plist" || boot_ok=0
+if [ "$boot_ok" = 0 ] || ! $sudo_cmd "$launchctl" print "system/${inst_label}" >/dev/null 2>&1; then
+  echo "install-product-installer: ${inst_label} did not load after the PRODUCT_RESTART edit; restoring" >&2
+  if [ -n "$orig_restart" ]; then
+    $sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '${orig_restart}'" "$inst_plist"
   fi
+  $sudo_cmd "$launchctl" bootout "system/${inst_label}" 2>/dev/null || true; [ "$testmode" = 1 ] || sleep 1
+  $sudo_cmd "$launchctl" bootstrap system "$inst_plist" || true
+  # only remove the reload rule if THIS run created it — a failed RERUN must not delete a live grant (code red)
+  [ "$rule_preexisted" = 1 ] || $sudo_cmd rm -f "$new_rule"
+  exit 1
 fi
 
 # the installer is on the reload now — remove ONLY the exact kickstart line from the old rule (it may hold more)
