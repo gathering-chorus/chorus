@@ -8,8 +8,10 @@
 # #5193 — it ALSO wires the daemon reload: a new release must re-record macOS's inferred launch
 # constraint (bootout+bootstrap), not reuse it (a plain kickstart), or the new binary is refused at
 # launch and rolled back (#5068, #5190; proven live on Library 2026-12-30). It installs a root-owned
-# reload script scoped to com.<product>.api, points the installer's PRODUCT_RESTART at it, and
-# replaces the kickstart sudoers rule with one scoped to the reload. Idempotent, runs every time.
+# reload script scoped to com.<product>.api, points the installer's PRODUCT_RESTART at it (restoring
+# the value it read if the installer then fails to load), and replaces the kickstart sudoers rule
+# with one scoped to the reload — the new rule validated on a temp file before it goes live, the old
+# kickstart line removed by exact match. Idempotent, runs every invocation.
 #   usage: install-product-installer <product>     e.g. install-product-installer wine-diary
 # Seams (tests only): PRODUCT_INSTALLER_SRC/DEST/SUDO, PRODUCT_RELOAD_DEST, PRODUCT_API_PLIST,
 #   PRODUCT_INSTALLER_PLIST, PRODUCT_SUDOERS_DIR, PRODUCT_LAUNCHCTL/PLISTBUDDY/VISUDO. An empty
@@ -49,6 +51,10 @@ old_rule="${sudoers_dir}/${product}"
 launchctl="${PRODUCT_LAUNCHCTL:-/bin/launchctl}"
 plistbuddy="${PRODUCT_PLISTBUDDY:-/usr/libexec/PlistBuddy}"
 visudo="${PRODUCT_VISUDO:-/usr/sbin/visudo}"
+kickstart_cmd="/bin/launchctl kickstart -k system/${label}"
+
+# we edit the installer plist's PRODUCT_RESTART, so it must already exist — never create a stub
+$sudo_cmd /bin/test -f "$inst_plist" || { echo "install-product-installer: no installer plist at $inst_plist" >&2; exit 1; }
 
 # the root-owned reload script: bootout; sleep 1; bootstrap — scoped to THIS daemon only
 printf '%s\n' \
@@ -61,35 +67,47 @@ printf '%s\n' \
 $sudo_cmd /bin/chmod 755 "$reload"
 [ "$testmode" = 1 ] || $sudo_cmd /usr/sbin/chown root:wheel "$reload"
 
-# the narrow sudoers rule for the reload; VALIDATE it before the old kickstart line is touched
-printf '%s ALL=(root) NOPASSWD: %s\n' "$product" "$reload" | $sudo_cmd /usr/bin/tee "$new_rule" >/dev/null
-$sudo_cmd /bin/chmod 440 "$new_rule"
-$sudo_cmd "$visudo" -cf "$new_rule" >/dev/null
+# the narrow sudoers rule: write a TEMP (sudoers.d skips dotted names), validate, then move it live
+tmp_rule="${sudoers_dir}/.${product}-reload.tmp"
+printf '%s ALL=(root) NOPASSWD: %s\n' "$product" "$reload" | $sudo_cmd /usr/bin/tee "$tmp_rule" >/dev/null
+$sudo_cmd /bin/chmod 440 "$tmp_rule"
+if ! $sudo_cmd "$visudo" -cf "$tmp_rule" >/dev/null; then
+  $sudo_cmd rm -f "$tmp_rule"
+  echo "install-product-installer: the reload sudoers rule did not validate; nothing changed" >&2; exit 1
+fi
+$sudo_cmd /bin/mv "$tmp_rule" "$new_rule"
 
-# point the installer's PRODUCT_RESTART at the reload (from the kickstart)
+# point the installer's PRODUCT_RESTART at the reload — capturing the current value so we can restore it
+orig_restart="$($sudo_cmd "$plistbuddy" -c 'Print :EnvironmentVariables:PRODUCT_RESTART' "$inst_plist" 2>/dev/null || true)"
 $sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '/usr/bin/sudo -n ${reload}'" "$inst_plist" 2>/dev/null \
   || $sudo_cmd "$plistbuddy" -c "Add :EnvironmentVariables:PRODUCT_RESTART string '/usr/bin/sudo -n ${reload}'" "$inst_plist"
 
-# reload the installer so it re-reads PRODUCT_RESTART (env is read at load), and verify it loaded
+# reload the installer so it re-reads PRODUCT_RESTART (env is read at load), and VERIFY it loaded;
+# bootstrap failure is caught (not swallowed), and on any failure we restore what we read and the old rule
 if [ "$testmode" = 0 ]; then
   $sudo_cmd "$launchctl" bootout "system/${inst_label}" 2>/dev/null || true
   sleep 1
-  $sudo_cmd "$launchctl" bootstrap system "$inst_plist" 2>/dev/null || true
-  if ! $sudo_cmd "$launchctl" print "system/${inst_label}" >/dev/null 2>&1; then
-    echo "install-product-installer: ${inst_label} did not load after the PRODUCT_RESTART edit; reverting to the kickstart" >&2
-    $sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '/usr/bin/sudo -n ${launchctl} kickstart -k system/${label}'" "$inst_plist"
+  boot_ok=1; $sudo_cmd "$launchctl" bootstrap system "$inst_plist" || boot_ok=0
+  if [ "$boot_ok" = 0 ] || ! $sudo_cmd "$launchctl" print "system/${inst_label}" >/dev/null 2>&1; then
+    echo "install-product-installer: ${inst_label} did not load after the PRODUCT_RESTART edit; restoring" >&2
+    if [ -n "$orig_restart" ]; then
+      $sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '${orig_restart}'" "$inst_plist"
+    fi
     $sudo_cmd "$launchctl" bootout "system/${inst_label}" 2>/dev/null || true; sleep 1
-    $sudo_cmd "$launchctl" bootstrap system "$inst_plist" 2>/dev/null || true
+    $sudo_cmd "$launchctl" bootstrap system "$inst_plist" || true
     $sudo_cmd rm -f "$new_rule"
     exit 1
   fi
 fi
 
-# the installer is on the reload now — remove ONLY the kickstart line from the old rule (it may hold more)
+# the installer is on the reload now — remove ONLY the exact kickstart line from the old rule (it may hold more)
 if $sudo_cmd /bin/test -f "$old_rule" 2>/dev/null; then
-  $sudo_cmd /bin/sh -c "grep -v kickstart '$old_rule' > '$old_rule.new' 2>/dev/null || true
-    if [ -s '$old_rule.new' ]; then chmod 440 '$old_rule.new'; '$visudo' -cf '$old_rule.new' >/dev/null && mv '$old_rule.new' '$old_rule' || rm -f '$old_rule.new'
-    else rm -f '$old_rule.new' '$old_rule'; fi"
+  $sudo_cmd /bin/sh -c "grep -vF '$kickstart_cmd' '$old_rule' > '$old_rule.tmp' || true
+    if [ -s '$old_rule.tmp' ]; then
+      chmod 440 '$old_rule.tmp'
+      if '$visudo' -cf '$old_rule.tmp' >/dev/null; then mv '$old_rule.tmp' '$old_rule'
+      else rm -f '$old_rule.tmp'; echo 'install-product-installer: WARN ${old_rule} still holds the kickstart grant (the rest did not validate without it); remove that line by hand' >&2; fi
+    else rm -f '$old_rule.tmp' '$old_rule'; fi"
 fi
 
 echo "install-product-installer: ${label} reload wired (bootout+bootstrap), PRODUCT_RESTART updated, sudoers scoped to the reload. retry the land: platform/scripts/werk-land-retry <card>"
