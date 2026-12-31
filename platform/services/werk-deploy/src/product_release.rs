@@ -111,8 +111,12 @@ fn has_receipt(root: &str, id: &str) -> bool {
 fn place_drop(inbox: &Path, files: &[(PathBuf, &[u8], u32)]) -> R<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
-    let staging = std::env::temp_dir().join(format!("chorus-drop-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    fs::create_dir_all(&staging).map_err(|e| format!("create {}: {e}", staging.display()))?;
+    // a fresh, private folder: create_dir refuses one that already exists (a folder or a symlink
+    // another account planted), and 0700 keeps the staged binary and manifest out of anyone else's reach
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let staging = std::env::temp_dir().join(format!("chorus-drop-{}-{}-{nanos}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir(&staging).map_err(|e| format!("create {}: {e}", staging.display()))?;
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o700)).map_err(|e| format!("chmod {}: {e}", staging.display()))?;
     let placed = (|| -> R<()> {
         let dev = |p: &Path| fs::metadata(p).map(|m| m.dev()).map_err(|e| format!("stat {}: {e}", p.display()));
         if dev(&staging)? != dev(inbox)? {
@@ -164,20 +168,27 @@ pub fn stage_release_with_page(root: &str, id: &str, src_binary: &str, page_tar:
     if !inbox.is_dir() {
         return Err(format!("{} does not exist: the product's account is not set up (its one root step)", inbox.display()));
     }
-    for e in fs::read_dir(&inbox).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if let Some(old) = name.strip_suffix(".tsv").or_else(|| name.strip_suffix(".bin")).or_else(|| name.strip_suffix(".page.tar"))
-            .or_else(|| name.strip_suffix(".data.trig")) {
-            if has_receipt(root, old) { let _ = fs::remove_file(e.path()); }
-        }
-    }
     let bytes = fs::read(src_binary).map_err(|e| format!("read {src_binary}: {e}"))?;
     let page = match page_tar { Some(tar) => Some(fs::read(tar).map_err(|e| format!("read {tar}: {e}"))?), None => None };
     let tsv = release_tsv(r);
     let mut files: Vec<(PathBuf, &[u8], u32)> = vec![(inbox_file(root, id, "bin"), &bytes, 0o755)];
     if let Some(p) = &page { files.push((inbox_file(root, id, "page.tar"), p, 0o644)); }
     files.push((inbox_file(root, id, "tsv"), tsv.as_bytes(), 0o644));
-    place_drop(&inbox, &files)
+    place_drop(&inbox, &files)?;
+    clear_answered(root, &inbox);
+    Ok(())
+}
+
+/// Answered releases are cleared from inbox/ (Chorus owns those files) — AFTER the new drop is in
+/// place (#5197 review): clearing first changed inbox/ and woke the installer before the drop existed.
+fn clear_answered(root: &str, inbox: &Path) {
+    for e in fs::read_dir(inbox).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Some(old) = name.strip_suffix(".tsv").or_else(|| name.strip_suffix(".bin")).or_else(|| name.strip_suffix(".page.tar"))
+            .or_else(|| name.strip_suffix(".data.trig")) {
+            if has_receipt(root, old) { let _ = fs::remove_file(e.path()); }
+        }
+    }
 }
 
 /// #5078 AC2 — a release that shipped a page is green only when the receipt names the same page

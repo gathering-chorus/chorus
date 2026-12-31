@@ -264,13 +264,18 @@ fn an_installer_without_its_commands_refuses_to_run_4522() {
 fn inbox_names_during(inbox: &Path, f: impl FnOnce()) -> std::collections::BTreeSet<String> {
     let stop = Arc::new(AtomicBool::new(false));
     let (s2, dir) = (stop.clone(), inbox.to_path_buf());
+    let started = Arc::new(AtomicBool::new(false));
+    let st2 = started.clone();
     let h = std::thread::spawn(move || {
         let mut seen = std::collections::BTreeSet::new();
-        while !s2.load(Ordering::SeqCst) {
+        loop {
             for e in fs::read_dir(&dir).into_iter().flatten().flatten() { seen.insert(e.file_name().to_string_lossy().into_owned()); }
+            st2.store(true, Ordering::SeqCst);
+            if s2.load(Ordering::SeqCst) { break; }
         }
         seen
     });
+    while !started.load(Ordering::SeqCst) { std::thread::yield_now(); }   // the poll is running before the write starts
     f();
     stop.store(true, Ordering::SeqCst);
     h.join().unwrap()
@@ -304,6 +309,11 @@ fn inbox_watch_wakes_on_a_whole_drop_only_5197() {
     assert!(parts.is_empty(), "a half-written file reached inbox/ and would wake the installer early: {parts:?}");
     for f in ["1-abc.bin", "1-abc.tsv"] { assert!(inbox.join(f).is_file(), "{f} placed in inbox/"); }
     assert_eq!(fs::read(inbox.join("1-abc.bin")).unwrap().len(), 64 << 20, "the binary arrives whole");
+    // the manifest is moved in LAST (#5197 review mutant: .tsv first): a rename stamps the file's
+    // change time, so the manifest's is never older than the binary's
+    use std::os::unix::fs::MetadataExt;
+    let ct = |f: &str| { let m = fs::metadata(inbox.join(f)).unwrap(); (m.ctime(), m.ctime_nsec()) };
+    assert!(ct("1-abc.tsv") > ct("1-abc.bin"), "the manifest reached inbox/ before the binary: an installer woken then finds no binary");
     let names: Vec<String> = fs::read_dir(&inbox).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names.len(), 2, "inbox/ holds only the drop's whole files, no staging folder: {names:?}");
     assert!(seen.iter().all(|n| n.starts_with("1-abc.")), "nothing but the drop's own files ever showed in inbox/: {seen:?}");
