@@ -280,11 +280,12 @@ teardown() {
   fi
 
   # (#5123 R8, back by #5151) THE PAGE A PERSON OPENS: a real browser on the box opens the public URL,
-  # signs in through the real sign-in page as diary-test, a COPIED Library account (Silas 18:15: aws-probe
-  # is box-made and never exercises the copy), and must see bottles with photos, the banner
-  # cleared, and a name saved and read back. The password is the box's own file, read on the box.
+  # signs in through the real sign-in page as aws-probe, the box-only member (#5150, Jeff 12-31: diary-test's
+  # sign-in is now Jeff's own, kept only as a hash; the copied accounts are proven by the alias check below),
+  # and must see bottles with photos, the banner
+  # cleared, and a name saved and read back. aws-probe's password is the box's own file, read on the box.
   bs_b64=$(base64 < "$ROOT/platform/scripts/aws-wine-diary-browser-signin.mjs" | tr -d '\n')
-  if ssm_run "browser sign-in (on the box)" "printf '%s' '$bs_b64' | base64 -d > /opt/wine-diary/browser/signin.mjs && cd /opt/wine-diary/browser && WD_MEMBER=diary-test WD_MEMBER_EMAIL=\$(sudo cat /opt/wine-diary/css/diary-test.email) WD_MEMBER_PW=\$(sudo cat /opt/wine-diary/css/diary-test.pw) PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright node signin.mjs $AWS" > "$BATS_TEST_TMPDIR/browser" 2>&1; then
+  if ssm_run "browser sign-in (on the box)" "printf '%s' '$bs_b64' | base64 -d > /opt/wine-diary/browser/signin.mjs && cd /opt/wine-diary/browser && WD_MEMBER=aws-probe WD_MEMBER_EMAIL=aws-probe@wine-diary.test WD_MEMBER_PW=\$(sudo cat /opt/wine-diary/css/aws-probe.pw) PLAYWRIGHT_BROWSERS_PATH=/opt/wine-diary/browser/ms-playwright node signin.mjs $AWS" > "$BATS_TEST_TMPDIR/browser" 2>&1; then
     echo "ok  a real browser signs in on AWS: bottles, photos, banner cleared, name saved and read back: $(tail -1 "$BATS_TEST_TMPDIR/browser" | cut -c1-200)"
   else
     echo "FAIL browser sign-in on AWS:"; grep -vE '^[║╔╚ ]*$' "$BATS_TEST_TMPDIR/browser" | tail -40; fail=1

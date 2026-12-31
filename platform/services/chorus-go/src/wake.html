@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wake the Wine Diary</title>
+<style>
+:root { --bg:#f6f5f1; --fg:#1d1c1a; --muted:#6b6862; --ok:#1f7a4d; --bad:#9a3b2f; color-scheme: light; }
+@media (prefers-color-scheme: dark) { :root { --bg:#151513; --fg:#ecebe6; --muted:#a19d95; --ok:#2f9e66; --bad:#c25543; color-scheme: dark; } }
+body { margin:0; background:var(--bg); color:var(--fg); font:17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; padding:48px 16px; }
+main { max-width:28rem; margin:0 auto; text-align:center; }
+button { width:100%; font:inherit; font-weight:700; padding:16px 0; border:0; border-radius:12px; color:#fff; background:var(--ok); margin-top:24px; }
+button:disabled { opacity:.45; }
+#msg { color:var(--muted); margin-top:16px; } .bad { color:var(--bad) !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="head">Wake the Wine Diary</h1>
+  <p>It is asleep. Waking it takes about 2 minutes, then your diary opens.</p>
+  <button id="wake">Wake it up</button>
+  <div id="msg">It asks your phone (Face ID) first.</div>
+</main>
+<script>
+// #5150 — the wake link's one page. Opening it starts nothing: only the tap, signed by Jeff's passkey
+// over the op "up" (the same one-use challenge as the operations page), starts the box. Then it
+// follows that start and opens the diary when the start has finished.
+const $ = (id) => document.getElementById(id);
+const BASE = "https://chorusconsulting.ai/wine-diary-aws/";
+const asked = new URLSearchParams(location.search).get("back") || "";
+const back = asked.startsWith(BASE) ? asked : BASE;   // never send anyone off the diary
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+const post = async (path, body) => (await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+const say = (t, bad) => { $("msg").textContent = t; $("msg").className = bad ? "bad" : ""; };
+// #5150 (review): the follow ends — opened, failed, or given up after LOOKS tries (about 6 minutes),
+// and a look that cannot reach the go server says so instead of waiting in silence.
+const LOOKS = 36;
+async function follow(n = 1) {
+  try {
+    const v = await (await fetch("/go/api/ops/wine-diary")).json();
+    const op = v.last_op || {};
+    if (op.op === "up" && op.state === "ok") { say("Awake. Opening your diary…"); location.href = back; return; }
+    if (op.op === "up" && (op.state === "failed" || op.state === "stuck")) { say(`The wake failed: ${op.detail || op.state}`, true); $("wake").disabled = false; return; }
+    say("This page opens your diary when it is ready.");
+  } catch (e) { say("Could not check on the wake just now; trying again…", true); }
+  if (n >= LOOKS) { say("The diary did not wake in time. Try Wake it up again.", true); $("wake").disabled = false; return; }
+  setTimeout(() => follow(n + 1), 10000);
+}
+$("wake").onclick = async () => {
+  $("wake").disabled = true; say("Waiting for Face ID…");
+  try {
+    const ch = await post("/go/api/box/challenge", { op: "up" });
+    if (ch.ok === false) { say(ch.text, true); $("wake").disabled = false; return; }
+    const cred = await navigator.credentials.get({ publicKey: { challenge: unb64(ch.challenge), rpId: ch.rpId,
+      allowCredentials: [{ type: "public-key", id: unb64(ch.credId) }], userVerification: "required", timeout: 60000 } });
+    const res = await post("/go/api/box/decide", { op: "up", nonce: ch.nonce, authData: b64(cred.response.authenticatorData),
+      clientDataJSON: b64(cred.response.clientDataJSON), signature: b64(cred.response.signature) });
+    if (res.ok === false) { say(res.text, true); $("wake").disabled = false; return; }
+    $("head").textContent = "Waking up, about 2 minutes"; say("This page opens your diary when it is ready.");
+    setTimeout(follow, 10000);
+  } catch (e) { say(`Not sent: ${e.message || e}`, true); $("wake").disabled = false; }
+};
+</script>
+</body>
+</html>
