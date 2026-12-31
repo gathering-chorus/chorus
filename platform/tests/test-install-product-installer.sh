@@ -93,6 +93,9 @@ check "  the kickstart is gone from PRODUCT_RESTART" \
   "$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:PRODUCT_RESTART' "$inst_plist" 2>/dev/null | grep -c kickstart)" 0
 check "  a sudoers rule scoped to the reload is written" "$(grep -c "NOPASSWD: $T/reload" "$T/sudoers/wine-diary-reload")" 1
 check "  no unvalidated temp sudoers rule is left behind" "$( ls "$T/sudoers"/.*.tmp 2>/dev/null | wc -l | tr -d ' ' )" 0
+# #5193 run 7 — the reload runs as root via passwordless sudo, so it must not let the product account hijack PATH
+check "  the reload script pins PATH (no root PATH hijack)" "$(grep -c '^PATH=/usr/bin:/bin:/usr/sbin:/sbin' "$T/reload")" 1
+check "  the reload script calls sleep by absolute path" "$(grep -c '/bin/sleep ' "$T/reload")" 1
 
 # #5193 run 4 — the reload+verify block runs under test now (seam-driven), no longer testmode-skipped
 LC_LOG="$T/lcrun.log"; : > "$LC_LOG"; PLIST_OVERRIDE="$T/run.plist"; mk_plist "$T/run.plist"

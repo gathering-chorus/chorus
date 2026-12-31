@@ -58,12 +58,15 @@ kickstart_cmd="/bin/launchctl kickstart -k system/${label}"
 $sudo_cmd /bin/test -f "$inst_plist" || { echo "install-product-installer: no installer plist at $inst_plist" >&2; exit 1; }
 
 # the root-owned reload script: bootout; sleep 1; bootstrap — scoped to THIS daemon only
+# the script runs as root via passwordless sudo, so it PINS PATH and calls sleep by absolute path —
+# a relative name would let the product account shadow it with its own binary and run that as root (gate-code security)
 printf '%s\n' \
   "#!/bin/sh" \
+  "PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH" \
   "# chorus #5193 — reload ${label} so macOS re-records its launch constraint for the new binary" \
   "# (a plain restart reuses the old one and refuses a new release). Scoped to this daemon only." \
   "${launchctl} bootout system/${label} 2>/dev/null || true" \
-  "sleep 1" \
+  "/bin/sleep 1" \
   "exec ${launchctl} bootstrap system ${api_plist}" | $sudo_cmd /usr/bin/tee "$reload" >/dev/null
 $sudo_cmd /bin/chmod 755 "$reload"
 [ "$testmode" = 1 ] || $sudo_cmd /usr/sbin/chown root:wheel "$reload"
@@ -96,11 +99,14 @@ $sudo_cmd "$launchctl" bootout "system/${inst_label}" 2>/dev/null || true
 boot_ok=1; $sudo_cmd "$launchctl" bootstrap system "$inst_plist" || boot_ok=0
 if [ "$boot_ok" = 0 ] || ! $sudo_cmd "$launchctl" print "system/${inst_label}" >/dev/null 2>&1; then
   echo "install-product-installer: ${inst_label} did not load after the PRODUCT_RESTART edit; restoring" >&2
+  # set -e must not abort the rollback, but a restore FAILURE must be visible — not swallowed by a bare || true (gate-quality)
   if [ -n "$orig_restart" ]; then
-    $sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '${orig_restart}'" "$inst_plist" || true   # :99 — set -e must not abort the rollback
+    $sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '${orig_restart}'" "$inst_plist" \
+      || echo "install-product-installer: WARN could not restore PRODUCT_RESTART to '${orig_restart}' in ${inst_plist}; the daemon may be left on the failed reload — inspect the plist by hand" >&2
   else
-    # :98 — this run ADDED PRODUCT_RESTART (there was none); remove what we added, never leave it behind
-    $sudo_cmd "$plistbuddy" -c "Delete :EnvironmentVariables:PRODUCT_RESTART" "$inst_plist" 2>/dev/null || true
+    # this run ADDED PRODUCT_RESTART (there was none); remove what we added, never leave it behind
+    $sudo_cmd "$plistbuddy" -c "Delete :EnvironmentVariables:PRODUCT_RESTART" "$inst_plist" 2>/dev/null \
+      || echo "install-product-installer: WARN could not delete the PRODUCT_RESTART this run added in ${inst_plist}; inspect the plist by hand" >&2
   fi
   $sudo_cmd "$launchctl" bootout "system/${inst_label}" 2>/dev/null || true; [ "$testmode" = 1 ] || sleep 1
   $sudo_cmd "$launchctl" bootstrap system "$inst_plist" || true
