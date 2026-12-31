@@ -4,25 +4,92 @@
 # account's bin/, owned by the account. Chorus cannot write there (the account is its own), so
 # deploy-prod names this command when the account's installer is older than what shipped.
 # Idempotent: an installer already at the landed cdhash is left alone.
+#
+# #5193 — it ALSO wires the daemon reload: a new release must re-record macOS's inferred launch
+# constraint (bootout+bootstrap), not reuse it (a plain kickstart), or the new binary is refused at
+# launch and rolled back (#5068, #5190; proven live on Library 2026-12-30). It installs a root-owned
+# reload script scoped to com.<product>.api, points the installer's PRODUCT_RESTART at it, and
+# replaces the kickstart sudoers rule with one scoped to the reload. Idempotent, runs every time.
 #   usage: install-product-installer <product>     e.g. install-product-installer wine-diary
-# PRODUCT_INSTALLER_SRC / PRODUCT_INSTALLER_DEST / PRODUCT_INSTALLER_SUDO are the tests' seams only.
+# Seams (tests only): PRODUCT_INSTALLER_SRC/DEST/SUDO, PRODUCT_RELOAD_DEST, PRODUCT_API_PLIST,
+#   PRODUCT_INSTALLER_PLIST, PRODUCT_SUDOERS_DIR, PRODUCT_LAUNCHCTL/PLISTBUDDY/VISUDO. An empty
+#   PRODUCT_INSTALLER_SUDO is test mode: owns as the current user and skips the live installer reload.
 set -euo pipefail
 product="${1:?usage: install-product-installer <product>}"
 case "$product" in *[!a-z0-9-]*|"") echo "install-product-installer: '$product' is not a product name" >&2; exit 2 ;; esac
 src="${PRODUCT_INSTALLER_SRC:-$HOME/.chorus/bin/product-installer-bin}"
 dest="${PRODUCT_INSTALLER_DEST:-/Users/$product/bin/product-installer}"
 sudo_cmd="${PRODUCT_INSTALLER_SUDO-sudo}"
+testmode=0; [ -z "$sudo_cmd" ] && testmode=1
 [ -x "$src" ] || { echo "install-product-installer: no landed installer at $src" >&2; exit 1; }
 
+# --- the installer binary (copy the landed one in if the account's is older) ---
 cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
 want=$(cdhash "$src")
 have=$($sudo_cmd /bin/sh -c "codesign -dvvv '$dest' 2>&1 | sed -n 's/^CDHash=//p'" 2>/dev/null || true)
 if [ -n "$want" ] && [ "$want" = "$have" ]; then
-  echo "install-product-installer: $dest is already the landed installer ($want); nothing to do"
-  exit 0
+  echo "install-product-installer: $dest is already the landed installer ($want); nothing to do on the binary"
+else
+  owner="$product"; [ "$testmode" = 1 ] && owner="$(id -un)"
+  $sudo_cmd /usr/bin/install -o "$owner" -m 0755 "$src" "$dest"
+  now=$($sudo_cmd /bin/sh -c "codesign -dvvv '$dest' 2>&1 | sed -n 's/^CDHash=//p'")
+  [ "$now" = "$want" ] || { echo "install-product-installer: $dest is $now after the copy, not $want" >&2; exit 1; }
+  echo "install-product-installer: $dest is now $want (was ${have:-none})"
 fi
-owner="$product"; [ -n "${PRODUCT_INSTALLER_DEST:-}" ] && owner="$(id -un)"
-$sudo_cmd /usr/bin/install -o "$owner" -m 0755 "$src" "$dest"
-now=$($sudo_cmd /bin/sh -c "codesign -dvvv '$dest' 2>&1 | sed -n 's/^CDHash=//p'")
-[ "$now" = "$want" ] || { echo "install-product-installer: $dest is $now after the copy, not $want" >&2; exit 1; }
-echo "install-product-installer: $dest is now $want (was ${have:-none}); retry the land: platform/scripts/werk-land-retry <card>"
+
+# --- #5193 — the daemon reload (idempotent; runs every invocation) ---
+label="com.${product}.api"
+api_plist="${PRODUCT_API_PLIST:-/Library/LaunchDaemons/${label}.plist}"
+inst_label="com.${product}.installer"
+inst_plist="${PRODUCT_INSTALLER_PLIST:-/Library/LaunchDaemons/${inst_label}.plist}"
+reload="${PRODUCT_RELOAD_DEST:-/usr/local/bin/${product}-reload}"
+sudoers_dir="${PRODUCT_SUDOERS_DIR:-/etc/sudoers.d}"
+new_rule="${sudoers_dir}/${product}-reload"
+old_rule="${sudoers_dir}/${product}"
+launchctl="${PRODUCT_LAUNCHCTL:-/bin/launchctl}"
+plistbuddy="${PRODUCT_PLISTBUDDY:-/usr/libexec/PlistBuddy}"
+visudo="${PRODUCT_VISUDO:-/usr/sbin/visudo}"
+
+# the root-owned reload script: bootout; sleep 1; bootstrap — scoped to THIS daemon only
+printf '%s\n' \
+  "#!/bin/sh" \
+  "# chorus #5193 — reload ${label} so macOS re-records its launch constraint for the new binary" \
+  "# (a plain restart reuses the old one and refuses a new release). Scoped to this daemon only." \
+  "${launchctl} bootout system/${label} 2>/dev/null || true" \
+  "sleep 1" \
+  "exec ${launchctl} bootstrap system ${api_plist}" | $sudo_cmd /usr/bin/tee "$reload" >/dev/null
+$sudo_cmd /bin/chmod 755 "$reload"
+[ "$testmode" = 1 ] || $sudo_cmd /usr/sbin/chown root:wheel "$reload"
+
+# the narrow sudoers rule for the reload; VALIDATE it before the old kickstart line is touched
+printf '%s ALL=(root) NOPASSWD: %s\n' "$product" "$reload" | $sudo_cmd /usr/bin/tee "$new_rule" >/dev/null
+$sudo_cmd /bin/chmod 440 "$new_rule"
+$sudo_cmd "$visudo" -cf "$new_rule" >/dev/null
+
+# point the installer's PRODUCT_RESTART at the reload (from the kickstart)
+$sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '/usr/bin/sudo -n ${reload}'" "$inst_plist" 2>/dev/null \
+  || $sudo_cmd "$plistbuddy" -c "Add :EnvironmentVariables:PRODUCT_RESTART string '/usr/bin/sudo -n ${reload}'" "$inst_plist"
+
+# reload the installer so it re-reads PRODUCT_RESTART (env is read at load), and verify it loaded
+if [ "$testmode" = 0 ]; then
+  $sudo_cmd "$launchctl" bootout "system/${inst_label}" 2>/dev/null || true
+  sleep 1
+  $sudo_cmd "$launchctl" bootstrap system "$inst_plist" 2>/dev/null || true
+  if ! $sudo_cmd "$launchctl" print "system/${inst_label}" >/dev/null 2>&1; then
+    echo "install-product-installer: ${inst_label} did not load after the PRODUCT_RESTART edit; reverting to the kickstart" >&2
+    $sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '/usr/bin/sudo -n ${launchctl} kickstart -k system/${label}'" "$inst_plist"
+    $sudo_cmd "$launchctl" bootout "system/${inst_label}" 2>/dev/null || true; sleep 1
+    $sudo_cmd "$launchctl" bootstrap system "$inst_plist" 2>/dev/null || true
+    $sudo_cmd rm -f "$new_rule"
+    exit 1
+  fi
+fi
+
+# the installer is on the reload now — remove ONLY the kickstart line from the old rule (it may hold more)
+if $sudo_cmd /bin/test -f "$old_rule" 2>/dev/null; then
+  $sudo_cmd /bin/sh -c "grep -v kickstart '$old_rule' > '$old_rule.new' 2>/dev/null || true
+    if [ -s '$old_rule.new' ]; then chmod 440 '$old_rule.new'; '$visudo' -cf '$old_rule.new' >/dev/null && mv '$old_rule.new' '$old_rule' || rm -f '$old_rule.new'
+    else rm -f '$old_rule.new' '$old_rule'; fi"
+fi
+
+echo "install-product-installer: ${label} reload wired (bootout+bootstrap), PRODUCT_RESTART updated, sudoers scoped to the reload. retry the land: platform/scripts/werk-land-retry <card>"
