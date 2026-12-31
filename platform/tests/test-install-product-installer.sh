@@ -42,7 +42,14 @@ echo "$@" >> "$LC_LOG"
 [ "$1" = bootstrap ] && exit 1
 exit 0
 LC
-chmod 755 "$T/lc" "$T/lc-failboot"
+# :89 — bootstrap SUCCEEDS but the service never starts: print fails. Drives the `! launchctl print` branch alone.
+cat > "$T/lc-failprint" <<'LC'
+#!/bin/sh
+echo "$@" >> "$LC_LOG"
+[ "$1" = print ] && exit 1
+exit 0
+LC
+chmod 755 "$T/lc" "$T/lc-failboot" "$T/lc-failprint"
 
 # a fixture installer plist whose PRODUCT_RESTART is the OLD kickstart — the reload must replace it
 inst_plist="$T/inst.plist"
@@ -119,5 +126,31 @@ printf 'wine-diary ALL=(root) NOPASSWD: %s\n' "$T/reload" > "$T/sudoers/wine-dia
 out=$(LC_OVERRIDE="$T/lc-failboot" PLIST_OVERRIDE="$T/np2.plist" LC_LOG="$T/np2.log" run wine-diary 2>&1; echo "rc=$?")
 check "NEGATIVE PROOF (code :98): a failed RERUN does not delete the pre-existing live reload rule" \
   "$( [ -f "$T/sudoers/wine-diary-reload" ] && echo present || echo absent )" present
+
+# #5193 run 5 NEGATIVE PROOF (:89): bootstrap OK but print fails still refuses — proves the print branch on its own
+mk_plist "$T/np3.plist"; rm -f "$T/sudoers/wine-diary-reload"
+out=$(LC_OVERRIDE="$T/lc-failprint" PLIST_OVERRIDE="$T/np3.plist" LC_LOG="$T/np3.log" run wine-diary 2>&1; echo "rc=$?")
+check "NEGATIVE PROOF (:89): bootstrap OK but print-fails still refuses (print branch alone)" \
+  "$(echo "$out" | grep -c 'did not load after the PRODUCT_RESTART edit')/$(echo "$out" | tail -1)" "1/rc=1"
+
+# #5193 run 5 NEGATIVE PROOF (:98): a failed run that ADDED PRODUCT_RESTART (none before) removes it on rollback
+cat > "$T/np4.plist" <<'P'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>EnvironmentVariables</key><dict></dict></dict></plist>
+P
+rm -f "$T/sudoers/wine-diary-reload"
+LC_OVERRIDE="$T/lc-failboot" PLIST_OVERRIDE="$T/np4.plist" LC_LOG="$T/np4.log" run wine-diary >/dev/null 2>&1
+check "NEGATIVE PROOF (:98): a failed run that ADDED PRODUCT_RESTART removes it on rollback" \
+  "$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:PRODUCT_RESTART' "$T/np4.plist" 2>&1 | grep -c 'Does Not Exist')" 1
+
+# #5193 run 5 NEGATIVE PROOF (:93): testmode with NO launchctl seam must use a noop, never real /bin/launchctl
+mk_plist "$T/np5.plist"
+out=$(PRODUCT_INSTALLER_SRC="$T/landed" PRODUCT_INSTALLER_DEST="$T/bin/product-installer" PRODUCT_INSTALLER_SUDO="" \
+  PRODUCT_RELOAD_DEST="$T/reload" PRODUCT_API_PLIST="$T/api.plist" PRODUCT_INSTALLER_PLIST="$T/np5.plist" \
+  PRODUCT_SUDOERS_DIR="$T/sudoers" PRODUCT_VISUDO="/usr/bin/true" PRODUCT_PLISTBUDDY="/usr/libexec/PlistBuddy" \
+  bash "$S" wine-diary 2>&1; echo "rc=$?")
+check "NEGATIVE PROOF (:93): testmode without a launchctl seam uses a noop (completes clean), not real launchctl" \
+  "$(echo "$out" | grep -c 'reload wired')/$(echo "$out" | tail -1)" "1/rc=0"
 
 exit "$fail"

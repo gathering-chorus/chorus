@@ -48,7 +48,8 @@ reload="${PRODUCT_RELOAD_DEST:-/usr/local/bin/${product}-reload}"
 sudoers_dir="${PRODUCT_SUDOERS_DIR:-/etc/sudoers.d}"
 new_rule="${sudoers_dir}/${product}-reload"
 old_rule="${sudoers_dir}/${product}"
-launchctl="${PRODUCT_LAUNCHCTL:-/bin/launchctl}"
+# :93 — testmode must NEVER default to the real launchctl; a noop unless a stub seam is given
+if [ "$testmode" = 1 ]; then launchctl="${PRODUCT_LAUNCHCTL:-/usr/bin/true}"; else launchctl="${PRODUCT_LAUNCHCTL:-/bin/launchctl}"; fi
 plistbuddy="${PRODUCT_PLISTBUDDY:-/usr/libexec/PlistBuddy}"
 visudo="${PRODUCT_VISUDO:-/usr/sbin/visudo}"
 kickstart_cmd="/bin/launchctl kickstart -k system/${label}"
@@ -96,7 +97,10 @@ boot_ok=1; $sudo_cmd "$launchctl" bootstrap system "$inst_plist" || boot_ok=0
 if [ "$boot_ok" = 0 ] || ! $sudo_cmd "$launchctl" print "system/${inst_label}" >/dev/null 2>&1; then
   echo "install-product-installer: ${inst_label} did not load after the PRODUCT_RESTART edit; restoring" >&2
   if [ -n "$orig_restart" ]; then
-    $sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '${orig_restart}'" "$inst_plist"
+    $sudo_cmd "$plistbuddy" -c "Set :EnvironmentVariables:PRODUCT_RESTART '${orig_restart}'" "$inst_plist" || true   # :99 — set -e must not abort the rollback
+  else
+    # :98 — this run ADDED PRODUCT_RESTART (there was none); remove what we added, never leave it behind
+    $sudo_cmd "$plistbuddy" -c "Delete :EnvironmentVariables:PRODUCT_RESTART" "$inst_plist" 2>/dev/null || true
   fi
   $sudo_cmd "$launchctl" bootout "system/${inst_label}" 2>/dev/null || true; [ "$testmode" = 1 ] || sleep 1
   $sudo_cmd "$launchctl" bootstrap system "$inst_plist" || true
