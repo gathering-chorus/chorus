@@ -412,3 +412,37 @@ PY
   run grep -Eq '"\*"|ssm:\*' "$tmp"
   [ "$status" -eq 0 ] || { echo "the wildcard check cannot catch a widened SES grant"; return 1; }
 }
+
+# #5200 run 2: macOS bash 3.2 mis-reads a here-document inside $( ... ) by the quotes in its comments, so a
+# box step can reach the box spliced or cut (run 2: "bash: line 60: syntax error near unexpected token `('").
+# Every box step must render under the bash the pipeline runs and parse clean there.
+render_box_steps() { # $1 = a share.sh; prints one line per step: OK or BAD <line>
+  python3 -I - "$1" <<'PY'
+import re, subprocess, sys
+s = open(sys.argv[1]).read()
+hdr = "iid=i WD_PUBLIC_ISSUER=https://x/ WD_HOME_ISSUER=https://y/ WD_BUCKET=b WD_ACCOUNTS_KEY=k AWS_REGION=us-east-1 SES_PARAM=/p TOKEN_PARAM=/t accb64=QQ== mailb64=QQ== WD_CSS_CONFIG= sha=s countb64=QQ==\n"
+for m in re.finditer(r'"\$\(cat <<EOF\n', s):
+    b = m.end(); e = s.index('\nEOF\n)"', b); line = s[:m.start()].count('\n') + 1
+    r = subprocess.run(["/bin/bash", "-c", hdr + 'script="$(cat <<EOF\n' + s[b:e] + '\nEOF\n)"\nprintf "%s" "$script"'], capture_output=True, text=True)
+    n = subprocess.run(["/bin/bash", "-n"], input=r.stdout, capture_output=True, text=True)
+    print("OK" if (r.returncode == 0 and n.returncode == 0 and r.stdout.strip()) else f"BAD {line}")
+PY
+}
+
+@test "every box step in share.sh renders and parses under the pipeline's bash" {
+  out=$(render_box_steps "$SHARE")
+  [ -n "$out" ] || { echo "no box steps found in share.sh"; return 1; }
+  echo "$out" | grep -q '^BAD' && { echo "box steps that reach the box broken: $(echo "$out" | grep '^BAD' | tr '\n' ' ')"; return 1; }
+  true
+}
+
+@test "NEGATIVE PROOF: a box step with an odd apostrophe in a comment is caught" {
+  tmp="$BATS_TEST_TMPDIR/share.sh"
+  python3 -I - "$SHARE" "$tmp" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); k = s.index('"$(cat <<EOF\n') + len('"$(cat <<EOF\n')
+open(sys.argv[2], "w").write(s[:k] + "# the box's own note\n" + s[k:])
+PY
+  out=$(render_box_steps "$tmp")
+  echo "$out" | grep -q '^BAD' || { echo "an apostrophe that breaks bash 3.2 was not caught: $out"; return 1; }
+}

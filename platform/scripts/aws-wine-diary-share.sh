@@ -280,7 +280,7 @@ if grep -q -- '-b ${WD_PUBLIC_ISSUER}' "\$U"; then
 else
   rm -rf /opt/wine-diary/css/data; mkdir -p /opt/wine-diary/css/data
 fi
-# #5200: the Wine Diary's sign-in pages and reset email (shared-security, shipped in the source upload)
+# #5200: the Wine Diary sign-in pages and reset email (shared-security, shipped in the source upload)
 # land on the box BEFORE the sign-in server's unit is written, so its mail config can name the template.
 t=\$(mktemp -d)
 aws s3 cp s3://${WD_BUCKET}/src/wine-diary-src.tgz "\$t/src.tgz" --region ${AWS_REGION} --only-show-errors
@@ -292,8 +292,8 @@ rm -rf /opt/wine-diary/gate; mkdir -p /opt/wine-diary/gate; cp -R "\$t/s/_vendor
 echo ${mailb64} | base64 -d > /opt/wine-diary/css-mail.sh
 ses=\$(umask 077; mktemp /root/wd-ses.XXXXXX); trap 'rm -f "\$ses"' EXIT   # the decrypted SES sign-in never outlives this step
 aws ssm get-parameter --region ${AWS_REGION} --name ${SES_PARAM} --with-decryption --query Parameter.Value --output text > "\$ses" 2>/dev/null || : > "\$ses"
-# CSS's own file.json, found from the installed server itself (bin/server.js -> ../config/file.json).
-# sudo's secure_path omits /usr/local/bin on AL2023, where npm -g put the server (Abby 14:58)
+# the sign-in server file.json, found from the installed server itself (bin/server.js -> ../config/file.json).
+# the sudo secure_path omits /usr/local/bin on AL2023, where npm -g put the server (Abby 14:58)
 PATH="\$PATH:/usr/local/bin"
 cssbin=\$(readlink -f "\$(command -v community-solid-server)") || { echo "the box has no community-solid-server on PATH" >&2; exit 1; }
 cssbase="\$(dirname "\$(dirname "\$cssbin")")/config/file.json"
