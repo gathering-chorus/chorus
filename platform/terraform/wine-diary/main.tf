@@ -230,3 +230,51 @@ resource "aws_iam_role_policy" "bot_diary_test_hash_put" {
     ]
   })
 }
+
+# ---------------------------------------------------------------------------
+# #5200 — the box's sign-in server sends the Wine Diary's reset email through Amazon SES. The SES SMTP
+# sign-in is one SecureString in SSM: Jeff's Library script (as the bot role) PUTS it; the box role GETS +
+# decrypts it at start (aws-wine-diary-share.sh). Scoped to this ONE parameter ARN + the SSM KMS key,
+# exactly as the diary-test hash above. Jeff applies it.
+# ---------------------------------------------------------------------------
+resource "aws_iam_role_policy" "instance_ses_sender_read" {
+  name = "wine-diary-test-ses-sender-read"
+  role = aws_iam_role.instance.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:${var.region}:${var.account_id}:parameter${var.ses_sender_param}"
+      },
+      {
+        Effect    = "Allow"
+        Action    = "kms:Decrypt"
+        Resource  = data.aws_kms_alias.ssm.target_key_arn
+        Condition = { StringEquals = { "kms:ViaService" = "ssm.${var.region}.amazonaws.com" } }
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "bot_ses_sender_put" {
+  name = "wine-diary-test-ses-sender-put"
+  role = var.bot_role_name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "ssm:PutParameter"
+        Resource = "arn:aws:ssm:${var.region}:${var.account_id}:parameter${var.ses_sender_param}"
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["kms:Encrypt", "kms:GenerateDataKey"]
+        Resource  = data.aws_kms_alias.ssm.target_key_arn
+        Condition = { StringEquals = { "kms:ViaService" = "ssm.${var.region}.amazonaws.com" } }
+      }
+    ]
+  })
+}

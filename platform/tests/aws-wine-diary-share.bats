@@ -6,7 +6,9 @@
 # drives the SSM-sourced credentials + the terraform-gated worker apply. The concern is named, not muted.
 # @domain: tests
 # Covers: platform/scripts/aws-wine-diary-share.sh
+# Covers: platform/scripts/aws-wine-diary-css-mail.sh
 # Covers: platform/terraform/wine-diary/main.tf
+# Covers: platform/terraform/wine-diary/variables.tf
 # Covers: platform/terraform/wine-diary-cf/cloudflare.tf
 # Covers: platform/terraform/wine-diary-cf/worker.js
 # Covers: platform/terraform/wine-diary-cf/versions.tf
@@ -54,7 +56,7 @@ teardown() {
   [ "$status" -ne 0 ] || { echo "the check passed on a hardcoded-token config — it cannot fail"; return 1; }
 }
 
-@test "AC1 as-code: cloudflare.tf declares the 3 account 404 blocks ABOVE the issuer + diary routes" {
+@test "AC1 as-code: cloudflare.tf declares the 2 account 404 blocks ABOVE the issuer + diary routes" {
   CF="$ROOT/platform/terraform/wine-diary-cf/cloudflare.tf"
   [ -f "$CF" ] || { echo "cloudflare.tf missing"; return 1; }
   grep -q 'http_status:404' "$CF" || { echo "no http_status:404 block declared"; return 1; }
@@ -66,7 +68,7 @@ teardown() {
   grep -q 'resource "cloudflare_workers_route"' "$CF" || { echo "no cloudflare_workers_route binding the path"; return 1; }
   grep -qF 'chorusconsulting.ai/wine-diary-aws/*' "$CF" || { echo "worker route does not claim the public path chorusconsulting.ai/wine-diary-aws/*"; return 1; }
   grep -q 'wine-diary-aws.chorusconsulting.ai' "$CF" || { echo "the hidden box host is not declared (ingress/CNAME)"; return 1; }
-  blk=$(grep -nE 'forgot\|reset' "$CF" | head -1 | cut -d: -f1)
+  blk=$(grep -n 'password/register/' "$CF" | head -1 | cut -d: -f1)
   iss=$(grep -n 'localhost:13611' "$CF" | head -1 | cut -d: -f1)
   [ -n "$blk" ] && [ -n "$iss" ] && [ "$blk" -lt "$iss" ] \
     || { echo "the account blocks are not ordered above the issuer route (blk=$blk iss=$iss)"; return 1; }
@@ -236,10 +238,14 @@ teardown() {
     || { echo "FAIL start-to-ready ${elapsed}s >= 360s — start over 6 minutes"; fail=1; }
 
   # mirror Library: account/register/reset must 404 even box-up (the 3 http_status:404 ingress rows)
-  for p in "id/.account/account/" "id/.account/login/password/register/" "id/.account/login/password/forgot/"; do
+  for p in "id/.account/account/" "id/.account/login/password/register/"; do
     bc=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "${AWS}$p")
     [ "$bc" = "404" ] && echo "ok  404 blocked /$p" || { echo "FAIL account path /$p not blocked (got $bc, want 404)"; fail=1; }
   done
+  # #5200: a member can reset a forgotten password on the box: the forgot page is the Wine Diary's (the gate's)
+  fp=$(curl -s -m 15 -H 'Accept: text/html' "${AWS}id/.account/login/password/forgot/")
+  printf '%s' "$fp" | grep -q 'id="brand">Wine Diary<' && echo "ok  the forgot page is the Wine Diary's" \
+    || { echo "FAIL the box's forgot page is not the Wine Diary's: $(printf '%s' "$fp" | grep -o '<title>[^<]*' | head -1)"; fail=1; }
 
   # SIGN-IN + RESTORED BOTTLES — a HARD check (#5123 converge, 12-16: this one live proof absorbs what
   # the retired #5115 prove-live.bats proved). aws-probe mints a token against the box's RE-BASED CSS
@@ -343,4 +349,123 @@ teardown() {
 
   [ "$fail" = 0 ] || { echo "SHARE-LIVE: one or more checks failed (all reported above)"; return 1; }
   echo "SHARE-LIVE OK"
+}
+
+# ---- #5200: the box's sign-in server sends the Wine Diary's reset email through SES ----
+css_mail_fixture() {
+  M="$ROOT/platform/scripts/aws-wine-diary-css-mail.sh"; D="$BATS_TEST_TMPDIR/css"; mkdir -p "$D/data"
+  printf '{"import":["css:config/identity/email/default.json","css:config/app/main/default.json"],"@graph":[]}' > "$D/file.json"
+  : > "$D/reset-email.html.ejs"
+}
+
+@test "the cloudflare tunnel no longer 404s the forgot and reset pages (members can reset on the box)" {
+  CF="$ROOT/platform/terraform/wine-diary-cf/cloudflare.tf"
+  run grep -nE '(forgot|reset)' "$CF"
+  [ "$status" -ne 0 ] || { echo "cloudflare.tf still routes forgot/reset: $output"; return 1; }
+  grep -q 'password/register/' "$CF" || { echo "the register 404 is gone too (only forgot/reset should open)"; return 1; }
+}
+
+@test "the box boots file.json when no SES sender is stored" {
+  css_mail_fixture
+  echo stale > "$D/data.mail-sender.json"
+  run bash "$M" "$D/file.json" "$D/reset-email.html.ejs" "$D" ""
+  [ "$status" -eq 0 ] || { echo "the helper failed with no SES sign-in: $output"; return 1; }
+  [ "$output" = "-c @css:config/file.json" ] || { echo "no SES sign-in must boot file.json, got: $output"; return 1; }
+  [ ! -e "$D/data.mail-sender.json" ] || { echo "a stale sender survived an SSM miss"; return 1; }
+  # the box always passes a file: an SSM miss leaves it 0 bytes, which must boot file.json too (#5200 run 3 mutant)
+  : > "$D/empty"; echo stale > "$D/data.mail-sender.json"
+  run bash "$M" "$D/file.json" "$D/reset-email.html.ejs" "$D" "$D/empty"
+  [ "$status" -eq 0 ] && [ "$output" = "-c @css:config/file.json" ] || { echo "a 0-byte SES file must boot file.json, got $status: $output"; return 1; }
+  [ ! -e "$D/data.mail-sender.json" ] || { echo "a stale sender survived a 0-byte SSM read"; return 1; }
+}
+
+ses_paths() { # $1 share.sh, $2 variables.tf: prints the two SES parameter defaults
+  sed -n 's/^SES_PARAM="\${WD_SES_PARAM:-\([^}]*\)}".*/\1/p' "$1"
+  awk '/variable "ses_sender_param"/{f=1} f&&/default/{gsub(/[" ]/,"",$0); sub(/default=/,""); print; exit}' "$2"
+}
+
+@test "the box reads the same SES parameter that IAM grants it" {
+  out=$(ses_paths "$SHARE" "$ROOT/platform/terraform/wine-diary/variables.tf")
+  [ "$(echo "$out" | wc -l | tr -d ' ')" = 2 ] || { echo "could not find both SES parameter defaults: $out"; return 1; }
+  [ "$(echo "$out" | sort -u | wc -l | tr -d ' ')" = 1 ] || { echo "share.sh and terraform name different SES parameters: $out"; return 1; }
+}
+
+@test "NEGATIVE PROOF: a share.sh naming another SES parameter is caught" {
+  sed 's#/wine-diary/ses/smtp-sender#/wine-diary/ses/other#' "$SHARE" > "$BATS_TEST_TMPDIR/share.sh"
+  out=$(ses_paths "$BATS_TEST_TMPDIR/share.sh" "$ROOT/platform/terraform/wine-diary/variables.tf")
+  [ "$(echo "$out" | sort -u | wc -l | tr -d ' ')" = 2 ] || { echo "a drifted SES parameter was not caught: $out"; return 1; }
+}
+
+@test "NEGATIVE PROOF: with an SES sign-in stored, the box boots the mail config and its 0600 sender instead" {
+  css_mail_fixture
+  printf '{"user":"U","pass":"P"}' > "$D/cred"
+  run bash "$M" "$D/file.json" "$D/reset-email.html.ejs" "$D" "$D/cred"
+  [ "$status" -eq 0 ] || { echo "the helper failed with an SES sign-in: $output"; return 1; }
+  [ "$output" = "-c $D/file-mail.json -c $D/data.mail-sender.json" ] || { echo "wrong -c args: $output"; return 1; }
+  [ "$(stat -f %Lp "$D/data.mail-sender.json" 2>/dev/null || stat -c %a "$D/data.mail-sender.json")" = 600 ] || { echo "the sender is not 0600"; return 1; }
+  python3 -I - "$D/file-mail.json" "$D/reset-email.html.ejs" <<'PY' || { echo "file-mail.json is not the Wine Diary mail config"; return 1; }
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert "css:config/identity/email/default.json" not in c["import"]
+o = [g for g in c["@graph"] if g.get("@id") == "urn:wine-diary:reset-email"]
+assert len(o) == 1 and o[0]["overrideParameters"]["templateEngine"]["template"] == sys.argv[2]
+PY
+}
+
+@test "share.sh starts the box's sign-in server with the mail helper's -c args, after the gate pages are on the box" {
+  SH="$ROOT/platform/scripts/aws-wine-diary-share.sh"
+  grep -q 'aws-wine-diary-css-mail.sh' "$SH" || { echo "share.sh never runs the mail helper"; return 1; }
+  grep -qF 'community-solid-server \${CSS_ARGS}' "$SH" || { echo "the CSS unit does not take the helper's -c args"; return 1; }
+  g=$(grep -nE 'cp -R .*_vendor/shared-security/\.\" /opt/wine-diary/gate/' "$SH" | head -1 | cut -d: -f1)
+  u=$(grep -n 'ExecStart=/usr/bin/env community-solid-server' "$SH" | head -1 | cut -d: -f1)
+  [ -n "$g" ] && [ -n "$u" ] && [ "$g" -lt "$u" ] || { echo "the gate pages land after the CSS unit is written (gate=$g css=$u)"; return 1; }
+}
+
+@test "the box may read only the one SES sign-in parameter (no wildcard)" {
+  TF="$ROOT/platform/terraform/wine-diary/main.tf"
+  block=$(awk '/"instance_ses_sender_read"/,/^}/' "$TF")
+  echo "$block" | grep -q 'parameter${var.ses_sender_param}' || { echo "the SES read grant does not name the one parameter"; return 1; }
+  echo "$block" | grep -q 'kms:ViaService' || { echo "the SES decrypt is not limited to SSM"; return 1; }
+  if echo "$block" | grep -Eq '"\*"|ssm:\*'; then echo "the SES read grant is wider than one parameter"; return 1; fi
+}
+
+@test "NEGATIVE PROOF: an SES read grant widened to a wildcard is caught" {
+  TF="$ROOT/platform/terraform/wine-diary/main.tf"
+  tmp="$BATS_TEST_TMPDIR/wide.tf"; awk '/"instance_ses_sender_read"/,/^}/' "$TF" | sed 's#"arn:aws:ssm:[^"]*"#"*"#' > "$tmp"
+  run grep -Eq '"\*"|ssm:\*' "$tmp"
+  [ "$status" -eq 0 ] || { echo "the wildcard check cannot catch a widened SES grant"; return 1; }
+}
+
+# #5200 run 2: macOS bash 3.2 mis-reads a here-document inside $( ... ) by the quotes in its comments, so a
+# box step can reach the box spliced or cut (run 2: "bash: line 60: syntax error near unexpected token `('").
+# Every box step must render under the bash the pipeline runs and parse clean there.
+render_box_steps() { # $1 = a share.sh; prints one line per step: OK or BAD <line>
+  python3 -I - "$1" <<'PY'
+import re, subprocess, sys
+s = open(sys.argv[1]).read()
+hdr = "iid=i WD_PUBLIC_ISSUER=https://x/ WD_HOME_ISSUER=https://y/ WD_BUCKET=b WD_ACCOUNTS_KEY=k AWS_REGION=us-east-1 SES_PARAM=/p TOKEN_PARAM=/t accb64=QQ== mailb64=QQ== WD_CSS_CONFIG= sha=s countb64=QQ==\n"
+for m in re.finditer(r'"\$\(cat <<EOF\n', s):
+    b = m.end(); e = s.index('\nEOF\n)"', b); line = s[:m.start()].count('\n') + 1
+    r = subprocess.run(["/bin/bash", "-c", hdr + 'script="$(cat <<EOF\n' + s[b:e] + '\nEOF\n)"\nprintf "%s" "$script"'], capture_output=True, text=True)
+    n = subprocess.run(["/bin/bash", "-n"], input=r.stdout, capture_output=True, text=True)
+    print("OK" if (r.returncode == 0 and n.returncode == 0 and r.stdout.strip()) else f"BAD {line}")
+PY
+}
+
+@test "every box step in share.sh renders and parses under the pipeline's bash" {
+  out=$(render_box_steps "$SHARE")
+  [ -n "$out" ] || { echo "no box steps found in share.sh"; return 1; }
+  echo "$out" | grep -q '^BAD' && { echo "box steps that reach the box broken: $(echo "$out" | grep '^BAD' | tr '\n' ' ')"; return 1; }
+  true
+}
+
+@test "NEGATIVE PROOF: a box step with an odd apostrophe in a comment is caught" {
+  tmp="$BATS_TEST_TMPDIR/share.sh"
+  python3 -I - "$SHARE" "$tmp" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); k = s.index('"$(cat <<EOF\n') + len('"$(cat <<EOF\n')
+open(sys.argv[2], "w").write(s[:k] + "# the box's own note\n" + s[k:])
+PY
+  out=$(render_box_steps "$tmp")
+  echo "$out" | grep -q '^BAD' || { echo "an apostrophe that breaks bash 3.2 was not caught: $out"; return 1; }
 }
