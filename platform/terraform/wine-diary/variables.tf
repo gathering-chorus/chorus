@@ -62,6 +62,12 @@ variable "diary_test_hash_param" {
   type    = string
   default = "/wine-diary/diary-test/password-hash"
 }
+variable "ses_sender_param" {
+  type        = string
+  default     = "/wine-diary/ses/smtp-sender"
+  description = "#5200: the SES SMTP sign-in the box's sign-in server sends the reset email with (SecureString, put by jeff-ses-sender.sh)."
+}
+
 variable "bot_role_name" {
   type        = string
   default     = "wine-diary-test-bot-role" # the ASSUMED ROLE Jeff's AWS_PROFILE uses (the denial principal)

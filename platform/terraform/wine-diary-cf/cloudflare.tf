@@ -63,11 +63,6 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "wine_diary_aws" {
       path     = "^/wine-diary-aws/id/\\.account/login/password/register/"
       service  = "http_status:404"
     }
-    ingress_rule {
-      hostname = "wine-diary-aws.chorusconsulting.ai"
-      path     = "^/wine-diary-aws/id/\\.account/login/password/(forgot|reset)/"
-      service  = "http_status:404"
-    }
     # the box sign-in issuer (CSS), under /id. CSS is strict-host (#3669): it checks the Host against
     # its baseUrl host, so cloudflared must present Host=chorusconsulting.ai to CSS (the incoming Host
     # is the hidden tunnel host, which CSS would reject with a 500). http_host_header does that rewrite.

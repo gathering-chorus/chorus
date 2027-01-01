@@ -15,6 +15,7 @@ set -uo pipefail
 export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
 export AWS_PROFILE="${AWS_PROFILE:-wine-diary-test}" AWS_REGION="${AWS_REGION:-us-east-1}"
 TOKEN_PARAM="${WD_TUNNEL_PARAM:-/wine-diary-test-tunnel-token}"
+SES_PARAM="${WD_SES_PARAM:-/wine-diary/ses/smtp-sender}"   # #5200: the SES sign-in the reset email is sent with (jeff-ses-sender.sh)
 
 # The diary is served under the public path https://chorusconsulting.ai/wine-diary-aws/, so its OIDC
 # issuer and CSP are configured for THAT PATH (not a bare host): the page loads from the path, the
@@ -270,6 +271,7 @@ EOF
     # (#3669: a base change needs the reseed via the unit --seedConfig; a repeat must preserve aws-probe).
     wait "$acct_pid" || { echo "share: could not pack Library's accounts or send them to the box's bucket"; exit 1; }
     accb64=$(base64 < "$(dirname "$0")/aws-wine-diary-accounts.sh" | tr -d '\n')
+    mailb64=$(base64 < "$(dirname "$0")/aws-wine-diary-css-mail.sh" | tr -d '\n')
     ssm_checked "$iid" "re-base wine-diary-css + load Library's accounts (idempotent re-base)" "$(cat <<EOF
 set -e
 U=/etc/systemd/system/wine-diary-css.service
@@ -278,6 +280,21 @@ if grep -q -- '-b ${WD_PUBLIC_ISSUER}' "\$U"; then
 else
   rm -rf /opt/wine-diary/css/data; mkdir -p /opt/wine-diary/css/data
 fi
+# #5200: the Wine Diary's sign-in pages and reset email (shared-security, shipped in the source upload)
+# land on the box BEFORE the sign-in server's unit is written, so its mail config can name the template.
+g=\$(mktemp -d)
+aws s3 cp s3://${WD_BUCKET}/src/wine-diary-src.tgz "\$g/src.tgz" --region ${AWS_REGION} --only-show-errors
+mkdir "\$g/s"; tar xzf "\$g/src.tgz" -C "\$g/s" ./_vendor/shared-security
+for f in bin/gate.js pages/login.html pages/forgot.html pages/reset.html pages/reset-email.html.ejs; do test -f "\$g/s/_vendor/shared-security/\$f" || { echo "the uploaded source has no sign-in gate \$f"; exit 1; }; done
+rm -rf /opt/wine-diary/gate; mkdir -p /opt/wine-diary/gate; cp -R "\$g/s/_vendor/shared-security/." /opt/wine-diary/gate/; rm -rf "\$g"
+# #5200: the reset email goes through Amazon SES when its sign-in is stored in SSM (the box role may read
+# only that parameter); with none stored the box boots file.json exactly as before (no sender).
+echo ${mailb64} | base64 -d > /opt/wine-diary/css-mail.sh
+ses=\$(umask 077; mktemp /root/wd-ses.XXXXXX); trap 'rm -f "\$ses"' EXIT   # the decrypted SES sign-in never outlives this step
+aws ssm get-parameter --region ${AWS_REGION} --name ${SES_PARAM} --with-decryption --query Parameter.Value --output text > "\$ses" 2>/dev/null || : > "\$ses"
+CSS_ARGS=\$(bash /opt/wine-diary/css-mail.sh "\$(npm root -g)/@solid/community-server/config/file.json" /opt/wine-diary/gate/pages/reset-email.html.ejs /opt/wine-diary/css "\$ses"); rm -f "\$ses"
+if [ -n "${WD_CSS_CONFIG:-}" ]; then CSS_ARGS="-c ${WD_CSS_CONFIG:-}"; fi   # a caller's own config still wins
+echo "css config: \$CSS_ARGS"
 # #5153 AC3: CSS listens on a Unix socket, reachable only through the sign-in gate (as on Library,
 # shared-security bin/start.sh); the gate owns :13612, where the shim forwards. Written whole, every Start.
 cat > "\$U" <<UNIT
@@ -286,7 +303,7 @@ Description=wine-diary-css
 After=network-online.target
 [Service]
 ExecStartPre=-/bin/rm -f /opt/wine-diary/css/css.sock
-ExecStart=/usr/bin/env community-solid-server -c ${WD_CSS_CONFIG:-@css:config/file.json} -f /opt/wine-diary/css/data --socket /opt/wine-diary/css/css.sock -b ${WD_PUBLIC_ISSUER} --seedConfig /opt/wine-diary/css/seed-678a.json
+ExecStart=/usr/bin/env community-solid-server \${CSS_ARGS} -f /opt/wine-diary/css/data --socket /opt/wine-diary/css/css.sock -b ${WD_PUBLIC_ISSUER} --seedConfig /opt/wine-diary/css/seed-678a.json
 Restart=on-failure
 WorkingDirectory=/opt/wine-diary
 [Install]
@@ -312,11 +329,8 @@ EOF
     # so the gate sees /wine-diary-aws/id/... and strips that before matching its routes.
     ssm_checked "$iid" "deploy + start wine-diary-gate on :13612 (the Wine Diary's sign-in pages)" "$(cat <<EOF
 set -e
-t=\$(mktemp -d); trap 'rm -rf "\$t"' EXIT
-aws s3 cp s3://${WD_BUCKET}/src/wine-diary-src.tgz "\$t/src.tgz" --region ${AWS_REGION} --only-show-errors
-mkdir "\$t/s"; tar xzf "\$t/src.tgz" -C "\$t/s" ./_vendor/shared-security
-for f in bin/gate.js pages/login.html; do test -f "\$t/s/_vendor/shared-security/\$f" || { echo "the uploaded source has no sign-in gate \$f"; exit 1; }; done
-rm -rf /opt/wine-diary/gate; mkdir -p /opt/wine-diary/gate; cp -R "\$t/s/_vendor/shared-security/." /opt/wine-diary/gate/
+# the gate files were put on the box before the sign-in server started (#5200, step 3)
+for f in bin/gate.js pages/login.html; do test -f "/opt/wine-diary/gate/\$f" || { echo "the box has no sign-in gate \$f"; exit 1; }; done
 cat > /etc/systemd/system/wine-diary-gate.service <<UNIT
 [Unit]
 Description=wine-diary-gate
@@ -329,6 +343,7 @@ Environment=GATE_CSS_SOCKET=/opt/wine-diary/css/css.sock
 Environment=GATE_CSS_DATA=/opt/wine-diary/css/data
 Environment=GATE_LEDGER=/opt/wine-diary/css/invite-ledger.json
 Environment=GATE_NEXT_ORIGIN=https://chorusconsulting.ai
+Environment=GATE_DIARY_URL=https://chorusconsulting.ai/wine-diary-aws/
 Environment=GATE_DIARY_CHECK_URL=http://127.0.0.1:3510/wine-diary-aws/wine-diary-access/invite-codes/check
 ExecStart=/usr/bin/env node /opt/wine-diary/gate/bin/gate.js
 Restart=always
