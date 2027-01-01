@@ -54,10 +54,14 @@ backup() {
     # (target/chorus-<account>/, rebuildable) or the role-private outboxes
     # (.chorus/outbox/<role>/, 0700 by design); both failed exit 23 nightly.
     # Skipped, never loosened. Any other unreadable file still fails.
+    # #5197 — chorus-werk/ holds the card werks, each with 50-200 GB of nested cargo caches
+    # (target/<account>/gen-check*/build/...) the target/* excludes cannot reach; copying them
+    # filled Bedroom's disk (1.21 TB, 12-31). Werks are ephemeral and live on GitHub branches.
     out=$(nice -n 10 "$RSYNC" -az --delete --no-specials --timeout=300 \
       --exclude='data/loki/' \
       --exclude='node_modules/' \
       --exclude='.git/objects/' \
+      --exclude='chorus-werk/' \
       --exclude='target/release/' \
       --exclude='target/debug/' \
       --exclude='target/chorus-*/' \

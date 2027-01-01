@@ -60,3 +60,26 @@ run_backup() {
   [ "$status" -eq 1 ] || { echo "$output"; return 1; }
   [[ "$output" == *"FAIL: dot-chorus"* ]] || return 1
 }
+
+# #5197 — the card werks under chorus-werk/ carry nested build caches no target/* exclude reaches
+@test "chorus-werk-excluded" {
+  mkdir -p "$T/home/CascadeProjects/chorus-werk/wren-1/target/jeffbridwell/gen-check/build/debug"
+  echo big > "$T/home/CascadeProjects/chorus-werk/wren-1/target/jeffbridwell/gen-check/build/debug/lib.rlib"
+  echo src > "$T/home/CascadeProjects/chorus-werk/wren-1/README"
+  run_backup
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ -f "$T/dest/b/CascadeProjects/CascadeProjects/p/src/main.rs" ] || return 1
+  [ ! -e "$T/dest/b/CascadeProjects/CascadeProjects/chorus-werk" ] || { find "$T/dest" -path '*chorus-werk*' | head; return 1; }
+}
+
+# #5197 NEGATIVE PROOF — chorus-werk-excluded can fail: the same backup with the chorus-werk/ exclude
+# taken out copies the nested build file, and the case's own assertion sees it
+@test "negative proof: without the chorus-werk exclude the nested build cache is copied" {
+  mkdir -p "$T/home/CascadeProjects/chorus-werk/wren-1/target/jeffbridwell/gen-check/build/debug"
+  echo big > "$T/home/CascadeProjects/chorus-werk/wren-1/target/jeffbridwell/gen-check/build/debug/lib.rlib"
+  grep -q "exclude='chorus-werk/'" "$ROOT/platform/scripts/rsync-backup.sh" || { echo "the exclude this proof removes is gone"; return 1; }
+  sed "/--exclude='chorus-werk\/'/d" "$ROOT/platform/scripts/rsync-backup.sh" > "$T/no-exclude.sh"
+  run env HOME="$T/home" PATH="$T/bin:$PATH" BACKUP_RSYNC="$T/bin/rsync" BACKUP_SSH="$T/bin/ssh" BACKUP_DEST=/b CHORUS_ROOT="$T/none" \
+    bash -c 'sleep() { :; }; export -f sleep; bash "$0"' "$T/no-exclude.sh"
+  [ -f "$T/dest/b/CascadeProjects/CascadeProjects/chorus-werk/wren-1/target/jeffbridwell/gen-check/build/debug/lib.rlib" ] || { echo "$output"; return 1; }
+}
