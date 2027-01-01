@@ -282,16 +282,20 @@ else
 fi
 # #5200: the Wine Diary sign-in pages and reset email (shared-security, shipped in the source upload)
 # land on the box BEFORE the sign-in server's unit is written, so its mail config can name the template.
-t=\$(mktemp -d)
+t=\$(mktemp -d); ses=""; trap 'rm -rf "\$t"; [ -z "\$ses" ] || rm -f "\$ses"' EXIT   # the temp source and the SES sign-in never outlive this step
 aws s3 cp s3://${WD_BUCKET}/src/wine-diary-src.tgz "\$t/src.tgz" --region ${AWS_REGION} --only-show-errors
-mkdir "\$t/s"; tar xzf "\$t/src.tgz" -C "\$t/s" ./_vendor/shared-security 2>/dev/null   # (Library tar xattr headers: harmless warnings that hid the real error, run 1)
+mkdir "\$t/s"; tar xzf "\$t/src.tgz" -C "\$t/s" ./_vendor/shared-security 2>"\$t/tar.err" || { grep -v LIBARCHIVE "\$t/tar.err" >&2; echo "could not unpack the sign-in gate from the uploaded source" >&2; exit 1; }   # Library tar xattr warnings are dropped, real errors kept
 for f in bin/gate.js pages/login.html pages/forgot.html pages/reset.html pages/reset-email.html.ejs; do test -f "\$t/s/_vendor/shared-security/\$f" || { echo "the uploaded source has no sign-in gate \$f" >&2; exit 1; }; done
-rm -rf /opt/wine-diary/gate; mkdir -p /opt/wine-diary/gate; cp -R "\$t/s/_vendor/shared-security/." /opt/wine-diary/gate/; rm -rf "\$t"
+rm -rf /opt/wine-diary/gate; mkdir -p /opt/wine-diary/gate; cp -R "\$t/s/_vendor/shared-security/." /opt/wine-diary/gate/
 # #5200: the reset email goes through Amazon SES when its sign-in is stored in SSM (the box role may read
 # only that parameter); with none stored the box boots file.json exactly as before (no sender).
 echo ${mailb64} | base64 -d > /opt/wine-diary/css-mail.sh
-ses=\$(umask 077; mktemp /root/wd-ses.XXXXXX); trap 'rm -f "\$ses"' EXIT   # the decrypted SES sign-in never outlives this step
-aws ssm get-parameter --region ${AWS_REGION} --name ${SES_PARAM} --with-decryption --query Parameter.Value --output text > "\$ses" 2>/dev/null || : > "\$ses"
+ses=\$(umask 077; mktemp /root/wd-ses.XXXXXX)
+# only a parameter that is not there means no email; any other failure (access, network) stops the start loudly
+if ! aws ssm get-parameter --region ${AWS_REGION} --name ${SES_PARAM} --with-decryption --query Parameter.Value --output text > "\$ses" 2>"\$t/ssm.err"; then
+  grep -q ParameterNotFound "\$t/ssm.err" || { echo "could not read the SES sign-in ${SES_PARAM}:" >&2; cat "\$t/ssm.err" >&2; exit 1; }
+  : > "\$ses"
+fi
 # the sign-in server file.json, found from the installed server itself (bin/server.js -> ../config/file.json).
 # the sudo secure_path omits /usr/local/bin on AL2023, where npm -g put the server (Abby 14:58)
 PATH="\$PATH:/usr/local/bin"
@@ -299,6 +303,7 @@ cssbin=\$(readlink -f "\$(command -v community-solid-server)") || { echo "the bo
 cssbase="\$(dirname "\$(dirname "\$cssbin")")/config/file.json"
 [ -f "\$cssbase" ] || { echo "no CSS file.json at \$cssbase (from \$cssbin)" >&2; exit 1; }
 CSS_ARGS=\$(bash /opt/wine-diary/css-mail.sh "\$cssbase" /opt/wine-diary/gate/pages/reset-email.html.ejs /opt/wine-diary/css "\$ses") || { echo "the mail config could not be built (see the line above)" >&2; exit 1; }
+[ -n "\$CSS_ARGS" ] || { echo "the mail config helper printed no -c arguments" >&2; exit 1; }
 rm -f "\$ses"
 if [ -n "${WD_CSS_CONFIG:-}" ]; then CSS_ARGS="-c ${WD_CSS_CONFIG:-}"; fi   # a caller's own config still wins
 echo "css config: \$CSS_ARGS"

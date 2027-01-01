@@ -8,6 +8,7 @@
 # Covers: platform/scripts/aws-wine-diary-share.sh
 # Covers: platform/scripts/aws-wine-diary-css-mail.sh
 # Covers: platform/terraform/wine-diary/main.tf
+# Covers: platform/terraform/wine-diary/variables.tf
 # Covers: platform/terraform/wine-diary-cf/cloudflare.tf
 # Covers: platform/terraform/wine-diary-cf/worker.js
 # Covers: platform/terraform/wine-diary-cf/versions.tf
@@ -371,6 +372,28 @@ css_mail_fixture() {
   [ "$status" -eq 0 ] || { echo "the helper failed with no SES sign-in: $output"; return 1; }
   [ "$output" = "-c @css:config/file.json" ] || { echo "no SES sign-in must boot file.json, got: $output"; return 1; }
   [ ! -e "$D/data.mail-sender.json" ] || { echo "a stale sender survived an SSM miss"; return 1; }
+  # the box always passes a file: an SSM miss leaves it 0 bytes, which must boot file.json too (#5200 run 3 mutant)
+  : > "$D/empty"; echo stale > "$D/data.mail-sender.json"
+  run bash "$M" "$D/file.json" "$D/reset-email.html.ejs" "$D" "$D/empty"
+  [ "$status" -eq 0 ] && [ "$output" = "-c @css:config/file.json" ] || { echo "a 0-byte SES file must boot file.json, got $status: $output"; return 1; }
+  [ ! -e "$D/data.mail-sender.json" ] || { echo "a stale sender survived a 0-byte SSM read"; return 1; }
+}
+
+ses_paths() { # $1 share.sh, $2 variables.tf: prints the two SES parameter defaults
+  sed -n 's/^SES_PARAM="\${WD_SES_PARAM:-\([^}]*\)}".*/\1/p' "$1"
+  awk '/variable "ses_sender_param"/{f=1} f&&/default/{gsub(/[" ]/,"",$0); sub(/default=/,""); print; exit}' "$2"
+}
+
+@test "the box reads the same SES parameter that IAM grants it" {
+  out=$(ses_paths "$SHARE" "$ROOT/platform/terraform/wine-diary/variables.tf")
+  [ "$(echo "$out" | wc -l | tr -d ' ')" = 2 ] || { echo "could not find both SES parameter defaults: $out"; return 1; }
+  [ "$(echo "$out" | sort -u | wc -l | tr -d ' ')" = 1 ] || { echo "share.sh and terraform name different SES parameters: $out"; return 1; }
+}
+
+@test "NEGATIVE PROOF: a share.sh naming another SES parameter is caught" {
+  sed 's#/wine-diary/ses/smtp-sender#/wine-diary/ses/other#' "$SHARE" > "$BATS_TEST_TMPDIR/share.sh"
+  out=$(ses_paths "$BATS_TEST_TMPDIR/share.sh" "$ROOT/platform/terraform/wine-diary/variables.tf")
+  [ "$(echo "$out" | sort -u | wc -l | tr -d ' ')" = 2 ] || { echo "a drifted SES parameter was not caught: $out"; return 1; }
 }
 
 @test "NEGATIVE PROOF: with an SES sign-in stored, the box boots the mail config and its 0600 sender instead" {
